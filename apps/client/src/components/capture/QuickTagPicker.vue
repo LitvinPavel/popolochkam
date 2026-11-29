@@ -61,15 +61,15 @@ function toggleTag(tag: string) {
   transition: all 0.15s ease;
 }
 
-.tag-chip:hover:not(:disabled) {
+.tag-chip:hover:not(:disabled):not(.tag-chip--active) {
   border-color: var(--border-strong);
   color: var(--text-primary);
 }
 
-.tag-chip--active {
-  background: var(--text-primary);
-  color: var(--bg-canvas);
-  border-color: var(--text-primary);
+.tag-chip.tag-chip--active {
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  border-color: var(--accent-primary);
 }
 
 .tag-chip:disabled {

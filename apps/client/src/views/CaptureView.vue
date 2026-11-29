@@ -190,7 +190,7 @@ function handleQuickText(text: string) {
   gap: 4px;
   border: none;
   background: transparent;
-  color: var(--accent-primary);
+  color: var(--accent-primary-text);
   font-size: 0.85rem;
   font-weight: 500;
 }

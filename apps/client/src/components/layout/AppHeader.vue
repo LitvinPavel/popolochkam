@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { Inbox, Mic, Moon, Sparkles, Sun, Wifi, WifiOff } from 'lucide-vue-next'
+import AppLogo from '@/components/common/AppLogo.vue'
 import SyncBadge from '@/components/common/SyncBadge.vue'
 import type { SyncHealth } from '@/types/note'
 import type { ThemeMode } from '@/composables/useTheme'
@@ -36,7 +37,7 @@ const navItems = computed(() => [
   <header class="app-header">
     <div class="header-inner">
       <RouterLink to="/" class="brand">
-        <span class="brand-mark" aria-hidden="true">🎙</span>
+        <AppLogo :size="32" />
         <span class="brand-title">По полочкам</span>
       </RouterLink>
 
@@ -119,17 +120,6 @@ const navItems = computed(() => [
   letter-spacing: -0.02em;
 }
 
-.brand-mark {
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  border-radius: 9px;
-  background: var(--accent-record);
-  color: #fff;
-  font-size: 0.95rem;
-}
-
 .desktop-nav {
   display: none;
   align-items: center;
@@ -163,10 +153,10 @@ const navItems = computed(() => [
   height: 18px;
   padding: 0 5px;
   border-radius: var(--radius-full);
-  background: var(--accent-record);
-  color: #fff;
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
   font-size: 0.7rem;
-  font-weight: 600;
+  font-weight: 700;
   display: inline-grid;
   place-items: center;
 }

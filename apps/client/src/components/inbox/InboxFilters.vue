@@ -156,8 +156,8 @@ const statusOptions: { id: StatusFilter; label: string; statuses?: NoteStatus[] 
 }
 
 .filter-chip--active {
-  background: var(--text-primary);
-  color: var(--bg-canvas);
-  border-color: var(--text-primary);
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  border-color: var(--accent-primary);
 }
 </style>

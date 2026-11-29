@@ -373,7 +373,7 @@ function downloadMarkdown() {
   width: 28%;
   height: 100%;
   border-radius: var(--radius-full);
-  background: var(--accent-record);
+  background: var(--accent-primary);
   transition: width 0.4s ease;
 }
 
@@ -472,7 +472,7 @@ function downloadMarkdown() {
   border-radius: var(--radius-sm);
   border: none;
   background: transparent;
-  color: var(--accent-primary);
+  color: var(--accent-primary-text);
 }
 
 .transcript-toggle {

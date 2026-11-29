@@ -134,7 +134,7 @@ async function copyText() {
   padding: 0;
   border: none;
   background: transparent;
-  color: var(--accent-primary);
+  color: var(--accent-primary-text);
   font-weight: 500;
 }
 

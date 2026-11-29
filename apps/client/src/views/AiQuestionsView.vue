@@ -178,7 +178,7 @@ function openSourceNote(noteId: string) {
 
 .tab-pill--active {
   background: var(--accent-primary);
-  color: #ffffff;
+  color: var(--text-on-accent);
   border-color: var(--accent-primary);
 }
 

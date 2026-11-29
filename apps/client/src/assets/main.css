@@ -1,34 +1,38 @@
 :root {
-  --bg-canvas: #f5f2eb;
+  --bg-canvas: #f6f8fc;
   --bg-surface: #ffffff;
-  --bg-surface-muted: #ede9df;
-  --bg-surface-hover: #f9f7f2;
-  --border-subtle: #e2dcd0;
-  --border-strong: #cec5b4;
+  --bg-surface-muted: #edf1f8;
+  --bg-surface-hover: #f3f6fc;
+  --border-subtle: #e1e6ef;
+  --border-strong: #c8d1e0;
 
-  --text-primary: #1a1815;
-  --text-secondary: #5c574f;
-  --text-muted: #8a8378;
+  --text-primary: #111827;
+  --text-secondary: #4b5565;
+  --text-muted: #7c8698;
 
-  --accent-record: #d94832;
-  --accent-record-hover: #c23b26;
-  --accent-record-glow: rgba(217, 72, 50, 0.22);
+  /* Кнопка записи остаётся акцентно-красной */
+  --accent-record: #e5484d;
+  --accent-record-hover: #d1383e;
+  --accent-record-glow: rgba(229, 72, 77, 0.22);
+  --shadow-record: 0 12px 32px rgba(229, 72, 77, 0.28);
 
-  --accent-primary: #2563eb;
-  --accent-primary-soft: rgba(37, 99, 235, 0.1);
+  /* Основной интерфейсный акцент: #1b73e8 */
+  --accent-primary: #1b73e8;
+  --accent-primary-text: #1b73e8;
+  --accent-primary-soft: rgba(27, 115, 232, 0.1);
+  --text-on-accent: #ffffff;
 
-  --status-success: #1b8a5a;
-  --status-success-soft: rgba(27, 138, 90, 0.12);
-  --status-warning: #c27803;
-  --status-warning-soft: rgba(194, 120, 3, 0.12);
-  --status-danger: #c93b2b;
-  --status-danger-soft: rgba(201, 59, 43, 0.12);
-  --status-info: #2563eb;
-  --status-info-soft: rgba(37, 99, 235, 0.12);
+  --status-success: #059669;
+  --status-success-soft: rgba(5, 150, 105, 0.11);
+  --status-warning: #d97706;
+  --status-warning-soft: rgba(217, 119, 6, 0.12);
+  --status-danger: #dc2626;
+  --status-danger-soft: rgba(220, 38, 38, 0.11);
+  --status-info: #1b73e8;
+  --status-info-soft: rgba(27, 115, 232, 0.1);
 
-  --shadow-sm: 0 1px 2px rgba(26, 24, 21, 0.05);
-  --shadow-md: 0 6px 20px rgba(26, 24, 21, 0.07);
-  --shadow-record: 0 12px 32px rgba(217, 72, 50, 0.3);
+  --shadow-sm: 0 1px 2px rgba(17, 24, 39, 0.05);
+  --shadow-md: 0 8px 24px rgba(17, 24, 39, 0.07);
 
   --radius-sm: 8px;
   --radius-md: 14px;
@@ -45,23 +49,28 @@
 }
 
 :root[data-theme='dark'] {
-  --bg-canvas: #131210;
-  --bg-surface: #1d1c19;
-  --bg-surface-muted: #272521;
-  --bg-surface-hover: #23211e;
-  --border-subtle: #2e2c27;
-  --border-strong: #444039;
+  --bg-canvas: #0f121a;
+  --bg-surface: #171b26;
+  --bg-surface-muted: #212736;
+  --bg-surface-hover: #1d2331;
+  --border-subtle: #283042;
+  --border-strong: #3a455e;
 
-  --text-primary: #f2efe9;
-  --text-secondary: #b5afa4;
-  --text-muted: #7d776d;
+  --text-primary: #f1f5f9;
+  --text-secondary: #a6b1c2;
+  --text-muted: #727f96;
 
-  --accent-record: #ef5a42;
-  --accent-record-hover: #f46c56;
-  --accent-record-glow: rgba(239, 90, 66, 0.28);
+  /* Кнопка записи остаётся акцентно-красной */
+  --accent-record: #f05252;
+  --accent-record-hover: #f56868;
+  --accent-record-glow: rgba(240, 82, 82, 0.28);
+  --shadow-record: 0 12px 36px rgba(240, 82, 82, 0.3);
 
-  --accent-primary: #60a5fa;
-  --accent-primary-soft: rgba(96, 165, 250, 0.14);
+  /* Основной интерфейсный акцент: #1b73e8 + светлый тон для текста на тёмном */
+  --accent-primary: #1b73e8;
+  --accent-primary-text: #669df6;
+  --accent-primary-soft: rgba(27, 115, 232, 0.18);
+  --text-on-accent: #ffffff;
 
   --status-success: #34d399;
   --status-success-soft: rgba(52, 211, 153, 0.14);
@@ -69,12 +78,11 @@
   --status-warning-soft: rgba(251, 191, 36, 0.14);
   --status-danger: #f87171;
   --status-danger-soft: rgba(248, 113, 113, 0.14);
-  --status-info: #60a5fa;
-  --status-info-soft: rgba(96, 165, 250, 0.14);
+  --status-info: #669df6;
+  --status-info-soft: rgba(102, 157, 246, 0.16);
 
-  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.25);
-  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.35);
-  --shadow-record: 0 12px 36px rgba(239, 90, 66, 0.32);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.4);
 }
 
 *,
@@ -112,7 +120,7 @@ button:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 a:focus-visible {
-  outline: 2px solid var(--accent-primary);
+  outline: 2px solid var(--accent-primary-text);
   outline-offset: 2px;
 }
 

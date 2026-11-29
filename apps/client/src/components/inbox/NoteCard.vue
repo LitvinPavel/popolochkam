@@ -104,8 +104,8 @@ const statusTone = computed(() => {
 }
 
 .note-card--selected {
-  border-color: var(--accent-record);
-  box-shadow: 0 0 0 1px var(--accent-record);
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 1px var(--accent-primary);
 }
 
 .card-top {
@@ -215,7 +215,7 @@ const statusTone = computed(() => {
 }
 
 .counter-pill--ai {
-  color: var(--accent-primary);
+  color: var(--accent-primary-text);
   font-weight: 500;
 }
 </style>

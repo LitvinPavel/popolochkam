@@ -67,7 +67,7 @@ const tabs = computed(() => [
 }
 
 .mobile-tab--active {
-  color: var(--accent-record);
+  color: var(--accent-primary-text);
 }
 
 .tab-icon-wrap {
@@ -83,8 +83,8 @@ const tabs = computed(() => [
   height: 16px;
   padding: 0 4px;
   border-radius: var(--radius-full);
-  background: var(--accent-record);
-  color: #fff;
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
   font-size: 0.65rem;
   font-weight: 700;
   display: grid;
