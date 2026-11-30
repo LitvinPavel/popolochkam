@@ -1,13 +1,17 @@
 import asyncio
+import logging
 import os
 
 from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import text
 
 from .deps import engine, get_db
 from .routers import notes
 from .worker import launch_worker
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title="PoPoLochkam Backend",
@@ -41,9 +45,15 @@ app.include_router(
 @app.get("/health")
 @app.get("/api/health")
 async def health(db=Depends(get_db)):
-    # simple query to ensure DB connectivity
-    await db.execute(text("SELECT 1"))
-    return {"status": "ok"}
+    try:
+        await db.execute(text("SELECT 1"))
+        return {"status": "ok"}
+    except Exception as exc:
+        logger.exception("Health check DB error")
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"status": "error", "detail": str(exc)},
+        )
 
 
 # Startup: initialize schema and launch background worker (local/VPS only)
@@ -51,9 +61,11 @@ async def health(db=Depends(get_db)):
 async def startup_event():
     from .models import Base
 
-    # Create tables if they don't exist
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+    except Exception:
+        logger.exception("Failed to initialize database schema on startup")
 
     # Serverless functions on Vercel terminate after responding, so skip infinite worker loop there
     if not os.getenv("VERCEL"):
