@@ -1,0 +1,444 @@
+<script setup lang="ts">
+import { onMounted, shallowRef } from 'vue'
+import { useRouter } from 'vue-router'
+import { Check, LogOut, Moon, RefreshCw, Sparkles, Sun, User } from 'lucide-vue-next'
+import SyncBadge from '@/components/common/SyncBadge.vue'
+import { useTheme } from '@/composables/useTheme'
+import { ApiSyncTransport } from '@/services/sync/ApiSyncTransport'
+import { useAuthStore } from '@/stores/authStore'
+import { useNotesStore } from '@/stores/notesStore'
+
+const router = useRouter()
+const authStore = useAuthStore()
+const notesStore = useNotesStore()
+const { theme, toggleTheme } = useTheme()
+
+const instructions = shallowRef('')
+const enabled = shallowRef(true)
+const loading = shallowRef(false)
+const saving = shallowRef(false)
+const savedOk = shallowRef(false)
+const errorText = shallowRef<string | null>(null)
+
+const LOCAL_PROFILE_KEY = 'popolochkam_ai_profile_v1'
+
+function createTransport(): ApiSyncTransport | null {
+  const baseUrl = (
+    import.meta.env.VITE_API_BASE_URL || (import.meta.env.PROD ? '/api' : '')
+  ).trim()
+  if (!baseUrl) return null
+  return new ApiSyncTransport({
+    baseUrl,
+    token: import.meta.env.VITE_API_TOKEN ?? '',
+    getToken: () => authStore.getValidAccessToken()
+  })
+}
+
+async function loadProfile() {
+  errorText.value = null
+  const transport = createTransport()
+  if (!transport) {
+    try {
+      const raw = localStorage.getItem(LOCAL_PROFILE_KEY)
+      if (raw) {
+        const parsed = JSON.parse(raw) as { ai_instructions?: string; ai_instructions_enabled?: boolean }
+        instructions.value = parsed.ai_instructions ?? ''
+        enabled.value = parsed.ai_instructions_enabled ?? true
+      }
+    } catch {
+      // ignore local storage error
+    }
+    return
+  }
+
+  loading.value = true
+  try {
+    const profile = await transport.getProfile()
+    instructions.value = profile.ai_instructions
+    enabled.value = profile.ai_instructions_enabled
+  } catch (err) {
+    errorText.value = err instanceof Error ? err.message : 'Не удалось загрузить профиль'
+  } finally {
+    loading.value = false
+  }
+}
+
+async function saveProfile() {
+  errorText.value = null
+  savedOk.value = false
+  const payload = {
+    ai_instructions: instructions.value.trim(),
+    ai_instructions_enabled: enabled.value
+  }
+
+  const transport = createTransport()
+  if (!transport) {
+    localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(payload))
+    savedOk.value = true
+    setTimeout(() => {
+      savedOk.value = false
+    }, 2000)
+    return
+  }
+
+  saving.value = true
+  try {
+    const updated = await transport.updateProfile(payload)
+    instructions.value = updated.ai_instructions
+    enabled.value = updated.ai_instructions_enabled
+    savedOk.value = true
+    setTimeout(() => {
+      savedOk.value = false
+    }, 2000)
+  } catch (err) {
+    errorText.value = err instanceof Error ? err.message : 'Не удалось сохранить инструкции'
+  } finally {
+    saving.value = false
+  }
+}
+
+async function handleLogout() {
+  await authStore.signOut()
+  await notesStore.onAuthSignedOut()
+  await router.replace('/login')
+}
+
+onMounted(() => {
+  void loadProfile()
+})
+</script>
+
+<template>
+  <main class="profile-page">
+    <section class="profile-card">
+      <header class="card-header">
+        <div class="card-title-row">
+          <User :size="18" />
+          <h1 class="card-title">Профиль и настройки</h1>
+        </div>
+      </header>
+
+      <div class="account-row">
+        <div class="account-info">
+          <span class="account-label">Аккаунт</span>
+          <span class="account-email">
+            {{ authStore.userEmail || 'Локальный режим (без Supabase Auth)' }}
+          </span>
+        </div>
+
+        <button
+          v-if="authStore.isAuthEnabled && authStore.isAuthenticated"
+          type="button"
+          class="btn-outline btn-outline--danger"
+          @click="handleLogout"
+        >
+          <LogOut :size="15" />
+          <span>Выйти</span>
+        </button>
+      </div>
+
+      <div class="prefs-row">
+        <div class="pref-item">
+          <span class="account-label">Синхронизация</span>
+          <div class="pref-controls">
+            <SyncBadge
+              :health="notesStore.syncHealth"
+              :pending-count="notesStore.pendingCount"
+              @sync-click="notesStore.triggerSyncNow()"
+            />
+            <button
+              type="button"
+              class="btn-outline"
+              @click="notesStore.triggerSyncNow()"
+            >
+              <RefreshCw :size="14" :class="{ 'spin-icon': notesStore.isSyncing }" />
+              <span>Обновить</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="pref-item">
+          <span class="account-label">Тема оформления</span>
+          <button type="button" class="btn-outline" @click="toggleTheme">
+            <Sun v-if="theme === 'dark'" :size="15" />
+            <Moon v-else :size="15" />
+            <span>{{ theme === 'dark' ? 'Светлая' : 'Тёмная' }}</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section class="profile-card">
+      <header class="card-header card-header--between">
+        <div class="card-title-row">
+          <Sparkles :size="18" class="accent-icon" />
+          <div>
+            <h2 class="card-title">Мои инструкции для AI</h2>
+            <p class="card-subtitle">
+              Свободный контекст о вас, проектах и правилах разбора заметок
+            </p>
+          </div>
+        </div>
+
+        <label class="toggle-switch" :title="enabled ? 'Инструкции включены' : 'Инструкции выключены'">
+          <input v-model="enabled" type="checkbox" class="toggle-input" />
+          <span class="toggle-track" />
+        </label>
+      </header>
+
+      <textarea
+        v-model="instructions"
+        rows="8"
+        maxlength="4000"
+        class="instructions-textarea"
+        :disabled="loading"
+        placeholder="Например: Меня зовут Павел, я Frontend-разработчик. В заметках часто упоминаю проекты По полочкам и дом у мамы. Если говорю про задачи — формулируй их коротко и в повелительном наклонении. Предпочитаю теги: работа, разработка, дом, семья, покупки."
+      />
+
+      <div class="instructions-footer">
+        <span class="char-counter">{{ instructions.length }} / 4000</span>
+
+        <div class="save-group">
+          <span v-if="errorText" class="error-inline">{{ errorText }}</span>
+          <span v-else-if="savedOk" class="saved-inline">
+            <Check :size="15" />
+            <span>Сохранено</span>
+          </span>
+
+          <button
+            type="button"
+            class="btn-primary"
+            :disabled="saving || loading"
+            @click="saveProfile"
+          >
+            {{ saving ? 'Сохранение…' : 'Сохранить инструкции' }}
+          </button>
+        </div>
+      </div>
+    </section>
+  </main>
+</template>
+
+<style scoped>
+.profile-page {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 20px 16px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.profile-card {
+  padding: 20px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.card-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.card-header--between {
+  justify-content: space-between;
+}
+
+.card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.accent-icon {
+  color: var(--accent-primary);
+  flex-shrink: 0;
+}
+
+.card-title {
+  margin: 0;
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+.card-subtitle {
+  margin: 2px 0 0;
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+}
+
+.account-row,
+.prefs-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.account-info,
+.pref-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.account-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.account-email {
+  font-size: 0.95rem;
+  font-weight: 500;
+}
+
+.pref-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn-outline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+.btn-outline:hover {
+  background: var(--bg-surface-hover);
+}
+
+.btn-outline--danger {
+  color: var(--status-danger);
+  border-color: color-mix(in srgb, var(--status-danger) 40%, transparent);
+}
+
+.toggle-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.toggle-input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.toggle-track {
+  width: 44px;
+  height: 24px;
+  border-radius: var(--radius-full);
+  background: var(--border-strong);
+  position: relative;
+  transition: background-color 0.2s ease;
+}
+
+.toggle-track::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.2s ease;
+}
+
+.toggle-input:checked + .toggle-track {
+  background: var(--accent-primary);
+}
+
+.toggle-input:checked + .toggle-track::after {
+  transform: translateX(20px);
+}
+
+.instructions-textarea {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 0.94rem;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.instructions-textarea:focus {
+  outline: none;
+  border-color: var(--accent-primary);
+}
+
+.instructions-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.char-counter {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.save-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.saved-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.85rem;
+  color: var(--status-success);
+  font-weight: 500;
+}
+
+.error-inline {
+  font-size: 0.85rem;
+  color: var(--status-danger);
+}
+
+.btn-primary {
+  padding: 9px 16px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.btn-primary:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+</style>

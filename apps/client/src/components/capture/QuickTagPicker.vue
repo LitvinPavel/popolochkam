@@ -128,6 +128,16 @@ function submitCustomTag() {
 
 .tag-chip--add {
   border-style: dashed;
+  border-color: color-mix(in srgb, var(--accent-primary) 55%, transparent);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+  font-weight: 600;
+}
+
+.tag-chip--add:hover:not(:disabled) {
+  border-color: var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary) 20%, transparent);
+  color: var(--accent-primary-text);
 }
 
 .tag-chip:hover:not(:disabled):not(.tag-chip--active) {

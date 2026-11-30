@@ -83,6 +83,16 @@ const badgeClass = computed(() => ['sync-badge', `sync-badge--${props.health}`])
   line-height: 1;
 }
 
+@media (max-width: 520px) {
+  .sync-badge--synced {
+    padding: 6px 8px;
+  }
+
+  .sync-badge--synced .sync-label {
+    display: none;
+  }
+}
+
 .spin-icon {
   animation: spin 1s linear infinite;
 }

@@ -10,6 +10,11 @@ export interface NotePatchPayload {
   ai_questions?: AiQuestionItem[]
 }
 
+export interface UserProfilePayload {
+  ai_instructions: string
+  ai_instructions_enabled: boolean
+}
+
 export interface ApiSyncTransportOptions {
   baseUrl: string
   token?: string
@@ -186,6 +191,20 @@ export class ApiSyncTransport implements SyncTransport {
   async deleteNote(noteId: string): Promise<void> {
     await this.requestJson<void>(`/notes/${encodeURIComponent(noteId)}`, {
       method: 'DELETE'
+    })
+  }
+
+  async getProfile(): Promise<UserProfilePayload> {
+    return this.requestJson<UserProfilePayload>('/profile')
+  }
+
+  async updateProfile(payload: UserProfilePayload): Promise<UserProfilePayload> {
+    return this.requestJson<UserProfilePayload>('/profile', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(payload)
     })
   }
 

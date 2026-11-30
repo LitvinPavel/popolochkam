@@ -8,7 +8,7 @@ from sqlalchemy import text
 
 from .auth import get_current_user
 from .deps import engine, get_db
-from .routers import notes
+from .routers import notes, profile
 from .worker import launch_worker
 
 logger = logging.getLogger(__name__)
@@ -23,6 +23,11 @@ app = FastAPI(
 app.include_router(
     notes.router,
     prefix="/api/v1/notes",
+    dependencies=[Depends(get_current_user)],
+)
+app.include_router(
+    profile.router,
+    prefix="/api/v1/profile",
     dependencies=[Depends(get_current_user)],
 )
 

@@ -165,11 +165,26 @@ def _guess_audio_mime(filename: str | None, content_type: str | None) -> str:
     return "audio/webm"
 
 
-async def _call_gemini_json(parts: list[dict[str, Any]], api_key: str) -> dict[str, Any]:
+def _build_system_prompt(custom_instructions: str | None = None) -> str:
+    cleaned = (custom_instructions or "").strip()
+    if not cleaned:
+        return SYSTEM_PROMPT
+    return (
+        f"{SYSTEM_PROMPT}\n\n"
+        "Персональный контекст и инструкции пользователя (учитывай при расшифровке терминов, "
+        f"выборе тегов, постановке задач и уточняющих вопросов):\n{cleaned}"
+    )
+
+
+async def _call_gemini_json(
+    parts: list[dict[str, Any]],
+    api_key: str,
+    custom_instructions: str | None = None,
+) -> dict[str, Any]:
     model = os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
     url = f"{GEMINI_API_BASE}/models/{model}:generateContent"
     payload = {
-        "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+        "systemInstruction": {"parts": [{"text": _build_system_prompt(custom_instructions)}]},
         "contents": [{"role": "user", "parts": parts}],
         "generationConfig": {
             "temperature": 0.2,
@@ -216,7 +231,11 @@ async def _call_groq_stt(
     return transcript
 
 
-async def _call_groq_json(prompt: str, api_key: str) -> dict[str, Any]:
+async def _call_groq_json(
+    prompt: str,
+    api_key: str,
+    custom_instructions: str | None = None,
+) -> dict[str, Any]:
     model = os.getenv("GROQ_LLM_MODEL", DEFAULT_GROQ_LLM_MODEL).strip() or DEFAULT_GROQ_LLM_MODEL
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -227,7 +246,7 @@ async def _call_groq_json(prompt: str, api_key: str) -> dict[str, Any]:
         "temperature": 0.2,
         "response_format": {"type": "json_object"},
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": _build_system_prompt(custom_instructions)},
             {"role": "user", "content": prompt},
         ],
     }
@@ -252,6 +271,7 @@ async def _call_groq_json(prompt: str, api_key: str) -> dict[str, Any]:
 async def structure_text_with_ai(
     transcript: str,
     existing_tags: list[str] | None = None,
+    custom_instructions: str | None = None,
 ) -> dict[str, Any]:
     gemini_key = (os.getenv("GEMINI_API_KEY") or "").strip()
     groq_key = (os.getenv("GROQ_API_KEY") or "").strip()
@@ -262,14 +282,18 @@ async def structure_text_with_ai(
 
     if gemini_key:
         try:
-            raw = await _call_gemini_json([{"text": prompt}], gemini_key)
+            raw = await _call_gemini_json(
+                [{"text": prompt}],
+                gemini_key,
+                custom_instructions=custom_instructions,
+            )
             return _normalize_structured_payload(raw, transcript, existing_tags=existing_tags)
         except Exception as exc:
             logger.warning("Gemini text structuring failed, falling back to Groq: %s", exc)
             if not groq_key:
                 raise
 
-    raw = await _call_groq_json(prompt, groq_key)
+    raw = await _call_groq_json(prompt, groq_key, custom_instructions=custom_instructions)
     return _normalize_structured_payload(raw, transcript, existing_tags=existing_tags)
 
 
@@ -278,6 +302,7 @@ async def process_audio_with_ai(
     filename: str = "note.webm",
     content_type: str | None = None,
     existing_tags: list[str] | None = None,
+    custom_instructions: str | None = None,
 ) -> dict[str, Any]:
     gemini_key = (os.getenv("GEMINI_API_KEY") or "").strip()
     groq_key = (os.getenv("GROQ_API_KEY") or "").strip()
@@ -294,7 +319,11 @@ async def process_audio_with_ai(
                 {"text": audio_prompt},
                 {"inlineData": {"mimeType": mime_type, "data": encoded}},
             ]
-            raw = await _call_gemini_json(parts, gemini_key)
+            raw = await _call_gemini_json(
+                parts,
+                gemini_key,
+                custom_instructions=custom_instructions,
+            )
             return _normalize_structured_payload(raw, "", existing_tags=existing_tags)
         except Exception as exc:
             logger.warning("Gemini audio processing failed, falling back to Groq: %s", exc)
@@ -303,5 +332,5 @@ async def process_audio_with_ai(
 
     transcript = await _call_groq_stt(audio_bytes, filename, mime_type, groq_key)
     text_prompt = _build_text_prompt(transcript, existing_tags=existing_tags)
-    raw = await _call_groq_json(text_prompt, groq_key)
+    raw = await _call_groq_json(text_prompt, groq_key, custom_instructions=custom_instructions)
     return _normalize_structured_payload(raw, transcript, existing_tags=existing_tags)

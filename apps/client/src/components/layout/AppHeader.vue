@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { Inbox, LogOut, Mic, Moon, RefreshCw, Sparkles, Sun } from 'lucide-vue-next'
+import { Inbox, LogOut, Mic, Moon, RefreshCw, Sparkles, Sun, User } from 'lucide-vue-next'
 import AppLogo from '@/components/common/AppLogo.vue'
 import SyncBadge from '@/components/common/SyncBadge.vue'
 import type { SyncHealth } from '@/types/note'
@@ -30,7 +30,8 @@ const route = useRoute()
 const navItems = computed(() => [
   { to: '/', label: 'Запись', icon: Mic, badge: 0 },
   { to: '/inbox', label: 'Полочки', icon: Inbox, badge: props.pendingCount },
-  { to: '/questions', label: 'Вопросы AI', icon: Sparkles, badge: props.openQuestionsCount }
+  { to: '/questions', label: 'Вопросы AI', icon: Sparkles, badge: props.openQuestionsCount },
+  { to: '/profile', label: 'Профиль', icon: User, badge: 0 }
 ])
 
 const isSyncing = computed(() => props.health === 'syncing')
@@ -80,7 +81,7 @@ const isSyncing = computed(() => props.health === 'syncing')
 
         <button
           type="button"
-          class="icon-btn"
+          class="icon-btn desktop-only-btn"
           :title="theme === 'dark' ? 'Светлая тема' : 'Тёмная тема (ночной режим)'"
           @click="emit('toggleTheme')"
         >
@@ -91,7 +92,7 @@ const isSyncing = computed(() => props.health === 'syncing')
         <button
           v-if="showLogout"
           type="button"
-          class="icon-btn"
+          class="icon-btn desktop-only-btn"
           :title="userEmail ? `Выйти (${userEmail})` : 'Выйти из аккаунта'"
           aria-label="Выйти из аккаунта"
           @click="emit('logout')"
@@ -223,6 +224,10 @@ const isSyncing = computed(() => props.health === 'syncing')
   cursor: wait;
 }
 
+.desktop-only-btn {
+  display: none;
+}
+
 @media (min-width: 820px) {
   .header-inner {
     padding: 12px 24px;
@@ -230,6 +235,10 @@ const isSyncing = computed(() => props.health === 'syncing')
 
   .desktop-nav {
     display: flex;
+  }
+
+  .desktop-only-btn {
+    display: grid;
   }
 }
 </style>

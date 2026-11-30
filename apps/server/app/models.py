@@ -1,7 +1,7 @@
 from enum import Enum
 import uuid
 
-from sqlalchemy import Column, DateTime, Integer, String, Text, func
+from sqlalchemy import Boolean, Column, DateTime, Integer, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import declarative_base
 
@@ -34,4 +34,13 @@ class Note(Base):
     status = Column(String(24), nullable=False, server_default="queued", index=True)
     error_message = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class UserProfile(Base):
+    __tablename__ = "user_profiles"
+
+    user_id = Column(String(64), primary_key=True)
+    ai_instructions = Column(Text, nullable=False, default="", server_default="")
+    ai_instructions_enabled = Column(Boolean, nullable=False, default=True, server_default="true")
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)

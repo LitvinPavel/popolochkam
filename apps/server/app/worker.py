@@ -7,10 +7,25 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .deps import AsyncSessionLocal
-from .models import Note, NoteStatus
+from .models import Note, NoteStatus, UserProfile
 from .services.ai_pipeline import process_audio_with_ai, structure_text_with_ai
 
 logger = logging.getLogger(__name__)
+
+
+async def _load_custom_instructions(session: AsyncSession, user_id: str | None) -> str | None:
+    profile_key = user_id or "default"
+    try:
+        result = await session.execute(
+            select(UserProfile).where(UserProfile.user_id == profile_key)
+        )
+        profile = result.scalar_one_or_none()
+        if profile and profile.ai_instructions_enabled and profile.ai_instructions:
+            cleaned = profile.ai_instructions.strip()
+            return cleaned or None
+    except Exception:
+        logger.warning("Failed to load user profile instructions for %s", profile_key)
+    return None
 
 
 async def process_note(
@@ -20,6 +35,8 @@ async def process_note(
     audio_mime: str | None = None,
 ) -> None:
     try:
+        custom_instructions = await _load_custom_instructions(session, note.user_id)
+
         if note.audio_path and not note.raw_transcript:
             raw_bytes = audio_bytes
             if raw_bytes is None and os.path.isfile(note.audio_path):
@@ -34,6 +51,7 @@ async def process_note(
                 filename=os.path.basename(note.audio_path) or "note.webm",
                 content_type=audio_mime,
                 existing_tags=note.tags or [],
+                custom_instructions=custom_instructions,
             )
             note.raw_transcript = result["raw_transcript"]
             note.title = result["title"]
@@ -48,7 +66,11 @@ async def process_note(
             return
 
         if note.raw_transcript:
-            llm_result = await structure_text_with_ai(note.raw_transcript, note.tags or [])
+            llm_result = await structure_text_with_ai(
+                note.raw_transcript,
+                note.tags or [],
+                custom_instructions=custom_instructions,
+            )
             note.title = llm_result["title"]
             note.summary = llm_result["summary"]
             note.action_items = llm_result["action_items"]

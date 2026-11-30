@@ -65,3 +65,13 @@ class NoteUpdate(BaseModel):
 
 class NoteReprocessRequest(BaseModel):
     tags: Optional[list[str]] = None
+
+
+class ProfileRead(BaseModel):
+    ai_instructions: str = ""
+    ai_instructions_enabled: bool = True
+
+
+class ProfileUpdate(BaseModel):
+    ai_instructions: str = Field("", max_length=4000)
+    ai_instructions_enabled: bool = True
