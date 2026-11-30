@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { Inbox, Mic, Moon, Sparkles, Sun, Wifi, WifiOff, Loader2 } from 'lucide-vue-next'
+import { Inbox, Mic, Moon, RefreshCw, Sparkles, Sun } from 'lucide-vue-next'
 import AppLogo from '@/components/common/AppLogo.vue'
 import SyncBadge from '@/components/common/SyncBadge.vue'
 import type { SyncHealth } from '@/types/note'
@@ -10,13 +10,11 @@ import type { ThemeMode } from '@/composables/useTheme'
 interface Props {
   health: SyncHealth
   pendingCount: number
-  isOffline: boolean
   openQuestionsCount: number
   theme: ThemeMode
 }
 
 interface Emits {
-  toggleOffline: []
   toggleTheme: []
   syncNow: []
 }
@@ -32,7 +30,7 @@ const navItems = computed(() => [
   { to: '/questions', label: 'Вопросы AI', icon: Sparkles, badge: props.openQuestionsCount }
 ])
 
-const showSpinner = computed(() => props.health === 'syncing')
+const isSyncing = computed(() => props.health === 'syncing')
 </script>
 
 <template>
@@ -59,21 +57,20 @@ const showSpinner = computed(() => props.health === 'syncing')
 
       <div class="header-actions">
         <SyncBadge
-  :health="health"
-  :pending-count="pendingCount"
-  @sync-click="emit('syncNow')"
-/>
-<Loader2 v-if="showSpinner" :size="15" class="spin-icon sync-spinner" />
+          :health="health"
+          :pending-count="pendingCount"
+          @sync-click="emit('syncNow')"
+        />
 
         <button
           type="button"
           class="icon-btn"
-          :class="{ 'icon-btn--offline': isOffline }"
-          :title="isOffline ? 'Симуляция офлайна (нажмите, чтобы включить сеть)' : 'Симуляция отключения сети'"
-          @click="emit('toggleOffline')"
+          :disabled="isSyncing"
+          title="Обновить и синхронизировать заметки"
+          aria-label="Обновить и синхронизировать заметки"
+          @click="emit('syncNow')"
         >
-          <WifiOff v-if="isOffline" :size="17" />
-          <Wifi v-else :size="17" />
+          <RefreshCw :size="17" :class="{ 'spin-icon': isSyncing }" />
         </button>
 
         <button
@@ -200,15 +197,14 @@ const showSpinner = computed(() => props.health === 'syncing')
   transition: background-color 0.15s ease, color 0.15s ease;
 }
 
-.icon-btn:hover {
+.icon-btn:hover:not(:disabled) {
   background: var(--bg-surface-hover);
   color: var(--text-primary);
 }
 
-.icon-btn--offline {
-  color: var(--status-danger);
-  border-color: var(--status-danger);
-  background: var(--status-danger-soft);
+.icon-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
 }
 
 @media (min-width: 820px) {

@@ -19,10 +19,8 @@ onMounted(() => {
     <AppHeader
       :health="store.syncHealth"
       :pending-count="store.pendingCount"
-      :is-offline="store.isOffline"
       :open-questions-count="store.openAiQuestions.length"
       :theme="theme"
-      @toggle-offline="store.toggleOfflineMode"
       @toggle-theme="toggleTheme"
       @sync-now="store.triggerSyncNow"
     />

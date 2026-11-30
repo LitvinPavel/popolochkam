@@ -419,11 +419,22 @@ export const useNotesStore = defineStore('notes', () => {
     }
   }
 
-  function triggerSyncNow() {
-    if (!isOffline.value) {
-      void syncQueue.flush(true)
-      startPollingIfNeeded()
+  async function triggerSyncNow(): Promise<void> {
+    if (isOffline.value) return
+    await syncQueue.flush(true)
+    if (apiTransport) {
+      try {
+        const [serverNotes, queue] = await Promise.all([
+          apiTransport.listNotes(),
+          storage.getQueue()
+        ])
+        notes.value = mergeNotesWithQueue(serverNotes, queue)
+        await storage.saveCachedNotes(notes.value)
+      } catch {
+        // Игнорируем временный сетевой сбой при ручном обновлении
+      }
     }
+    startPollingIfNeeded()
   }
 
   async function patchNoteOnServer(note: Note, patch: NotePatchPayload): Promise<void> {

@@ -14,8 +14,38 @@ const router = useRouter()
 const store = useNotesStore()
 const recorder = useRecorder()
 
+const CUSTOM_TAGS_KEY = 'popolochkam_custom_tags'
+
+function loadCustomTags(): string[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_TAGS_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((t): t is string => typeof t === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+const customTags = shallowRef<string[]>(loadCustomTags())
 const selectedTag = shallowRef<string | null>(null)
 const savedBanner = shallowRef<string | null>(null)
+
+const availableTags = computed(() => {
+  const set = new Set<string>([...QUICK_TAGS, ...customTags.value, ...store.allTags])
+  return [...set]
+})
+
+function handleAddCustomTag(tag: string) {
+  if (!customTags.value.includes(tag) && !QUICK_TAGS.includes(tag)) {
+    customTags.value = [...customTags.value, tag]
+    try {
+      localStorage.setItem(CUSTOM_TAGS_KEY, JSON.stringify(customTags.value))
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+}
 
 const recentNotes = computed(() => store.sortedNotes.slice(0, 2))
 
@@ -60,10 +90,11 @@ async function handleQuickText(text: string) {
       </div>
 
       <QuickTagPicker
-        :tags="QUICK_TAGS"
+        :tags="availableTags"
         :selected-tag="selectedTag"
         :disabled="recorder.isRecording.value"
         @select="selectedTag = $event"
+        @add-tag="handleAddCustomTag"
       />
 
       <div v-if="recorder.errorMessage.value" class="error-toast" role="alert">
