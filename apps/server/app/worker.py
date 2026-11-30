@@ -1,49 +1,54 @@
 import asyncio
 import logging
 import os
-from uuid import uuid4
 
+import aiofiles
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .deps import AsyncSessionLocal
 from .models import Note, NoteStatus
+from .services.ai_pipeline import process_audio_with_ai, structure_text_with_ai
 
 logger = logging.getLogger(__name__)
 
 
-async def mock_asr(file_path: str) -> str:
-    await asyncio.sleep(0.05)
-    return f"Расшифровка аудиофайла {os.path.basename(file_path)} (mock ASR)."
-
-
-async def mock_llm(transcript: str, existing_tags: list[str] | None = None) -> dict:
-    await asyncio.sleep(0.05)
-    base_tags = list(dict.fromkeys([t for t in (existing_tags or []) if t] + ["mock"]))
-    first_sentence = transcript.split(".")[0].strip()[:64] or "Структурированная заметка"
-    return {
-        "title": first_sentence,
-        "summary": transcript[:140],
-        "action_items": [
-            {"id": f"a-{uuid4().hex[:8]}", "text": "Проверить заметку после обработки", "done": False}
-        ],
-        "ai_questions": [
-            {"id": f"q-{uuid4().hex[:8]}", "text": "Нужно ли уточнить детали по этой мысли?", "resolved": False}
-        ],
-        "tags": base_tags,
-    }
-
-
-async def process_note(session: AsyncSession, note: Note) -> None:
+async def process_note(
+    session: AsyncSession,
+    note: Note,
+    audio_bytes: bytes | None = None,
+    audio_mime: str | None = None,
+) -> None:
     try:
         if note.audio_path and not note.raw_transcript:
-            note.raw_transcript = await mock_asr(note.audio_path)
-            note.status = NoteStatus.transcribed.value
+            raw_bytes = audio_bytes
+            if raw_bytes is None and os.path.isfile(note.audio_path):
+                async with aiofiles.open(note.audio_path, "rb") as f:
+                    raw_bytes = await f.read()
+
+            if raw_bytes is None:
+                raise FileNotFoundError(f"Audio file not available for note {note.id}")
+
+            result = await process_audio_with_ai(
+                audio_bytes=raw_bytes,
+                filename=os.path.basename(note.audio_path) or "note.webm",
+                content_type=audio_mime,
+                existing_tags=note.tags or [],
+            )
+            note.raw_transcript = result["raw_transcript"]
+            note.title = result["title"]
+            note.summary = result["summary"]
+            note.action_items = result["action_items"]
+            note.ai_questions = result["ai_questions"]
+            note.tags = result["tags"]
+            note.status = NoteStatus.structured.value
+            note.error_message = None
             await session.commit()
             await session.refresh(note)
+            return
 
         if note.raw_transcript:
-            llm_result = await mock_llm(note.raw_transcript, note.tags or [])
+            llm_result = await structure_text_with_ai(note.raw_transcript, note.tags or [])
             note.title = llm_result["title"]
             note.summary = llm_result["summary"]
             note.action_items = llm_result["action_items"]
@@ -56,8 +61,9 @@ async def process_note(session: AsyncSession, note: Note) -> None:
     except Exception as exc:
         await session.rollback()
         note.status = NoteStatus.failed.value
-        note.error_message = str(exc)
+        note.error_message = str(exc)[:500]
         await session.commit()
+        await session.refresh(note)
         logger.exception("Failed processing note %s", note.id)
 
 

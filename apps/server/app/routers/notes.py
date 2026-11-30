@@ -19,8 +19,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..deps import get_db
 from ..models import Note, NoteStatus
 from ..schemas import NoteCreateText, NoteRead, NoteReprocessRequest, NoteUpdate
+from ..worker import process_note
 
 router = APIRouter()
+
+IS_SERVERLESS = bool(os.getenv("VERCEL") or os.getenv("AI_SYNC_PROCESS"))
 
 DEFAULT_MEDIA_DIR = "/tmp/media" if os.getenv("VERCEL") else "/app/media"
 MEDIA_DIR = os.getenv("MEDIA_DIR", DEFAULT_MEDIA_DIR)
@@ -115,6 +118,8 @@ async def create_audio_note(
             return note_to_schema(existing_after_race)
         raise
     await db.refresh(note)
+    if IS_SERVERLESS:
+        await process_note(db, note, audio_bytes=content, audio_mime=file.content_type)
     return note_to_schema(note)
 
 
@@ -154,6 +159,8 @@ async def create_text_note(
             return note_to_schema(existing_after_race)
         raise
     await db.refresh(note)
+    if IS_SERVERLESS:
+        await process_note(db, note)
     return note_to_schema(note)
 
 
@@ -233,6 +240,8 @@ async def reprocess_note(
     note.error_message = None
     await db.commit()
     await db.refresh(note)
+    if IS_SERVERLESS:
+        await process_note(db, note)
     return note_to_schema(note)
 
 

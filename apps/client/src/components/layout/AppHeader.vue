@@ -116,11 +116,29 @@ const showSpinner = computed(() => props.health === 'syncing')
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
   text-decoration: none;
   color: var(--text-primary);
   font-weight: 700;
   font-size: 1.05rem;
   letter-spacing: -0.02em;
+  white-space: nowrap;
+}
+
+.brand-title {
+  white-space: nowrap;
+}
+
+@media (max-width: 480px) {
+  .header-inner {
+    padding: 8px 12px;
+    gap: 8px;
+  }
+
+  .brand {
+    font-size: 0.94rem;
+    gap: 6px;
+  }
 }
 
 .desktop-nav {

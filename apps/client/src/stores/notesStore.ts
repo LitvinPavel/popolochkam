@@ -11,6 +11,7 @@ import type { FlattenedAiQuestion, Note, SyncHealth } from '@/types/note'
 
 const DEMO_SEED_META_KEY = 'demo_seeded_v1'
 const POLL_INTERVAL_MS = 2500
+const MAX_POLL_ATTEMPTS = 24
 
 function createUuid(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -42,6 +43,7 @@ export const useNotesStore = defineStore('notes', () => {
   const isSyncing = shallowRef(false)
 
   let pollTimer: ReturnType<typeof setInterval> | null = null
+  let pollAttempts = 0
 
   const isOffline = computed(() => !browserOnline.value || simulatedOffline.value)
 
@@ -147,6 +149,7 @@ export const useNotesStore = defineStore('notes', () => {
       clearInterval(pollTimer)
       pollTimer = null
     }
+    pollAttempts = 0
   }
 
   async function pollActiveNotes(): Promise<void> {
@@ -158,6 +161,12 @@ export const useNotesStore = defineStore('notes', () => {
       (n) => n.status === 'queued' || n.status === 'transcribed'
     )
     if (active.length === 0) {
+      stopPolling()
+      return
+    }
+
+    pollAttempts += 1
+    if (pollAttempts > MAX_POLL_ATTEMPTS) {
       stopPolling()
       return
     }
@@ -197,6 +206,7 @@ export const useNotesStore = defineStore('notes', () => {
       return
     }
     if (pollTimer !== null) return
+    pollAttempts = 0
     pollTimer = setInterval(() => {
       void pollActiveNotes()
     }, POLL_INTERVAL_MS)
