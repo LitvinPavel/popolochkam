@@ -1,0 +1,25 @@
+[tool.poetry]
+name = "popolochkam-server"
+version = "0.1.0"
+description = "FastAPI backend for PoPoLochkam"
+authors = ["User <user@example.com>"]
+
+[tool.poetry.dependencies]
+python = ">=3.12,<3.13"
+fastapi = "^0.111.0"
+uvicorn = {extras = ["standard"], version = "^0.30.0"}
+sqlalchemy = {version = "^2.0.30", extras = ["asyncpg"]}
+asyncpg = "^0.29.0"
+alembic = "^1.13.2"
+pydantic = "^2.7.1"
+pydantic-settings = "^2.3.3"
+python-dotenv = "^1.0.1"
+
+aiofiles = "^23.2.1"
+pytest = "^8.2.2"
+pytest-asyncio = "^0.23.7"
+httpx = "^0.27.0"
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"

@@ -1,0 +1,30 @@
+services:
+  db:
+    image: postgres:16-alpine
+    env_file:
+      - ./apps/server/.env.example
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-popolochkam}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  server:
+    build:
+      context: ./apps/server
+    env_file:
+      - ./apps/server/.env.example
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${SERVER_PORT:-8000}:8000"
+    volumes:
+      - media_data:/app/media
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  media_data:

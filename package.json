@@ -1,0 +1,10 @@
+{
+  "name": "popolochkam-monorepo",
+  "private": true,
+  "scripts": {
+    "dev": "pnpm --filter @popolochkam/client dev",
+    "build": "pnpm --filter @popolochkam/client build",
+    "typecheck": "pnpm --filter @popolochkam/client typecheck",
+    "test": "pnpm --filter @popolochkam/client test"
+  }
+}

@@ -1,0 +1,31 @@
+# Environment variables and secrets
+.env
+.env.*
+agent.env
+*.env
+!.env.example
+!apps/server/.env.example
+
+# Dependencies
+node_modules/
+.pnpm-store/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Build outputs
+dist/
+build/
+*.tsbuildinfo
+
+# Local media and database volumes
+media/
+apps/server/media/
+pg_data/
+
+# IDE and OS
+.DS_Store
+.vscode/
+.idea/

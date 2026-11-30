@@ -1,0 +1,542 @@
+import { computed, ref, shallowRef } from 'vue'
+import { defineStore } from 'pinia'
+import { INITIAL_MOCK_NOTES } from '@/data/mockNotes'
+import type { RecordedAudio } from '@/services/audio/RecorderService'
+import type { PendingQueueItem, StorageAdapter } from '@/services/storage/StorageAdapter'
+import { WebStorageAdapter } from '@/services/storage/WebStorageAdapter'
+import { ApiSyncTransport, type NotePatchPayload } from '@/services/sync/ApiSyncTransport'
+import { MockSyncTransport } from '@/services/sync/MockSyncTransport'
+import { SyncQueueService, type SyncTransport } from '@/services/sync/SyncQueueService'
+import type { FlattenedAiQuestion, Note, SyncHealth } from '@/types/note'
+
+const DEMO_SEED_META_KEY = 'demo_seeded_v1'
+const POLL_INTERVAL_MS = 2500
+
+function createUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+export const useNotesStore = defineStore('notes', () => {
+  const storage: StorageAdapter = new WebStorageAdapter()
+
+  const configuredBaseUrl = (
+    import.meta.env.VITE_API_BASE_URL || (import.meta.env.PROD ? '/api' : '')
+  ).trim()
+  const apiTransport: ApiSyncTransport | null = configuredBaseUrl
+    ? new ApiSyncTransport({
+        baseUrl: configuredBaseUrl,
+        token: import.meta.env.VITE_API_TOKEN ?? '',
+        storage
+      })
+    : null
+
+  const transport: SyncTransport = apiTransport ?? new MockSyncTransport()
+
+  const notes = ref<Note[]>([])
+  const initialized = shallowRef(false)
+  const browserOnline = shallowRef(typeof navigator !== 'undefined' ? navigator.onLine : true)
+  const simulatedOffline = shallowRef(false)
+  const isSyncing = shallowRef(false)
+
+  let pollTimer: ReturnType<typeof setInterval> | null = null
+
+  const isOffline = computed(() => !browserOnline.value || simulatedOffline.value)
+
+  const syncQueue = new SyncQueueService(
+    storage,
+    transport,
+    {
+      onSyncStateChange(syncing) {
+        isSyncing.value = syncing
+      },
+      onItemUploading(clientId) {
+        const target = notes.value.find((n) => n.client_id === clientId)
+        if (target) {
+          target.status = 'uploading'
+        }
+      },
+      onItemSynced(clientId, serverNote) {
+        notes.value = notes.value.filter((n) => n.client_id !== clientId)
+        notes.value.unshift(serverNote)
+        void storage.saveCachedNotes(notes.value)
+
+        if (
+          serverNote.audio_url &&
+          !serverNote.audio_url.startsWith('idb://') &&
+          !serverNote.audio_url.startsWith('mock://')
+        ) {
+          void storage.deleteLocalAudio(clientId)
+        }
+
+        startPollingIfNeeded()
+      },
+      onItemFailed(clientId, message, permanent) {
+        const target = notes.value.find((n) => n.client_id === clientId)
+        if (target) {
+          target.status = permanent ? 'failed' : 'pending_sync'
+          target.error_message = message
+        }
+        void storage.saveCachedNotes(notes.value)
+      }
+    },
+    { jitterRatio: 0.2 }
+  )
+
+  const sortedNotes = computed(() =>
+    [...notes.value].sort(
+      (a, b) => new Date(b.recorded_at).getTime() - new Date(a.recorded_at).getTime()
+    )
+  )
+
+  const pendingCount = computed(
+    () =>
+      notes.value.filter((n) => n.status === 'pending_sync' || n.status === 'uploading').length
+  )
+
+  const syncHealth = computed<SyncHealth>(() => {
+    if (isOffline.value) return 'offline'
+    if (isSyncing.value) return 'syncing'
+    if (pendingCount.value > 0) return 'pending'
+    return 'synced'
+  })
+
+  const allTags = computed(() => {
+    const set = new Set<string>()
+    for (const note of notes.value) {
+      for (const tag of note.tags) {
+        set.add(tag)
+      }
+    }
+    return [...set].sort((a, b) => a.localeCompare(b, 'ru'))
+  })
+
+  const openAiQuestions = computed<FlattenedAiQuestion[]>(() =>
+    collectAiQuestions(sortedNotes.value, false)
+  )
+
+  const allAiQuestions = computed<FlattenedAiQuestion[]>(() =>
+    collectAiQuestions(sortedNotes.value, 'all')
+  )
+
+  function collectAiQuestions(
+    list: Note[],
+    filterResolved: boolean | 'all'
+  ): FlattenedAiQuestion[] {
+    const result: FlattenedAiQuestion[] = []
+    for (const note of list) {
+      for (const q of note.ai_questions) {
+        if (filterResolved === 'all' || q.resolved === filterResolved) {
+          result.push({
+            noteId: note.id,
+            noteTitle: note.title,
+            recordedAt: note.recorded_at,
+            tags: note.tags,
+            question: q
+          })
+        }
+      }
+    }
+    return result
+  }
+
+  function stopPolling() {
+    if (pollTimer !== null) {
+      clearInterval(pollTimer)
+      pollTimer = null
+    }
+  }
+
+  async function pollActiveNotes(): Promise<void> {
+    if (!apiTransport || isOffline.value) {
+      stopPolling()
+      return
+    }
+    const active = notes.value.filter(
+      (n) => n.status === 'queued' || n.status === 'transcribed'
+    )
+    if (active.length === 0) {
+      stopPolling()
+      return
+    }
+
+    const results = await Promise.allSettled(active.map((n) => apiTransport.getNote(n.id)))
+    let changed = false
+
+    for (const res of results) {
+      if (res.status !== 'fulfilled') continue
+      const updated = res.value
+      const idx = notes.value.findIndex((n) => n.id === updated.id || n.client_id === updated.client_id)
+      if (idx !== -1) {
+        notes.value[idx] = updated
+        changed = true
+      }
+    }
+
+    if (changed) {
+      void storage.saveCachedNotes(notes.value)
+    }
+
+    const stillActive = notes.value.some(
+      (n) => n.status === 'queued' || n.status === 'transcribed'
+    )
+    if (!stillActive) {
+      stopPolling()
+    }
+  }
+
+  function startPollingIfNeeded() {
+    if (!apiTransport || isOffline.value) return
+    const hasActive = notes.value.some(
+      (n) => n.status === 'queued' || n.status === 'transcribed'
+    )
+    if (!hasActive) {
+      stopPolling()
+      return
+    }
+    if (pollTimer !== null) return
+    pollTimer = setInterval(() => {
+      void pollActiveNotes()
+    }, POLL_INTERVAL_MS)
+  }
+
+  function mergeNotesWithQueue(serverNotes: Note[], queue: PendingQueueItem[]): Note[] {
+    const byClientId = new Map<string, Note>()
+    for (const srv of serverNotes) {
+      byClientId.set(srv.client_id, srv)
+    }
+    for (const item of queue) {
+      if (!byClientId.has(item.client_id)) {
+        byClientId.set(item.client_id, buildLocalPendingNote(item))
+      }
+    }
+    return [...byClientId.values()]
+  }
+
+  async function init(): Promise<void> {
+    if (initialized.value) return
+    initialized.value = true
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleOnline)
+      window.addEventListener('offline', handleOffline)
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange)
+    }
+
+    const cached = await storage.getCachedNotes()
+    const seeded = await storage.getMeta<boolean>(DEMO_SEED_META_KEY)
+
+    if (!apiTransport && cached.length === 0 && !seeded) {
+      notes.value = structuredClone(INITIAL_MOCK_NOTES)
+      await storage.saveCachedNotes(notes.value)
+      await storage.setMeta(DEMO_SEED_META_KEY, true)
+    } else {
+      notes.value = cached
+    }
+
+    // Восстанавливаем несинхронизированные элементы очереди после перезагрузки страницы
+    const queue = await storage.getQueue()
+    for (const item of queue) {
+      const existing = notes.value.find((n) => n.client_id === item.client_id)
+      if (!existing) {
+        notes.value.unshift(buildLocalPendingNote(item))
+      } else if (existing.status === 'uploading') {
+        existing.status = 'pending_sync'
+      }
+    }
+
+    if (apiTransport && !isOffline.value) {
+      try {
+        const serverNotes = await apiTransport.listNotes()
+        notes.value = mergeNotesWithQueue(serverNotes, queue)
+        await storage.saveCachedNotes(notes.value)
+      } catch {
+        // Сервер может ещё просыпаться — остаёмся на кэше + очереди
+      }
+    }
+
+    if (!isOffline.value && queue.length > 0) {
+      void syncQueue.flush(false)
+    }
+    startPollingIfNeeded()
+  }
+
+  function buildLocalPendingNote(item: PendingQueueItem): Note {
+    return {
+      id: `local-${item.client_id}`,
+      client_id: item.client_id,
+      source: item.source,
+      recorded_at: item.recorded_at,
+      duration_sec: item.duration_sec,
+      audio_url: item.kind === 'audio' ? `idb://${item.client_id}` : null,
+      raw_transcript: item.text,
+      title:
+        item.kind === 'text'
+          ? (item.text ?? 'Текстовая заметка').slice(0, 64)
+          : item.hint_tag
+            ? `Голосовая заметка #${item.hint_tag}`
+            : 'Голосовая заметка',
+      summary: 'Сохранено локально и ждёт отправки на сервер.',
+      action_items: [],
+      ai_questions: [],
+      tags: item.hint_tag ? [item.hint_tag] : [],
+      status: item.permanent_error ? 'failed' : 'pending_sync',
+      error_message: item.last_error,
+      created_at: item.created_at,
+      updated_at: item.created_at
+    }
+  }
+
+  function handleOnline() {
+    browserOnline.value = true
+    if (!isOffline.value) {
+      void syncQueue.flush(false)
+      startPollingIfNeeded()
+    }
+  }
+
+  function handleOffline() {
+    browserOnline.value = false
+    syncQueue.clearScheduledRetry()
+    stopPolling()
+  }
+
+  function handleVisibilityChange() {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !isOffline.value) {
+      if (pendingCount.value > 0) {
+        void syncQueue.flush(false)
+      }
+      startPollingIfNeeded()
+    }
+  }
+
+  async function addVoiceNote(audio: RecordedAudio, tag: string | null): Promise<Note> {
+    const clientId = createUuid()
+    const nowIso = new Date().toISOString()
+
+    await storage.saveLocalAudio(clientId, audio.blob, audio.mimeType)
+
+    const queueItem: PendingQueueItem = {
+      client_id: clientId,
+      kind: 'audio',
+      recorded_at: nowIso,
+      duration_sec: audio.durationSec,
+      hint_tag: tag,
+      source: 'app',
+      mime_type: audio.mimeType,
+      text: null,
+      blob: audio.blob,
+      attempts: 0,
+      next_retry_at: 0,
+      last_error: null,
+      permanent_error: false,
+      created_at: nowIso
+    }
+
+    const note = buildLocalPendingNote(queueItem)
+    notes.value.unshift(note)
+    await storage.upsertCachedNote(note)
+    await storage.enqueue(queueItem)
+
+    if (!isOffline.value) {
+      void syncQueue.flush(true)
+    }
+    return note
+  }
+
+  async function addTextNote(text: string, tag: string | null): Promise<Note> {
+    const clientId = createUuid()
+    const nowIso = new Date().toISOString()
+    const trimmed = text.trim()
+
+    const queueItem: PendingQueueItem = {
+      client_id: clientId,
+      kind: 'text',
+      recorded_at: nowIso,
+      duration_sec: null,
+      hint_tag: tag,
+      source: 'app',
+      mime_type: null,
+      text: trimmed,
+      attempts: 0,
+      next_retry_at: 0,
+      last_error: null,
+      permanent_error: false,
+      created_at: nowIso
+    }
+
+    const note = buildLocalPendingNote(queueItem)
+    notes.value.unshift(note)
+    await storage.upsertCachedNote(note)
+    await storage.enqueue(queueItem)
+
+    if (!isOffline.value) {
+      void syncQueue.flush(true)
+    }
+    return note
+  }
+
+  async function getPlayableAudioUrl(note: Note): Promise<string | null> {
+    if (!note.audio_url) return null
+    if (note.audio_url.startsWith('idb://')) {
+      const clientId = note.audio_url.slice('idb://'.length)
+      const record = await storage.getLocalAudio(clientId)
+      if (!record) return null
+      return URL.createObjectURL(record.blob)
+    }
+    if (apiTransport && !note.audio_url.startsWith('mock://')) {
+      try {
+        return await apiTransport.fetchAudioBlobUrl(note.audio_url)
+      } catch {
+        return null
+      }
+    }
+    return note.audio_url
+  }
+
+  function toggleOfflineMode() {
+    simulatedOffline.value = !simulatedOffline.value
+    if (!isOffline.value) {
+      void syncQueue.flush(true)
+      startPollingIfNeeded()
+    } else {
+      syncQueue.clearScheduledRetry()
+      stopPolling()
+    }
+  }
+
+  function triggerSyncNow() {
+    if (!isOffline.value) {
+      void syncQueue.flush(true)
+      startPollingIfNeeded()
+    }
+  }
+
+  async function patchNoteOnServer(note: Note, patch: NotePatchPayload): Promise<void> {
+    if (!apiTransport || isOffline.value || note.id.startsWith('local-')) return
+    try {
+      const updated = await apiTransport.updateNote(note.id, patch)
+      const idx = notes.value.findIndex((n) => n.id === note.id)
+      if (idx !== -1) {
+        notes.value[idx] = updated
+        void storage.upsertCachedNote(updated)
+      }
+    } catch {
+      // Локальные изменения уже сохранены в IndexedDB
+    }
+  }
+
+  function toggleActionItem(noteId: string, itemId: string) {
+    const note = notes.value.find((n) => n.id === noteId)
+    const item = note?.action_items.find((a) => a.id === itemId)
+    if (item && note) {
+      item.done = !item.done
+      note.updated_at = new Date().toISOString()
+      void storage.upsertCachedNote(note)
+      void patchNoteOnServer(note, { action_items: note.action_items })
+    }
+  }
+
+  function toggleAiQuestion(noteId: string, questionId: string) {
+    const note = notes.value.find((n) => n.id === noteId)
+    const q = note?.ai_questions.find((item) => item.id === questionId)
+    if (q && note) {
+      q.resolved = !q.resolved
+      note.updated_at = new Date().toISOString()
+      void storage.upsertCachedNote(note)
+      void patchNoteOnServer(note, { ai_questions: note.ai_questions })
+    }
+  }
+
+  async function updateNoteFields(noteId: string, patch: NotePatchPayload): Promise<void> {
+    const note = notes.value.find((n) => n.id === noteId)
+    if (!note) return
+    if (patch.title !== undefined) note.title = patch.title
+    if (patch.summary !== undefined) note.summary = patch.summary
+    if (patch.tags !== undefined) note.tags = patch.tags
+    if (patch.action_items !== undefined) note.action_items = patch.action_items
+    if (patch.ai_questions !== undefined) note.ai_questions = patch.ai_questions
+    note.updated_at = new Date().toISOString()
+    await storage.upsertCachedNote(note)
+    await patchNoteOnServer(note, patch)
+  }
+
+  async function reprocessNote(noteId: string, tags?: string[]): Promise<void> {
+    const note = notes.value.find((n) => n.id === noteId)
+    if (!note || isOffline.value) return
+
+    if (tags !== undefined) {
+      note.tags = tags
+    }
+
+    if (apiTransport && !note.id.startsWith('local-')) {
+      try {
+        const updated = await apiTransport.reprocessNote(note.id, tags)
+        const idx = notes.value.findIndex((n) => n.id === noteId)
+        if (idx !== -1) {
+          notes.value[idx] = updated
+          await storage.upsertCachedNote(updated)
+        }
+        startPollingIfNeeded()
+        return
+      } catch (err) {
+        note.error_message = err instanceof Error ? err.message : 'Не удалось отправить на переобработку'
+        await storage.upsertCachedNote(note)
+        return
+      }
+    }
+
+    note.error_message = null
+    note.status = 'structured'
+    note.summary = note.raw_transcript
+      ? `Повторно структурировано${note.tags.length ? ` (#${note.tags.join(', #')})` : ''}: ${note.raw_transcript.slice(0, 90)}`
+      : note.summary
+    note.updated_at = new Date().toISOString()
+    await storage.upsertCachedNote(note)
+  }
+
+  async function deleteNote(noteId: string): Promise<void> {
+    const note = notes.value.find((n) => n.id === noteId)
+    notes.value = notes.value.filter((n) => n.id !== noteId)
+    await storage.deleteCachedNote(noteId)
+    if (note) {
+      await storage.removeQueueItem(note.client_id)
+      await storage.deleteLocalAudio(note.client_id)
+      if (apiTransport && !isOffline.value && !note.id.startsWith('local-')) {
+        try {
+          await apiTransport.deleteNote(note.id)
+        } catch {
+          // Игнорируем сетевую ошибку удаления, локально карточка уже удалена
+        }
+      }
+    }
+  }
+
+  return {
+    notes,
+    sortedNotes,
+    isOffline,
+    simulatedOffline,
+    isSyncing,
+    pendingCount,
+    syncHealth,
+    allTags,
+    openAiQuestions,
+    allAiQuestions,
+    init,
+    addVoiceNote,
+    addTextNote,
+    getPlayableAudioUrl,
+    toggleOfflineMode,
+    triggerSyncNow,
+    toggleActionItem,
+    toggleAiQuestion,
+    updateNoteFields,
+    reprocessNote,
+    deleteNote
+  }
+})
