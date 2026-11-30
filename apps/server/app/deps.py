@@ -1,8 +1,23 @@
 from collections.abc import AsyncGenerator
+import errno
 import os
+import socket
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
+
+if os.getenv("VERCEL"):
+    _orig_getaddrinfo = socket.getaddrinfo
+
+    def _getaddrinfo_with_ipv4_fallback(host, port, family=0, type=0, proto=0, flags=0):
+        try:
+            return _orig_getaddrinfo(host, port, family, type, proto, flags)
+        except OSError as exc:
+            if exc.errno == errno.EBUSY and family == socket.AF_UNSPEC:
+                return _orig_getaddrinfo(host, port, socket.AF_INET, type, proto, flags)
+            raise
+
+    socket.getaddrinfo = _getaddrinfo_with_ipv4_fallback
 
 raw_database_url = os.getenv(
     "DATABASE_URL",
