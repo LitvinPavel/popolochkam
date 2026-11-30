@@ -2,11 +2,11 @@ import asyncio
 import logging
 import os
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, status
 from fastapi.responses import JSONResponse
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import text
 
+from .auth import get_current_user
 from .deps import engine, get_db
 from .routers import notes
 from .worker import launch_worker
@@ -19,25 +19,11 @@ app = FastAPI(
     openapi_url="/api/openapi.json",
 )
 
-# ----- Authentication -----
-security = HTTPBearer(auto_error=False)
-API_TOKEN = os.getenv("API_TOKEN") or os.getenv("API_SECRET_KEY") or "TEST_TOKEN"
-
-
-def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)):
-    if not credentials or credentials.credentials != API_TOKEN:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing API token",
-        )
-    return True
-
-
-# Include routers (protected by token)
+# Include routers (protected by Supabase JWT or static API token)
 app.include_router(
     notes.router,
     prefix="/api/v1/notes",
-    dependencies=[Depends(verify_token)],
+    dependencies=[Depends(get_current_user)],
 )
 
 
@@ -64,6 +50,8 @@ async def startup_event():
     try:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            await conn.execute(text("ALTER TABLE notes ADD COLUMN IF NOT EXISTS user_id VARCHAR(64)"))
+            await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_user_id ON notes (user_id)"))
     except Exception:
         logger.exception("Failed to initialize database schema on startup")
 

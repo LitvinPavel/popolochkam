@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { Inbox, Mic, Moon, RefreshCw, Sparkles, Sun } from 'lucide-vue-next'
+import { Inbox, LogOut, Mic, Moon, RefreshCw, Sparkles, Sun } from 'lucide-vue-next'
 import AppLogo from '@/components/common/AppLogo.vue'
 import SyncBadge from '@/components/common/SyncBadge.vue'
 import type { SyncHealth } from '@/types/note'
@@ -12,11 +12,14 @@ interface Props {
   pendingCount: number
   openQuestionsCount: number
   theme: ThemeMode
+  showLogout?: boolean
+  userEmail?: string
 }
 
 interface Emits {
   toggleTheme: []
   syncNow: []
+  logout: []
 }
 
 const props = defineProps<Props>()
@@ -41,7 +44,7 @@ const isSyncing = computed(() => props.health === 'syncing')
         <span class="brand-title">По полочкам</span>
       </RouterLink>
 
-      <nav class="desktop-nav" aria-label="Основная навигация">
+      <nav v-if="route.path !== '/login'" class="desktop-nav" aria-label="Основная навигация">
         <RouterLink
           v-for="item in navItems"
           :key="item.to"
@@ -56,22 +59,24 @@ const isSyncing = computed(() => props.health === 'syncing')
       </nav>
 
       <div class="header-actions">
-        <SyncBadge
-          :health="health"
-          :pending-count="pendingCount"
-          @sync-click="emit('syncNow')"
-        />
+        <template v-if="route.path !== '/login'">
+          <SyncBadge
+            :health="health"
+            :pending-count="pendingCount"
+            @sync-click="emit('syncNow')"
+          />
 
-        <button
-          type="button"
-          class="icon-btn"
-          :disabled="isSyncing"
-          title="Обновить и синхронизировать заметки"
-          aria-label="Обновить и синхронизировать заметки"
-          @click="emit('syncNow')"
-        >
-          <RefreshCw :size="17" :class="{ 'spin-icon': isSyncing }" />
-        </button>
+          <button
+            type="button"
+            class="icon-btn"
+            :disabled="isSyncing"
+            title="Обновить и синхронизировать заметки"
+            aria-label="Обновить и синхронизировать заметки"
+            @click="emit('syncNow')"
+          >
+            <RefreshCw :size="17" :class="{ 'spin-icon': isSyncing }" />
+          </button>
+        </template>
 
         <button
           type="button"
@@ -81,6 +86,17 @@ const isSyncing = computed(() => props.health === 'syncing')
         >
           <Sun v-if="theme === 'dark'" :size="17" />
           <Moon v-else :size="17" />
+        </button>
+
+        <button
+          v-if="showLogout"
+          type="button"
+          class="icon-btn"
+          :title="userEmail ? `Выйти (${userEmail})` : 'Выйти из аккаунта'"
+          aria-label="Выйти из аккаунта"
+          @click="emit('logout')"
+        >
+          <LogOut :size="16" />
         </button>
       </div>
     </div>

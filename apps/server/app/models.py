@@ -19,6 +19,7 @@ class Note(Base):
     __tablename__ = "notes"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid())
+    user_id = Column(String(64), nullable=True, index=True)
     client_id = Column(String(64), nullable=False, unique=True, index=True)
     source = Column(String(16), nullable=False, server_default="app")
     recorded_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())

@@ -13,6 +13,7 @@ export interface NotePatchPayload {
 export interface ApiSyncTransportOptions {
   baseUrl: string
   token?: string
+  getToken?: () => Promise<string> | string
   storage?: StorageAdapter
   fetchImpl?: typeof fetch
 }
@@ -53,6 +54,7 @@ export class ApiSyncTransport implements SyncTransport {
   private readonly apiBase: string
   private readonly originBase: string
   private readonly token: string
+  private readonly getToken?: () => Promise<string> | string
   private readonly storage?: StorageAdapter
   private readonly fetchImpl: typeof fetch
 
@@ -61,12 +63,15 @@ export class ApiSyncTransport implements SyncTransport {
     this.apiBase = normalized.apiBase
     this.originBase = normalized.originBase
     this.token = (options.token ?? '').trim()
+    this.getToken = options.getToken
     this.storage = options.storage
     this.fetchImpl = options.fetchImpl ?? fetch.bind(globalThis)
   }
 
-  private getAuthHeaders(): Record<string, string> {
+  private async getAuthHeaders(): Promise<Record<string, string>> {
+    const resolvedFromProvider = this.getToken ? (await this.getToken()).trim() : ''
     const dynamicToken =
+      resolvedFromProvider ||
       this.token ||
       (typeof localStorage !== 'undefined' ? localStorage.getItem('popolochkam_api_token') ?? '' : '')
     return dynamicToken ? { Authorization: `Bearer ${dynamicToken}` } : {}
@@ -75,7 +80,7 @@ export class ApiSyncTransport implements SyncTransport {
   private async requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
     const url = `${this.apiBase}${path}`
     const headers = new Headers(init.headers)
-    for (const [k, v] of Object.entries(this.getAuthHeaders())) {
+    for (const [k, v] of Object.entries(await this.getAuthHeaders())) {
       headers.set(k, v)
     }
 
@@ -191,7 +196,7 @@ export class ApiSyncTransport implements SyncTransport {
         : `${this.originBase}${audioUrl}`
 
     const response = await this.fetchImpl(resolvedUrl, {
-      headers: this.getAuthHeaders()
+      headers: await this.getAuthHeaders()
     })
     if (!response.ok) return null
     const blob = await response.blob()

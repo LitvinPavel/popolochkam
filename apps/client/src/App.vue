@@ -1,17 +1,28 @@
 <script setup lang="ts">
 import { onMounted } from 'vue'
-import { RouterView } from 'vue-router'
+import { RouterView, useRoute, useRouter } from 'vue-router'
 import AppHeader from '@/components/layout/AppHeader.vue'
 import MobileNav from '@/components/layout/MobileNav.vue'
 import { useTheme } from '@/composables/useTheme'
+import { useAuthStore } from '@/stores/authStore'
 import { useNotesStore } from '@/stores/notesStore'
 
+const route = useRoute()
+const router = useRouter()
+const authStore = useAuthStore()
 const store = useNotesStore()
 const { theme, toggleTheme } = useTheme()
 
-onMounted(() => {
-  void store.init()
+onMounted(async () => {
+  await authStore.init()
+  await store.init()
 })
+
+async function handleLogout() {
+  await authStore.signOut()
+  await store.onAuthSignedOut()
+  await router.replace('/login')
+}
 </script>
 
 <template>
@@ -21,8 +32,11 @@ onMounted(() => {
       :pending-count="store.pendingCount"
       :open-questions-count="store.openAiQuestions.length"
       :theme="theme"
+      :show-logout="authStore.isAuthEnabled && authStore.isAuthenticated"
+      :user-email="authStore.userEmail"
       @toggle-theme="toggleTheme"
       @sync-now="store.triggerSyncNow"
+      @logout="handleLogout"
     />
 
     <div class="app-content">
@@ -30,6 +44,7 @@ onMounted(() => {
     </div>
 
     <MobileNav
+      v-if="route.path !== '/login' && authStore.isAuthenticated"
       :pending-count="store.pendingCount"
       :open-questions-count="store.openAiQuestions.length"
     />

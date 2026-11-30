@@ -1,7 +1,7 @@
 """Notes router for PoPoLochkam backend.
 
 Provides CRUD endpoints and idempotent creation for audio and text notes.
-All routes are protected by bearer token via dependency in main.
+All routes are scoped to the authenticated user when Supabase Auth is active.
 """
 
 from datetime import datetime, timezone
@@ -16,6 +16,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..auth import AuthUser, get_current_user
 from ..deps import get_db
 from ..models import Note, NoteStatus
 from ..schemas import NoteCreateText, NoteRead, NoteReprocessRequest, NoteUpdate
@@ -45,6 +46,13 @@ def _parse_recorded_at(raw: str | None) -> datetime:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt
+
+
+def _user_scoped_note_stmt(note_id: UUID, current_user: AuthUser):
+    stmt = select(Note).where(Note.id == note_id)
+    if current_user.user_id:
+        stmt = stmt.where(Note.user_id == current_user.user_id)
+    return stmt
 
 
 def note_to_schema(note: Note) -> NoteRead:
@@ -78,10 +86,13 @@ async def create_audio_note(
     hint_tag: str | None = Form(None),
     source: str = Form("app"),
     db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
 ):
     result = await db.execute(select(Note).where(Note.client_id == client_id))
     existing = result.scalar_one_or_none()
     if existing:
+        if current_user.user_id and existing.user_id and existing.user_id != current_user.user_id:
+            raise HTTPException(status_code=403, detail="Forbidden client_id")
         return note_to_schema(existing)
 
     parsed_recorded_at = _parse_recorded_at(recorded_at)
@@ -97,6 +108,7 @@ async def create_audio_note(
     title = f"Голосовая заметка #{tags[0]}" if tags else "Голосовая заметка"
 
     note = Note(
+        user_id=current_user.user_id,
         client_id=client_id,
         source=source,
         recorded_at=parsed_recorded_at,
@@ -127,10 +139,13 @@ async def create_audio_note(
 async def create_text_note(
     payload: NoteCreateText,
     db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
 ):
     result = await db.execute(select(Note).where(Note.client_id == payload.client_id))
     existing = result.scalar_one_or_none()
     if existing:
+        if current_user.user_id and existing.user_id and existing.user_id != current_user.user_id:
+            raise HTTPException(status_code=403, detail="Forbidden client_id")
         return note_to_schema(existing)
 
     tags = [payload.hint_tag.strip()] if payload.hint_tag and payload.hint_tag.strip() else []
@@ -138,6 +153,7 @@ async def create_text_note(
     title = text_body[:64]
 
     note = Note(
+        user_id=current_user.user_id,
         client_id=payload.client_id,
         source=payload.source,
         recorded_at=payload.recorded_at or datetime.now(timezone.utc),
@@ -170,20 +186,28 @@ async def list_notes(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
 ):
-    result = await db.execute(
-        select(Note)
-        .order_by(Note.recorded_at.desc(), Note.created_at.desc())
+    stmt = select(Note)
+    if current_user.user_id:
+        stmt = stmt.where(Note.user_id == current_user.user_id)
+    stmt = (
+        stmt.order_by(Note.recorded_at.desc(), Note.created_at.desc())
         .limit(limit)
         .offset(offset)
     )
+    result = await db.execute(stmt)
     notes = result.scalars().all()
     return [note_to_schema(n) for n in notes]
 
 
 @router.get("/{note_id}", response_model=NoteRead)
-async def get_note(note_id: UUID, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Note).where(Note.id == note_id))
+async def get_note(
+    note_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
+):
+    result = await db.execute(_user_scoped_note_stmt(note_id, current_user))
     note = result.scalar_one_or_none()
     if not note:
         raise HTTPException(status_code=404, detail="Note not found")
@@ -191,8 +215,12 @@ async def get_note(note_id: UUID, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/{note_id}/audio")
-async def get_audio(note_id: UUID, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Note).where(Note.id == note_id))
+async def get_audio(
+    note_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
+):
+    result = await db.execute(_user_scoped_note_stmt(note_id, current_user))
     note = result.scalar_one_or_none()
     if not note or not note.audio_path or not os.path.isfile(note.audio_path):
         raise HTTPException(status_code=404, detail="Audio not found")
@@ -210,8 +238,9 @@ async def update_note(
     note_id: UUID,
     payload: NoteUpdate,
     db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
 ):
-    result = await db.execute(select(Note).where(Note.id == note_id))
+    result = await db.execute(_user_scoped_note_stmt(note_id, current_user))
     note = result.scalar_one_or_none()
     if not note:
         raise HTTPException(status_code=404, detail="Note not found")
@@ -229,8 +258,9 @@ async def reprocess_note(
     note_id: UUID,
     payload: NoteReprocessRequest | None = Body(None),
     db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
 ):
-    result = await db.execute(select(Note).where(Note.id == note_id))
+    result = await db.execute(_user_scoped_note_stmt(note_id, current_user))
     note = result.scalar_one_or_none()
     if not note:
         raise HTTPException(status_code=404, detail="Note not found")
@@ -246,12 +276,19 @@ async def reprocess_note(
 
 
 @router.delete("/{note_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_note(note_id: UUID, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Note).where(Note.id == note_id))
+async def delete_note(
+    note_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
+):
+    result = await db.execute(_user_scoped_note_stmt(note_id, current_user))
     note = result.scalar_one_or_none()
     if not note:
         raise HTTPException(status_code=404, detail="Note not found")
     if note.audio_path and os.path.isfile(note.audio_path):
         os.remove(note.audio_path)
-    await db.execute(delete(Note).where(Note.id == note_id))
+    del_stmt = delete(Note).where(Note.id == note_id)
+    if current_user.user_id:
+        del_stmt = del_stmt.where(Note.user_id == current_user.user_id)
+    await db.execute(del_stmt)
     await db.commit()

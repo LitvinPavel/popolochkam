@@ -7,6 +7,7 @@ import { WebStorageAdapter } from '@/services/storage/WebStorageAdapter'
 import { ApiSyncTransport, type NotePatchPayload } from '@/services/sync/ApiSyncTransport'
 import { MockSyncTransport } from '@/services/sync/MockSyncTransport'
 import { SyncQueueService, type SyncTransport } from '@/services/sync/SyncQueueService'
+import { useAuthStore } from '@/stores/authStore'
 import type { FlattenedAiQuestion, Note, SyncHealth } from '@/types/note'
 
 const DEMO_SEED_META_KEY = 'demo_seeded_v1'
@@ -21,6 +22,7 @@ function createUuid(): string {
 }
 
 export const useNotesStore = defineStore('notes', () => {
+  const authStore = useAuthStore()
   const storage: StorageAdapter = new WebStorageAdapter()
 
   const configuredBaseUrl = (
@@ -30,6 +32,7 @@ export const useNotesStore = defineStore('notes', () => {
     ? new ApiSyncTransport({
         baseUrl: configuredBaseUrl,
         token: import.meta.env.VITE_API_TOKEN ?? '',
+        getToken: () => authStore.getValidAccessToken(),
         storage
       })
     : null
@@ -259,7 +262,7 @@ export const useNotesStore = defineStore('notes', () => {
       }
     }
 
-    if (apiTransport && !isOffline.value) {
+    if (apiTransport && !isOffline.value && authStore.isAuthenticated) {
       try {
         const serverNotes = await apiTransport.listNotes()
         notes.value = mergeNotesWithQueue(serverNotes, queue)
@@ -269,10 +272,12 @@ export const useNotesStore = defineStore('notes', () => {
       }
     }
 
-    if (!isOffline.value && queue.length > 0) {
+    if (!isOffline.value && authStore.isAuthenticated && queue.length > 0) {
       void syncQueue.flush(false)
     }
-    startPollingIfNeeded()
+    if (authStore.isAuthenticated) {
+      startPollingIfNeeded()
+    }
   }
 
   function buildLocalPendingNote(item: PendingQueueItem): Note {
@@ -420,7 +425,7 @@ export const useNotesStore = defineStore('notes', () => {
   }
 
   async function triggerSyncNow(): Promise<void> {
-    if (isOffline.value) return
+    if (isOffline.value || !authStore.isAuthenticated) return
     await syncQueue.flush(true)
     if (apiTransport) {
       try {
@@ -435,6 +440,16 @@ export const useNotesStore = defineStore('notes', () => {
       }
     }
     startPollingIfNeeded()
+  }
+
+  async function onAuthSignedIn(): Promise<void> {
+    await triggerSyncNow()
+  }
+
+  async function onAuthSignedOut(): Promise<void> {
+    stopPolling()
+    notes.value = []
+    await storage.saveCachedNotes([])
   }
 
   async function patchNoteOnServer(note: Note, patch: NotePatchPayload): Promise<void> {
@@ -558,6 +573,8 @@ export const useNotesStore = defineStore('notes', () => {
     toggleAiQuestion,
     updateNoteFields,
     reprocessNote,
-    deleteNote
+    deleteNote,
+    onAuthSignedIn,
+    onAuthSignedOut
   }
 })
