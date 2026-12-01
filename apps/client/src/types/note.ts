@@ -47,4 +47,4 @@ export interface FlattenedAiQuestion {
   question: AiQuestionItem
 }
 
-export type SyncHealth = 'synced' | 'syncing' | 'offline' | 'pending'
+export type SyncHealth = 'synced' | 'syncing' | 'offline' | 'pending' | 'error'

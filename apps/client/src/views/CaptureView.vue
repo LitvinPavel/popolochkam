@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
 import { useRouter } from 'vue-router'
-import { AlertCircle, ArrowRight, CheckCircle2 } from 'lucide-vue-next'
+import { AlertCircle, ArrowRight, CheckCircle2, Keyboard, Mic } from 'lucide-vue-next'
 import QuickTagPicker from '@/components/capture/QuickTagPicker.vue'
 import RecordButton from '@/components/capture/RecordButton.vue'
 import QuickTextBox from '@/components/capture/QuickTextBox.vue'
@@ -30,6 +30,7 @@ function loadCustomTags(): string[] {
 const customTags = shallowRef<string[]>(loadCustomTags())
 const selectedTag = shallowRef<string | null>(null)
 const savedBanner = shallowRef<string | null>(null)
+const inputMode = shallowRef<'voice' | 'text'>('voice')
 
 const availableTags = computed(() => {
   const set = new Set<string>([...QUICK_TAGS, ...customTags.value, ...store.allTags])
@@ -86,7 +87,7 @@ async function handleQuickText(text: string) {
     <section class="capture-top">
       <div class="capture-heading">
         <h1 class="page-title">Быстрый захват</h1>
-        <p class="page-subtitle">Выберите тег по желанию и зафиксируйте мысль</p>
+        <p class="page-subtitle">Тег по желанию</p>
       </div>
 
       <QuickTagPicker
@@ -109,7 +110,38 @@ async function handleQuickText(text: string) {
     </section>
 
     <section class="capture-center">
+      <div
+        v-if="!recorder.isRecording.value"
+        class="mode-switch"
+        role="tablist"
+        aria-label="Режим ввода"
+      >
+        <button
+          type="button"
+          role="tab"
+          class="mode-tab"
+          :class="{ 'mode-tab--active': inputMode === 'voice' }"
+          :aria-selected="inputMode === 'voice'"
+          @click="inputMode = 'voice'"
+        >
+          <Mic :size="15" />
+          <span>Голос</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="mode-tab"
+          :class="{ 'mode-tab--active': inputMode === 'text' }"
+          :aria-selected="inputMode === 'text'"
+          @click="inputMode = 'text'"
+        >
+          <Keyboard :size="15" />
+          <span>Текст</span>
+        </button>
+      </div>
+
       <RecordButton
+        v-if="inputMode === 'voice' || recorder.isRecording.value"
         :is-recording="recorder.isRecording.value"
         :elapsed-sec="recorder.elapsedSec.value"
         :bars="recorder.bars.value"
@@ -117,7 +149,7 @@ async function handleQuickText(text: string) {
         @cancel="recorder.cancel()"
       />
 
-      <QuickTextBox v-if="!recorder.isRecording.value" @submit="handleQuickText" />
+      <QuickTextBox v-else @submit="handleQuickText" />
     </section>
 
     <section v-if="recentNotes.length > 0 && !recorder.isRecording.value" class="recent-strip">
@@ -207,8 +239,40 @@ async function handleQuickText(text: string) {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 26px;
+  gap: 22px;
   margin: auto 0;
+  width: 100%;
+}
+
+.mode-switch {
+  display: inline-grid;
+  grid-template-columns: repeat(2, 1fr);
+  padding: 4px;
+  border-radius: var(--radius-full);
+  background: var(--bg-surface-muted);
+  border: 1px solid var(--border-subtle);
+}
+
+.mode-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 16px;
+  border: none;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+  font-weight: 500;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.mode-tab--active {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-sm);
+  font-weight: 600;
 }
 
 .recent-strip {

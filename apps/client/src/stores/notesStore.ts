@@ -112,6 +112,7 @@ export const useNotesStore = defineStore('notes', () => {
   const syncHealth = computed<SyncHealth>(() => {
     if (isOffline.value) return 'offline'
     if (isSyncing.value) return 'syncing'
+    if (lastSyncError.value) return 'error'
     if (pendingCount.value > 0) return 'pending'
     return 'synced'
   })

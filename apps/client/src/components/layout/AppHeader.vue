@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { Inbox, LogOut, Mic, Moon, RefreshCw, Sparkles, Sun, User } from 'lucide-vue-next'
+import { Inbox, LogOut, Mic, Moon, Sparkles, Sun, User } from 'lucide-vue-next'
 import AppLogo from '@/components/common/AppLogo.vue'
 import SyncBadge from '@/components/common/SyncBadge.vue'
 import type { SyncHealth } from '@/types/note'
@@ -35,7 +35,7 @@ const navItems = computed(() => [
   { to: '/profile', label: 'Профиль', icon: User, badge: 0 }
 ])
 
-const isSyncing = computed(() => props.health === 'syncing')
+
 </script>
 
 <template>
@@ -61,25 +61,14 @@ const isSyncing = computed(() => props.health === 'syncing')
       </nav>
 
       <div class="header-actions">
-        <template v-if="route.path !== '/login'">
-          <SyncBadge
-            :health="health"
-            :pending-count="pendingCount"
-            :last-error="lastSyncError"
-            @sync-click="emit('syncNow')"
-          />
-
-          <button
-            type="button"
-            class="icon-btn"
-            :disabled="isSyncing"
-            title="Обновить и синхронизировать заметки"
-            aria-label="Обновить и синхронизировать заметки"
-            @click="emit('syncNow')"
-          >
-            <RefreshCw :size="17" :class="{ 'spin-icon': isSyncing }" />
-          </button>
-        </template>
+        <SyncBadge
+          v-if="route.path !== '/login'"
+          :health="health"
+          :pending-count="pendingCount"
+          :error-message="lastSyncError"
+          compact
+          @sync-click="emit('syncNow')"
+        />
 
         <button
           type="button"

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, shallowRef } from 'vue'
 import { useRouter } from 'vue-router'
-import { Check, LogOut, Moon, RefreshCw, Sparkles, Sun, User } from 'lucide-vue-next'
+import { Check, LogOut, Moon, Sparkles, Sun, User } from 'lucide-vue-next'
 import SyncBadge from '@/components/common/SyncBadge.vue'
 import { useTheme } from '@/composables/useTheme'
 import { ApiSyncTransport } from '@/services/sync/ApiSyncTransport'
@@ -118,43 +118,33 @@ onMounted(() => {
         </div>
       </header>
 
-      <div class="account-row">
-        <div class="account-info">
-          <span class="account-label">Аккаунт</span>
+      <div class="account-block">
+        <span class="account-label">Аккаунт</span>
+        <div class="account-line">
           <span class="account-email">
             {{ authStore.userEmail || 'Локальный режим (без Supabase Auth)' }}
           </span>
+          <button
+            v-if="authStore.isAuthEnabled && authStore.isAuthenticated"
+            type="button"
+            class="btn-outline btn-outline--danger"
+            @click="handleLogout"
+          >
+            <LogOut :size="15" />
+            <span>Выйти</span>
+          </button>
         </div>
-
-        <button
-          v-if="authStore.isAuthEnabled && authStore.isAuthenticated"
-          type="button"
-          class="btn-outline btn-outline--danger"
-          @click="handleLogout"
-        >
-          <LogOut :size="15" />
-          <span>Выйти</span>
-        </button>
       </div>
 
       <div class="prefs-row">
         <div class="pref-item">
           <span class="account-label">Синхронизация</span>
-          <div class="pref-controls">
-            <SyncBadge
-              :health="notesStore.syncHealth"
-              :pending-count="notesStore.pendingCount"
-              @sync-click="notesStore.triggerSyncNow()"
-            />
-            <button
-              type="button"
-              class="btn-outline"
-              @click="notesStore.triggerSyncNow()"
-            >
-              <RefreshCw :size="14" :class="{ 'spin-icon': notesStore.isSyncing }" />
-              <span>Обновить</span>
-            </button>
-          </div>
+          <SyncBadge
+            :health="notesStore.syncHealth"
+            :pending-count="notesStore.pendingCount"
+            :error-message="notesStore.lastSyncError"
+            @sync-click="notesStore.triggerSyncNow()"
+          />
         </div>
 
         <div class="pref-item">
@@ -175,7 +165,7 @@ onMounted(() => {
           <div>
             <h2 class="card-title">Мои инструкции для AI</h2>
             <p class="card-subtitle">
-              Свободный контекст о вас, проектах и правилах разбора заметок
+              Свободный контекст о сфере деятельности, проектах и правилах разбора заметок
             </p>
           </div>
         </div>
@@ -192,7 +182,7 @@ onMounted(() => {
         maxlength="4000"
         class="instructions-textarea"
         :disabled="loading"
-        placeholder="Например: Меня зовут Павел, я Frontend-разработчик. В заметках часто упоминаю проекты По полочкам и дом у мамы. Если говорю про задачи — формулируй их коротко и в повелительном наклонении. Предпочитаю теги: работа, разработка, дом, семья, покупки."
+        placeholder="Например: Сфера — дизайн и разработка интерфейсов. В заметках часто встречаются рабочие термины и названия проектов. Задачи формулировать кратко, в инфинитиве. Предпочтительные теги: работа, проект, дом, покупки, идеи."
       />
 
       <div class="instructions-footer">
@@ -273,7 +263,22 @@ onMounted(() => {
   color: var(--text-secondary);
 }
 
-.account-row,
+.account-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.account-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
 .prefs-row {
   display: flex;
   flex-wrap: wrap;
@@ -284,7 +289,6 @@ onMounted(() => {
   border-top: 1px solid var(--border-subtle);
 }
 
-.account-info,
 .pref-item {
   display: flex;
   flex-direction: column;

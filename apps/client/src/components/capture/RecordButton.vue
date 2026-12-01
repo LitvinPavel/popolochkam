@@ -20,8 +20,8 @@ const emit = defineEmits<Emits>()
 const formattedTime = computed(() => formatDuration(props.elapsedSec))
 const hintText = computed(() =>
   props.isRecording
-    ? 'Говорите свободно — нажмите, чтобы сохранить'
-    : 'Нажмите и надиктуйте мысль — работает и без сети'
+    ? 'Идёт запись — нажатие сохранит заметку'
+    : 'Нажмите и надиктуйте мысль'
 )
 </script>
 
@@ -66,7 +66,10 @@ const hintText = computed(() =>
       </div>
     </div>
 
-    <p class="recorder-hint">{{ hintText }}</p>
+    <div class="recorder-hints">
+      <p class="recorder-hint">{{ hintText }}</p>
+      <p v-if="!isRecording" class="recorder-subhint">Работает и без сети</p>
+    </div>
   </div>
 </template>
 
@@ -184,12 +187,26 @@ const hintText = computed(() =>
   border-color: var(--status-danger);
 }
 
-.recorder-hint {
-  margin: 0;
-  font-size: 0.9rem;
-  color: var(--text-secondary);
+.recorder-hints {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
   text-align: center;
   max-width: 300px;
+}
+
+.recorder-hint {
+  margin: 0;
+  font-size: 0.94rem;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.recorder-subhint {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-muted);
 }
 
 @keyframes pulse {
