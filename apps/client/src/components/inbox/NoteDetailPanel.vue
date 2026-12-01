@@ -7,17 +7,23 @@ import {
   ChevronUp,
   Copy,
   Download,
+  Keyboard,
+  Mic,
   Pause,
   Pencil,
   Play,
   Plus,
   RotateCcw,
+  Send,
   Sparkles,
+  Square,
   Trash2,
   X
 } from 'lucide-vue-next'
 import PromptText from '@/components/common/PromptText.vue'
+import { useRecorder } from '@/composables/useRecorder'
 import { QUICK_TAGS } from '@/data/mockNotes'
+import type { RecordedAudio } from '@/services/audio/RecorderService'
 import type { NotePatchPayload } from '@/services/sync/ApiSyncTransport'
 import type { ActionItem, Note } from '@/types/note'
 import {
@@ -40,6 +46,8 @@ interface Emits {
   toggleQuestion: [noteId: string, questionId: string]
   updateNote: [noteId: string, patch: NotePatchPayload]
   reprocess: [noteId: string, tags?: string[]]
+  appendVoice: [noteId: string, audio: RecordedAudio]
+  appendText: [noteId: string, text: string]
   delete: [noteId: string]
 }
 
@@ -60,6 +68,13 @@ const draftTitle = shallowRef('')
 const draftSummary = shallowRef('')
 const draftTagsInput = shallowRef('')
 const draftActions = ref<ActionItem[]>([])
+
+const appendRecorder = useRecorder()
+const isAppending = shallowRef(false)
+const appendMode = shallowRef<'text' | 'voice'>('text')
+const appendDraftText = shallowRef('')
+
+const notePrompts = computed(() => props.note.ai_prompts ?? props.note.ai_questions ?? [])
 
 let audioEl: HTMLAudioElement | null = null
 let activeObjectUrl: string | null = null
@@ -84,10 +99,39 @@ watch(
     resetAudioPlayer()
     showTranscript.value = false
     isEditing.value = false
+    isAppending.value = false
+    appendDraftText.value = ''
+    if (appendRecorder.isRecording.value) {
+      appendRecorder.cancel()
+    }
   }
 )
 
 onUnmounted(resetAudioPlayer)
+
+function openAppend(mode: 'text' | 'voice' = 'text') {
+  appendMode.value = mode
+  isAppending.value = !isAppending.value
+}
+
+function submitAppendText() {
+  const text = appendDraftText.value.trim()
+  if (!text) return
+  emit('appendText', props.note.id, text)
+  appendDraftText.value = ''
+  isAppending.value = false
+}
+
+async function toggleAppendVoice() {
+  if (!appendRecorder.isRecording.value) {
+    await appendRecorder.start()
+    return
+  }
+  const audio = await appendRecorder.stop()
+  if (!audio) return
+  emit('appendVoice', props.note.id, audio)
+  isAppending.value = false
+}
 
 function startEditing() {
   draftTitle.value = props.note.title
@@ -217,6 +261,17 @@ function downloadMarkdown() {
 
       <div class="detail-actions">
         <button
+          v-if="!isEditing && !note.id.startsWith('local-')"
+          type="button"
+          class="action-text-btn"
+          :class="{ 'action-text-btn--active': isAppending }"
+          title="Дополнить заметку голосом или текстом"
+          @click="openAppend('text')"
+        >
+          <Plus :size="14" />
+          <span>Дополнить</span>
+        </button>
+        <button
           v-if="!isEditing"
           type="button"
           class="action-icon-btn"
@@ -335,6 +390,82 @@ function downloadMarkdown() {
           #{{ tag }}
         </button>
       </div>
+
+      <div v-if="isAppending && !note.id.startsWith('local-')" class="append-box">
+        <div class="append-header">
+          <span class="append-title">Дополнить заметку</span>
+          <div class="append-mode-tabs">
+            <button
+              type="button"
+              class="append-tab"
+              :class="{ 'append-tab--active': appendMode === 'text' }"
+              @click="appendMode = 'text'"
+            >
+              <Keyboard :size="13" />
+              <span>Текст</span>
+            </button>
+            <button
+              type="button"
+              class="append-tab"
+              :class="{ 'append-tab--active': appendMode === 'voice' }"
+              @click="appendMode = 'voice'"
+            >
+              <Mic :size="13" />
+              <span>Голос</span>
+            </button>
+          </div>
+        </div>
+
+        <form v-if="appendMode === 'text'" class="append-text-form" @submit.prevent="submitAppendText">
+          <textarea
+            v-model="appendDraftText"
+            rows="3"
+            class="edit-textarea"
+            placeholder="Что нужно добавить к этой заметке…"
+            @keydown.meta.enter.prevent="submitAppendText"
+            @keydown.ctrl.enter.prevent="submitAppendText"
+          />
+          <div class="edit-actions">
+            <button type="submit" class="btn-primary" :disabled="!appendDraftText.trim()">
+              <Send :size="14" />
+              <span>Дополнить</span>
+            </button>
+            <button type="button" class="btn-secondary" @click="isAppending = false">Отмена</button>
+          </div>
+        </form>
+
+        <div v-else class="append-voice-box">
+          <p v-if="appendRecorder.errorMessage.value" class="append-error">
+            {{ appendRecorder.errorMessage.value }}
+          </p>
+          <div class="append-voice-controls">
+            <button
+              type="button"
+              class="append-record-btn"
+              :class="{ 'append-record-btn--active': appendRecorder.isRecording.value }"
+              @click="toggleAppendVoice"
+            >
+              <Square v-if="appendRecorder.isRecording.value" :size="15" fill="currentColor" />
+              <Mic v-else :size="16" />
+              <span>
+                {{
+                  appendRecorder.isRecording.value
+                    ? `Сохранить (${formatDuration(appendRecorder.elapsedSec.value)})`
+                    : 'Надиктовать дополнение'
+                }}
+              </span>
+            </button>
+            <button
+              v-if="appendRecorder.isRecording.value"
+              type="button"
+              class="btn-secondary"
+              @click="appendRecorder.cancel()"
+            >
+              Отмена
+            </button>
+          </div>
+        </div>
+      </div>
     </template>
 
     <div v-if="note.status === 'failed'" class="error-banner">
@@ -384,14 +515,14 @@ function downloadMarkdown() {
       </ul>
     </div>
 
-    <div v-if="note.ai_questions.length > 0" class="detail-section">
+    <div v-if="notePrompts.length > 0" class="detail-section">
       <h3 class="section-heading">
         <Sparkles :size="15" />
-        <span>Запросы для AI</span>
+        <span>Вопросы для AI</span>
       </h3>
       <ul class="question-list">
         <li
-          v-for="q in note.ai_questions"
+          v-for="q in notePrompts"
           :key="q.id"
           class="question-card"
           :class="{ 'question-card--resolved': q.resolved }"
@@ -471,6 +602,103 @@ function downloadMarkdown() {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.action-text-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 45%, transparent);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.action-text-btn--active {
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  border-color: var(--accent-primary);
+}
+
+.append-box {
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.append-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.append-title {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.append-mode-tabs {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.append-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+}
+
+.append-tab--active {
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  border-color: var(--accent-primary);
+}
+
+.append-text-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.append-voice-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.append-record-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 14px;
+  border-radius: var(--radius-md);
+  border: none;
+  background: var(--accent-record);
+  color: #fff;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.append-error {
+  margin: 0 0 6px;
+  font-size: 0.8rem;
+  color: var(--status-danger);
 }
 
 .action-icon-btn {
@@ -608,6 +836,9 @@ function downloadMarkdown() {
 }
 
 .btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 8px 14px;
   border-radius: var(--radius-sm);
   border: none;
@@ -615,6 +846,11 @@ function downloadMarkdown() {
   color: var(--text-on-accent);
   font-size: 0.875rem;
   font-weight: 600;
+}
+
+.btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .btn-secondary {

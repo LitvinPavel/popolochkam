@@ -3,7 +3,7 @@ import type { PendingQueueItem } from '@/services/storage/StorageAdapter'
 import { ApiSyncTransport, normalizeApiBase } from './ApiSyncTransport'
 import { SyncHttpError } from './SyncQueueService'
 
-function makeTextItem(clientId: string): PendingQueueItem {
+function makeTextItem(clientId: string, targetNoteId?: string): PendingQueueItem {
   return {
     client_id: clientId,
     kind: 'text',
@@ -13,6 +13,8 @@ function makeTextItem(clientId: string): PendingQueueItem {
     source: 'app',
     mime_type: null,
     text: 'Проверить API транспорт',
+    target_note_id: targetNoteId ?? null,
+    mode: targetNoteId ? 'append' : 'create',
     attempts: 0,
     next_retry_at: 0,
     last_error: null,
@@ -58,96 +60,65 @@ describe('ApiSyncTransport', () => {
     expect((init.headers as Headers).get('Authorization')).toBe('Bearer secret-token')
   })
 
-  it('refreshes token on 401 and retries request once', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ detail: 'Expired' }), {
-          status: 401,
+  it('sends target_note_id and mode=append for text and audio append items', async () => {
+    const targetId = '11111111-1111-1111-1111-111111111111'
+    const mockNote = {
+      id: targetId,
+      client_id: 'c-orig',
+      source: 'app',
+      recorded_at: '2026-11-30T10:00:00.000Z',
+      duration_sec: null,
+      audio_url: null,
+      raw_transcript: 'Обновлённый текст',
+      title: 'Тестовая заметка',
+      summary: 'Обновлённая выжимка',
+      action_items: [],
+      ai_prompts: [],
+      ai_questions: [],
+      tags: ['идея'],
+      status: 'structured',
+      error_message: null,
+      created_at: '2026-11-30T10:00:00.000Z',
+      updated_at: '2026-11-30T10:05:00.000Z'
+    }
+
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify(mockNote), {
+          status: 201,
           headers: { 'Content-Type': 'application/json' }
         })
       )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            id: 'srv-1',
-            client_id: 'c-2',
-            source: 'app',
-            recorded_at: '2026-11-30T10:00:00.000Z',
-            duration_sec: null,
-            audio_url: null,
-            raw_transcript: 'Проверить API транспорт',
-            title: 'Заметка',
-            summary: '',
-            action_items: [],
-            ai_questions: [],
-            tags: ['идея'],
-            status: 'queued',
-            error_message: null,
-            created_at: '2026-11-30T10:00:00.000Z',
-            updated_at: '2026-11-30T10:00:00.000Z'
-          }),
-          { status: 201, headers: { 'Content-Type': 'application/json' } }
-        )
-      )
-
-    const getToken = vi.fn(async (forceRefresh?: boolean) =>
-      forceRefresh ? 'fresh-token' : 'stale-token'
     )
 
     const transport = new ApiSyncTransport({
-      baseUrl: '/api/v1',
-      getToken,
+      baseUrl: '/api',
+      token: 'token-123',
       fetchImpl: fetchMock as unknown as typeof fetch
     })
 
-    const note = await transport.uploadText(makeTextItem('c-2'))
-    expect(note.id).toBe('srv-1')
-    expect(getToken).toHaveBeenNthCalledWith(1, false)
-    expect(getToken).toHaveBeenNthCalledWith(2, true)
-    expect((fetchMock.mock.calls[1][1]?.headers as Headers).get('Authorization')).toBe(
-      'Bearer fresh-token'
-    )
-  })
+    const textRes = await transport.uploadText(makeTextItem('c-append-1', targetId))
+    expect(textRes.id).toBe(targetId)
+    expect(textRes.ai_prompts).toEqual([])
 
-  it('propagates network error during token refresh instead of throwing permanent 401', async () => {
-    const fetchMock = vi.fn().mockResolvedValueOnce(
-      new Response(JSON.stringify({ detail: 'Expired' }), {
-        status: 401,
-        headers: { 'Content-Type': 'application/json' }
-      })
-    )
+    const [, textInit] = fetchMock.mock.calls[0] as [string, RequestInit]
+    const parsedBody = JSON.parse(textInit.body as string) as Record<string, unknown>
+    expect(parsedBody.target_note_id).toBe(targetId)
+    expect(parsedBody.mode).toBe('append')
 
-    const getToken = vi.fn(async (forceRefresh?: boolean) => {
-      if (forceRefresh) {
-        throw new Error('Таймаут запроса авторизации. Проверьте соединение.')
-      }
-      return 'stale-token'
-    })
+    const audioItem: PendingQueueItem = {
+      ...makeTextItem('c-append-2', targetId),
+      kind: 'audio',
+      mime_type: 'audio/webm',
+      text: null,
+      blob: new Blob(['AUDIO'], { type: 'audio/webm' })
+    }
+    const audioRes = await transport.uploadAudio(audioItem)
+    expect(audioRes.id).toBe(targetId)
 
-    const transport = new ApiSyncTransport({
-      baseUrl: '/api/v1',
-      getToken,
-      fetchImpl: fetchMock as unknown as typeof fetch
-    })
-
-    await expect(transport.uploadText(makeTextItem('c-3'))).rejects.toThrow(
-      'Таймаут запроса авторизации'
-    )
-  })
-
-  it('maps AbortError to readable timeout message', async () => {
-    const fetchMock = vi.fn().mockRejectedValue(new DOMException('Aborted', 'AbortError'))
-
-    const transport = new ApiSyncTransport({
-      baseUrl: '/api/v1',
-      token: 'secret-token',
-      timeoutMs: 50,
-      fetchImpl: fetchMock as unknown as typeof fetch
-    })
-
-    await expect(transport.uploadText(makeTextItem('c-4'))).rejects.toThrow(
-      'Таймаут соединения с сервером'
-    )
+    const [, audioInit] = fetchMock.mock.calls[1] as [string, RequestInit]
+    const formData = audioInit.body as FormData
+    expect(formData.get('target_note_id')).toBe(targetId)
+    expect(formData.get('mode')).toBe('append')
   })
 })

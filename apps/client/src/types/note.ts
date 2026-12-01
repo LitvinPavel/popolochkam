@@ -31,6 +31,7 @@ export interface Note {
   title: string
   summary: string
   action_items: ActionItem[]
+  ai_prompts?: AiQuestionItem[]
   ai_questions: AiQuestionItem[]
   tags: string[]
   status: NoteStatus

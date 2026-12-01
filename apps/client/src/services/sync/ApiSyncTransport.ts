@@ -7,6 +7,7 @@ export interface NotePatchPayload {
   summary?: string
   tags?: string[]
   action_items?: ActionItem[]
+  ai_prompts?: AiQuestionItem[]
   ai_questions?: AiQuestionItem[]
 }
 
@@ -175,6 +176,12 @@ export class ApiSyncTransport implements SyncTransport {
     if (item.hint_tag) {
       form.append('hint_tag', item.hint_tag)
     }
+    if (item.target_note_id) {
+      form.append('target_note_id', item.target_note_id)
+      form.append('mode', item.mode ?? 'append')
+    } else if (item.mode) {
+      form.append('mode', item.mode)
+    }
 
     return this.requestJson<Note>(
       '/notes/audio',
@@ -197,7 +204,8 @@ export class ApiSyncTransport implements SyncTransport {
         text: item.text ?? '',
         recorded_at: item.recorded_at,
         hint_tag: item.hint_tag,
-        source: item.source
+        source: item.source,
+        ...(item.target_note_id ? { target_note_id: item.target_note_id, mode: item.mode ?? 'append' } : {})
       })
     })
   }

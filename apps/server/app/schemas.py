@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -24,6 +24,8 @@ class NoteCreateText(BaseModel):
     recorded_at: Optional[datetime] = None
     hint_tag: Optional[str] = Field(None, max_length=64)
     source: str = Field("app", max_length=16)
+    target_note_id: Optional[UUID] = None
+    mode: Literal["create", "append"] = "create"
 
     @model_validator(mode="after")
     def validate_text_present(self) -> "NoteCreateText":
@@ -31,6 +33,8 @@ class NoteCreateText(BaseModel):
         if not content:
             raise ValueError("Either 'text' or 'raw_transcript' must be non-empty")
         self.text = content
+        if self.target_note_id is not None:
+            self.mode = "append"
         return self
 
 
@@ -47,6 +51,7 @@ class NoteRead(BaseModel):
     title: str
     summary: str
     action_items: list[ActionItemSchema] = Field(default_factory=list)
+    ai_prompts: list[AiQuestionSchema] = Field(default_factory=list)
     ai_questions: list[AiQuestionSchema] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
     status: str
@@ -59,6 +64,7 @@ class NoteUpdate(BaseModel):
     title: Optional[str] = Field(None, max_length=255)
     summary: Optional[str] = None
     action_items: Optional[list[ActionItemSchema]] = None
+    ai_prompts: Optional[list[AiQuestionSchema]] = None
     ai_questions: Optional[list[AiQuestionSchema]] = None
     tags: Optional[list[str]] = None
 
