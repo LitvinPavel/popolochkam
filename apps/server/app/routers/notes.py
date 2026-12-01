@@ -131,7 +131,7 @@ async def create_audio_note(
         raise
     await db.refresh(note)
     if IS_SERVERLESS:
-        await process_note(db, note, audio_bytes=content, audio_mime=file.content_type)
+        note = await process_note(db, note, audio_bytes=content, audio_mime=file.content_type)
     return note_to_schema(note)
 
 
@@ -176,7 +176,7 @@ async def create_text_note(
         raise
     await db.refresh(note)
     if IS_SERVERLESS:
-        await process_note(db, note)
+        note = await process_note(db, note)
     return note_to_schema(note)
 
 
@@ -271,7 +271,7 @@ async def reprocess_note(
     await db.commit()
     await db.refresh(note)
     if IS_SERVERLESS:
-        await process_note(db, note)
+        note = await process_note(db, note, allow_merge=False)
     return note_to_schema(note)
 
 

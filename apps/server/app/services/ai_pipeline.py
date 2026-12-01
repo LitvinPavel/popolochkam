@@ -7,7 +7,7 @@ import mimetypes
 import os
 import re
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 
@@ -25,6 +25,10 @@ SYSTEM_PROMPT = (
     "Ты — ассистент приложения «По полочкам», который превращает голосовые и текстовые заметки "
     "в структурированные карточки Second Brain на русском языке.\n"
     "Отвечай строго валидным JSON без markdown-обёрток.\n"
+    "Правила для title и summary:\n"
+    "- Пиши от первого лица (от лица автора заметки) или в лаконичной форме собственных мыслей/задач автора.\n"
+    "- ЗАПРЕЩЕНО писать от третьего лица («У пользователя...», «Пользователь хочет...», «Автор отмечает...»).\n"
+    "- Сохраняй живой смысл и намерение автора, делая формулировки грамотными и структурированными.\n"
     "Правила для поля ai_questions:\n"
     "- Это НЕ уточняющие вопросы ассистента, а 0–3 готовых к копированию запроса (промпта) "
     "ОТ ЛИЦА ПОЛЬЗОВАТЕЛЯ к внешнему AI-ассистенту, которые сразу помогают продвинуться по заметке "
@@ -34,7 +38,11 @@ SYSTEM_PROMPT = (
     "как плейсхолдер вида [вписать: ...].\n"
     "- Учитывай персональные инструкции пользователя из блока [USER_PROFILE_INSTRUCTIONS], "
     "чтобы подставлять релевантный контекст без лишних плейсхолдеров.\n"
-    "- Если заметка — простое бытовое действие, где диалог с AI не нужен, верни пустой массив []."
+    "- Если заметка — простое бытовое действие, где диалог с AI не нужен, верни пустой массив [].\n"
+    "Правила для поля target_note_id:\n"
+    "- Если в блоке [EXISTING_NOTES] есть заметка и пользователь ЯВНО просит дополнить/дописать именно её "
+    "(например: «Добавь в заметку про...», «Допиши к списку покупок...»), верни её id в target_note_id.\n"
+    "- Во всех остальных случаях или при малейшем сомнении возвращай target_note_id: null."
 )
 
 
@@ -105,6 +113,18 @@ def _normalize_ai_questions(raw_questions: Any) -> list[dict[str, Any]]:
     return questions
 
 
+def _normalize_target_note_id(raw_target: Any) -> str | None:
+    if not isinstance(raw_target, str):
+        return None
+    cleaned = raw_target.strip()
+    if not cleaned or cleaned.lower() in {"null", "none"}:
+        return None
+    try:
+        return str(UUID(cleaned))
+    except ValueError:
+        return None
+
+
 def _normalize_structured_payload(
     data: dict[str, Any],
     fallback_transcript: str,
@@ -125,17 +145,38 @@ def _normalize_structured_payload(
         "action_items": _normalize_action_items(data.get("action_items")),
         "ai_questions": _normalize_ai_questions(data.get("ai_questions")),
         "tags": _normalize_tags(data.get("tags"), existing_tags=existing_tags),
+        "target_note_id": _normalize_target_note_id(data.get("target_note_id")),
     }
 
 
-def _build_text_prompt(transcript: str, existing_tags: list[str] | None = None) -> str:
+def _format_existing_notes_block(existing_notes: list[dict[str, Any]] | None) -> str:
+    if not existing_notes:
+        return "[EXISTING_NOTES]\nНет\n\n"
+    lines = ["[EXISTING_NOTES]"]
+    for item in existing_notes[:20]:
+        note_id = str(item.get("id") or "").strip()
+        title = str(item.get("title") or "").strip()
+        tags = ", ".join(str(t) for t in (item.get("tags") or []) if t)
+        date = str(item.get("date") or "").strip()
+        lines.append(f'- id="{note_id}" | title="{title}" | tags=[{tags}] | date="{date}"')
+    return "\n".join(lines) + "\n\n"
+
+
+def _build_text_prompt(
+    transcript: str,
+    existing_tags: list[str] | None = None,
+    existing_notes: list[dict[str, Any]] | None = None,
+) -> str:
     tags_hint = f"Текущие теги пользователя: {', '.join(existing_tags)}.\n" if existing_tags else ""
+    existing_block = _format_existing_notes_block(existing_notes)
     return (
+        f"{existing_block}"
         "[NOTE_INPUT]\n"
         f"{tags_hint}"
         "Проанализируй заметку и верни JSON со следующими полями:\n"
-        '- "title": короткий заголовок до 60 символов\n'
-        '- "summary": ёмкое резюме сути (1-3 предложения)\n'
+        '- "target_note_id": UUID существующей заметки из [EXISTING_NOTES], если пользователь явно просит дополнить именно её, иначе null\n'
+        '- "title": короткий заголовок до 60 символов от лица автора заметки\n'
+        '- "summary": ёмкое резюме сути (1-3 предложения) от лица автора (без «У пользователя...»)\n'
         '- "action_items": массив строк с конкретными следующими шагами/задачами (пустой массив, если задач нет)\n'
         '- "ai_questions": 0-3 готовых к копированию запроса от лица пользователя к AI-ассистенту '
         '(черновик, план, разбор вариантов; недостающие данные в виде [вписать: ...]; '
@@ -145,16 +186,22 @@ def _build_text_prompt(transcript: str, existing_tags: list[str] | None = None) 
     )
 
 
-def _build_audio_prompt(existing_tags: list[str] | None = None) -> str:
+def _build_audio_prompt(
+    existing_tags: list[str] | None = None,
+    existing_notes: list[dict[str, Any]] | None = None,
+) -> str:
     tags_hint = f"Текущие теги пользователя: {', '.join(existing_tags)}.\n" if existing_tags else ""
+    existing_block = _format_existing_notes_block(existing_notes)
     return (
+        f"{existing_block}"
         "[NOTE_INPUT]\n"
         f"{tags_hint}"
         "Расшифруй аудиозапись дословно на языке оригинала (обычно русский) и структурируй заметку. "
         "Верни строго JSON со следующими полями:\n"
+        '- "target_note_id": UUID существующей заметки из [EXISTING_NOTES], если пользователь явно просит дополнить именно её, иначе null\n'
         '- "raw_transcript": точная текстовая расшифровка речи\n'
-        '- "title": короткий заголовок до 60 символов\n'
-        '- "summary": ёмкое резюме сути (1-3 предложения)\n'
+        '- "title": короткий заголовок до 60 символов от лица автора заметки\n'
+        '- "summary": ёмкое резюме сути (1-3 предложения) от лица автора (без «У пользователя...»)\n'
         '- "action_items": массив строк с конкретными задачами из речи (пустой массив, если задач нет)\n'
         '- "ai_questions": 0-3 готовых к копированию запроса от лица пользователя к AI-ассистенту '
         '(черновик, план, разбор вариантов; недостающие данные в виде [вписать: ...]; '
@@ -289,13 +336,18 @@ async def structure_text_with_ai(
     transcript: str,
     existing_tags: list[str] | None = None,
     custom_instructions: str | None = None,
+    existing_notes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     gemini_key = (os.getenv("GEMINI_API_KEY") or "").strip()
     groq_key = (os.getenv("GROQ_API_KEY") or "").strip()
     if not gemini_key and not groq_key:
         raise RuntimeError("AI API key is missing: set GEMINI_API_KEY or GROQ_API_KEY")
 
-    prompt = _build_text_prompt(transcript, existing_tags=existing_tags)
+    prompt = _build_text_prompt(
+        transcript,
+        existing_tags=existing_tags,
+        existing_notes=existing_notes,
+    )
 
     if gemini_key:
         try:
@@ -320,6 +372,7 @@ async def process_audio_with_ai(
     content_type: str | None = None,
     existing_tags: list[str] | None = None,
     custom_instructions: str | None = None,
+    existing_notes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     gemini_key = (os.getenv("GEMINI_API_KEY") or "").strip()
     groq_key = (os.getenv("GROQ_API_KEY") or "").strip()
@@ -327,7 +380,10 @@ async def process_audio_with_ai(
         raise RuntimeError("AI API key is missing: set GEMINI_API_KEY or GROQ_API_KEY")
 
     mime_type = _guess_audio_mime(filename, content_type)
-    audio_prompt = _build_audio_prompt(existing_tags=existing_tags)
+    audio_prompt = _build_audio_prompt(
+        existing_tags=existing_tags,
+        existing_notes=existing_notes,
+    )
 
     if gemini_key:
         try:
@@ -348,6 +404,10 @@ async def process_audio_with_ai(
                 raise
 
     transcript = await _call_groq_stt(audio_bytes, filename, mime_type, groq_key)
-    text_prompt = _build_text_prompt(transcript, existing_tags=existing_tags)
+    text_prompt = _build_text_prompt(
+        transcript,
+        existing_tags=existing_tags,
+        existing_notes=existing_notes,
+    )
     raw = await _call_groq_json(text_prompt, groq_key, custom_instructions=custom_instructions)
     return _normalize_structured_payload(raw, transcript, existing_tags=existing_tags)

@@ -1,6 +1,8 @@
 import asyncio
 import logging
 import os
+from typing import Any
+from uuid import UUID
 
 import aiofiles
 from sqlalchemy import select
@@ -28,14 +30,156 @@ async def _load_custom_instructions(session: AsyncSession, user_id: str | None) 
     return None
 
 
+async def _load_existing_notes_context(
+    session: AsyncSession,
+    user_id: str | None,
+    exclude_note_id: UUID,
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    stmt = (
+        select(Note.id, Note.title, Note.tags, Note.recorded_at)
+        .where(Note.id != exclude_note_id)
+        .where(Note.status == NoteStatus.structured.value)
+    )
+    if user_id:
+        stmt = stmt.where(Note.user_id == user_id)
+    stmt = stmt.order_by(Note.recorded_at.desc()).limit(limit)
+
+    try:
+        rows = (await session.execute(stmt)).all()
+    except Exception:
+        logger.warning("Failed to load existing notes context")
+        return []
+
+    return [
+        {
+            "id": str(row.id),
+            "title": row.title or "",
+            "tags": list(row.tags or []),
+            "date": row.recorded_at.date().isoformat() if row.recorded_at else "",
+        }
+        for row in rows
+    ]
+
+
+def _merge_dict_items(
+    existing: list[dict[str, Any]] | None,
+    incoming: list[dict[str, Any]] | None,
+    limit: int,
+) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in [*(existing or []), *(incoming or [])]:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()
+        key = text.lower()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        merged.append(dict(item))
+        if len(merged) >= limit:
+            break
+    return merged
+
+
+def _merge_tags(existing: list[str] | None, incoming: list[str] | None, limit: int = 8) -> list[str]:
+    merged: list[str] = []
+    seen: set[str] = set()
+    for raw in [*(existing or []), *(incoming or [])]:
+        tag = str(raw or "").strip().lstrip("#").lower()
+        if tag and tag not in seen:
+            seen.add(tag)
+            merged.append(tag)
+            if len(merged) >= limit:
+                break
+    return merged
+
+
+async def _find_merge_target(
+    session: AsyncSession,
+    source_note: Note,
+    target_note_id: str | None,
+) -> Note | None:
+    if not target_note_id:
+        return None
+    try:
+        target_uuid = UUID(target_note_id)
+    except ValueError:
+        return None
+    if target_uuid == source_note.id:
+        return None
+
+    stmt = select(Note).where(Note.id == target_uuid)
+    if source_note.user_id:
+        stmt = stmt.where(Note.user_id == source_note.user_id)
+    result = await session.execute(stmt)
+    return result.scalar_one_or_none()
+
+
+async def _merge_into_target_note(
+    session: AsyncSession,
+    source_note: Note,
+    target_note: Note,
+    ai_result: dict[str, Any],
+) -> Note:
+    addition_transcript = str(ai_result.get("raw_transcript") or source_note.raw_transcript or "").strip()
+    if addition_transcript:
+        base_transcript = (target_note.raw_transcript or "").strip()
+        target_note.raw_transcript = (
+            f"{base_transcript}\n\n{addition_transcript}" if base_transcript else addition_transcript
+        )
+
+    addition_summary = str(ai_result.get("summary") or "").strip()
+    if addition_summary:
+        base_summary = (target_note.summary or "").strip()
+        if not base_summary or base_summary.startswith("Сохранено на сервере"):
+            target_note.summary = addition_summary
+        elif addition_summary not in base_summary:
+            target_note.summary = f"{base_summary}\n{addition_summary}"
+
+    target_note.action_items = _merge_dict_items(
+        target_note.action_items,
+        ai_result.get("action_items"),
+        limit=12,
+    )
+    target_note.ai_questions = _merge_dict_items(
+        target_note.ai_questions,
+        ai_result.get("ai_questions"),
+        limit=6,
+    )
+    target_note.tags = _merge_tags(target_note.tags, ai_result.get("tags"), limit=8)
+    target_note.status = NoteStatus.structured.value
+    target_note.error_message = None
+
+    if source_note.audio_path and os.path.isfile(source_note.audio_path):
+        try:
+            os.remove(source_note.audio_path)
+        except OSError:
+            logger.warning("Failed to remove merged source audio %s", source_note.audio_path)
+
+    await session.delete(source_note)
+    await session.commit()
+    await session.refresh(target_note)
+    return target_note
+
+
 async def process_note(
     session: AsyncSession,
     note: Note,
     audio_bytes: bytes | None = None,
     audio_mime: str | None = None,
-) -> None:
+    allow_merge: bool = True,
+) -> Note:
     try:
         custom_instructions = await _load_custom_instructions(session, note.user_id)
+        existing_notes = (
+            await _load_existing_notes_context(session, note.user_id, note.id)
+            if allow_merge
+            else []
+        )
+
+        ai_result: dict[str, Any] | None = None
 
         if note.audio_path and not note.raw_transcript:
             raw_bytes = audio_bytes
@@ -46,40 +190,43 @@ async def process_note(
             if raw_bytes is None:
                 raise FileNotFoundError(f"Audio file not available for note {note.id}")
 
-            result = await process_audio_with_ai(
+            ai_result = await process_audio_with_ai(
                 audio_bytes=raw_bytes,
                 filename=os.path.basename(note.audio_path) or "note.webm",
                 content_type=audio_mime,
                 existing_tags=note.tags or [],
                 custom_instructions=custom_instructions,
+                existing_notes=existing_notes,
             )
-            note.raw_transcript = result["raw_transcript"]
-            note.title = result["title"]
-            note.summary = result["summary"]
-            note.action_items = result["action_items"]
-            note.ai_questions = result["ai_questions"]
-            note.tags = result["tags"]
-            note.status = NoteStatus.structured.value
-            note.error_message = None
-            await session.commit()
-            await session.refresh(note)
-            return
-
-        if note.raw_transcript:
-            llm_result = await structure_text_with_ai(
+            note.raw_transcript = ai_result["raw_transcript"]
+        elif note.raw_transcript:
+            ai_result = await structure_text_with_ai(
                 note.raw_transcript,
                 note.tags or [],
                 custom_instructions=custom_instructions,
+                existing_notes=existing_notes,
             )
-            note.title = llm_result["title"]
-            note.summary = llm_result["summary"]
-            note.action_items = llm_result["action_items"]
-            note.ai_questions = llm_result["ai_questions"]
-            note.tags = llm_result["tags"]
+
+        if ai_result is not None:
+            if allow_merge:
+                target_note = await _find_merge_target(
+                    session,
+                    note,
+                    ai_result.get("target_note_id"),
+                )
+                if target_note is not None:
+                    return await _merge_into_target_note(session, note, target_note, ai_result)
+
+            note.title = ai_result["title"]
+            note.summary = ai_result["summary"]
+            note.action_items = ai_result["action_items"]
+            note.ai_questions = ai_result["ai_questions"]
+            note.tags = ai_result["tags"]
             note.status = NoteStatus.structured.value
             note.error_message = None
             await session.commit()
             await session.refresh(note)
+        return note
     except Exception as exc:
         await session.rollback()
         note.status = NoteStatus.failed.value
@@ -87,6 +234,7 @@ async def process_note(
         await session.commit()
         await session.refresh(note)
         logger.exception("Failed processing note %s", note.id)
+        return note
 
 
 async def process_next_batch(batch_size: int = 3) -> int:

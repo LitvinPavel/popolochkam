@@ -66,7 +66,12 @@ export const useNotesStore = defineStore('notes', () => {
       },
       onItemSynced(clientId, serverNote) {
         lastSyncError.value = null
-        notes.value = notes.value.filter((n) => n.client_id !== clientId)
+        notes.value = notes.value.filter(
+          (n) =>
+            n.client_id !== clientId &&
+            n.id !== serverNote.id &&
+            n.client_id !== serverNote.client_id
+        )
         notes.value.unshift(serverNote)
         void storage.saveCachedNotes(notes.value)
 
@@ -179,14 +184,43 @@ export const useNotesStore = defineStore('notes', () => {
 
     const results = await Promise.allSettled(active.map((n) => apiTransport.getNote(n.id)))
     let changed = false
+    let needsListRefresh = false
 
-    for (const res of results) {
-      if (res.status !== 'fulfilled') continue
-      const updated = res.value
-      const idx = notes.value.findIndex((n) => n.id === updated.id || n.client_id === updated.client_id)
-      if (idx !== -1) {
-        notes.value[idx] = updated
+    for (let i = 0; i < results.length; i += 1) {
+      const res = results[i]
+      const queried = active[i]
+      if (res.status === 'fulfilled') {
+        const updated = res.value
+        const idx = notes.value.findIndex(
+          (n) => n.id === updated.id || n.client_id === updated.client_id
+        )
+        if (idx !== -1) {
+          notes.value[idx] = updated
+          changed = true
+        }
+      } else if (
+        res.reason &&
+        typeof res.reason === 'object' &&
+        'status' in res.reason &&
+        (res.reason as { status: unknown }).status === 404
+      ) {
+        // Заметка могла быть объединена с существующей (target_note_id) на сервере
+        notes.value = notes.value.filter((n) => n.id !== queried.id)
         changed = true
+        needsListRefresh = true
+      }
+    }
+
+    if (needsListRefresh) {
+      try {
+        const [serverNotes, queue] = await Promise.all([
+          apiTransport.listNotes(),
+          storage.getQueue()
+        ])
+        notes.value = mergeNotesWithQueue(serverNotes, queue)
+        changed = true
+      } catch {
+        // Повторим на следующем тике
       }
     }
 
