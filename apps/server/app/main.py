@@ -63,6 +63,8 @@ async def startup_event():
             await conn.run_sync(Base.metadata.create_all)
             await conn.execute(text("ALTER TABLE notes ADD COLUMN IF NOT EXISTS user_id VARCHAR(64)"))
             await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_user_id ON notes (user_id)"))
+            await conn.execute(text("ALTER TABLE notes ADD COLUMN IF NOT EXISTS due_at TIMESTAMPTZ"))
+            await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_due_at ON notes (due_at)"))
     except Exception:
         logger.exception("Failed to initialize database schema on startup")
 

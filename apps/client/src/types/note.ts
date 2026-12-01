@@ -14,12 +14,6 @@ export interface ActionItem {
   done: boolean
 }
 
-export interface AiQuestionItem {
-  id: string
-  text: string
-  resolved: boolean
-}
-
 export interface Note {
   id: string
   client_id: string
@@ -31,21 +25,12 @@ export interface Note {
   title: string
   summary: string
   action_items: ActionItem[]
-  ai_prompts?: AiQuestionItem[]
-  ai_questions: AiQuestionItem[]
   tags: string[]
   status: NoteStatus
+  due_at?: string | null
   error_message: string | null
   created_at: string
   updated_at: string
-}
-
-export interface FlattenedAiQuestion {
-  noteId: string
-  noteTitle: string
-  recordedAt: string
-  tags: string[]
-  question: AiQuestionItem
 }
 
 export type SyncHealth = 'synced' | 'syncing' | 'offline' | 'pending' | 'error'

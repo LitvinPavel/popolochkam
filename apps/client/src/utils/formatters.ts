@@ -1,4 +1,4 @@
-import type { FlattenedAiQuestion, Note, NoteSource, NoteStatus } from '@/types/note'
+import type { Note, NoteSource, NoteStatus } from '@/types/note'
 
 export function formatDuration(seconds: number | null): string {
   if (seconds === null || seconds < 0) return '00:00'
@@ -90,14 +90,6 @@ export function noteToMarkdown(note: Note): string {
     lines.push('')
   }
 
-  if (note.ai_questions.length > 0) {
-    lines.push('## Запросы для AI')
-    for (const q of note.ai_questions) {
-      lines.push(`- [${q.resolved ? 'x' : ' '}] ${q.text}`)
-    }
-    lines.push('')
-  }
-
   if (note.raw_transcript) {
     lines.push('## Расшифровка', '', note.raw_transcript, '')
   }
@@ -105,33 +97,60 @@ export function noteToMarkdown(note: Note): string {
   return lines.join('\n')
 }
 
-export function questionsToMarkdown(items: FlattenedAiQuestion[]): string {
-  if (items.length === 0) return ''
-  const lines = ['# Готовые промпты для AI', '']
-  items.forEach((entry, idx) => {
-    const tags = entry.tags.length > 0 ? ` (${entry.tags.map((t) => `#${t}`).join(' ')})` : ''
-    lines.push(
-      `${idx + 1}. **${entry.question.text}**`,
-      `   _Контекст: ${entry.noteTitle} · ${formatRecordedAt(entry.recordedAt)}${tags}_`
-    )
-  })
+export function noteListToClipboardText(note: Note): string {
+  const lines: string[] = [note.title]
+  for (const item of note.action_items) {
+    lines.push(`${item.done ? '☑' : '☐'} ${item.text}`)
+  }
   return lines.join('\n')
 }
 
-export interface PromptSegment {
-  text: string
-  isPlaceholder: boolean
+function toIcsUtc(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return (
+    `${date.getUTCFullYear()}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}` +
+    `T${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}Z`
+  )
 }
 
-const PLACEHOLDER_RE = /(\[вписать:[^\]]*\])/gi
+function escapeIcsText(value: string): string {
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/\r?\n/g, '\\n')
+    .replace(/,/g, '\\,')
+    .replace(/;/g, '\\;')
+}
 
-export function splitPromptPlaceholders(text: string): PromptSegment[] {
-  if (!text) return []
-  return text
-    .split(PLACEHOLDER_RE)
-    .filter((part) => part.length > 0)
-    .map((part) => ({
-      text: part,
-      isPlaceholder: /^\[вписать:[^\]]*\]$/i.test(part)
-    }))
+export function buildNoteIcs(note: Note): string {
+  const start = note.due_at ? new Date(note.due_at) : new Date(note.recorded_at)
+  const validStart = Number.isNaN(start.getTime()) ? new Date() : start
+  const end = new Date(validStart.getTime() + 60 * 60 * 1000)
+
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Popolochkam//PWA//RU',
+    'CALSCALE:GREGORIAN',
+    'BEGIN:VEVENT',
+    `UID:${note.id}@popolochkam.app`,
+    `DTSTAMP:${toIcsUtc(new Date())}`,
+    `DTSTART:${toIcsUtc(validStart)}`,
+    `DTEND:${toIcsUtc(end)}`,
+    `SUMMARY:${escapeIcsText(note.title)}`,
+    ...(note.summary ? [`DESCRIPTION:${escapeIcsText(note.summary)}`] : []),
+    'END:VEVENT',
+    'END:VCALENDAR'
+  ]
+  return lines.join('\r\n')
+}
+
+export function downloadNoteIcs(note: Note): void {
+  const ics = buildNoteIcs(note)
+  const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `${note.title.slice(0, 40).replace(/\s+/g, '_') || 'event'}.ics`
+  link.click()
+  URL.revokeObjectURL(url)
 }

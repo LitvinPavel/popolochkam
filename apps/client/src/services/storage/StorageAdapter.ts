@@ -10,8 +10,6 @@ export interface PendingQueueItem {
   mime_type: string | null
   text: string | null
   blob?: Blob
-  target_note_id?: string | null
-  mode?: 'create' | 'append'
   attempts: number
   next_retry_at: number
   last_error: string | null

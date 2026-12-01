@@ -11,7 +11,7 @@ export default defineConfig({
     ...(!isCapacitorBuild
       ? [
           VitePWA({
-            registerType: 'autoUpdate',
+            registerType: 'prompt',
             includeAssets: ['favicon.svg'],
             manifest: {
               name: 'По полочкам',
@@ -32,6 +32,7 @@ export default defineConfig({
             },
             workbox: {
               globPatterns: ['**/*.{js,css,html,svg,ico,png,woff2}'],
+              cleanupOutdatedCaches: true,
               navigateFallback: '/index.html',
               runtimeCaching: [
                 {

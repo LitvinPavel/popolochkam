@@ -8,7 +8,7 @@ import { ApiSyncTransport, type NotePatchPayload } from '@/services/sync/ApiSync
 import { MockSyncTransport } from '@/services/sync/MockSyncTransport'
 import { SyncQueueService, type SyncTransport } from '@/services/sync/SyncQueueService'
 import { useAuthStore } from '@/stores/authStore'
-import type { FlattenedAiQuestion, Note, SyncHealth } from '@/types/note'
+import type { Note, SyncHealth } from '@/types/note'
 
 const DEMO_SEED_META_KEY = 'demo_seeded_v1'
 const POLL_INTERVAL_MS = 2500
@@ -19,6 +19,21 @@ function createUuid(): string {
     return crypto.randomUUID()
   }
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+function dedupeNotes(list: Note[]): Note[] {
+  const seenIds = new Set<string>()
+  const seenClientIds = new Set<string>()
+  const result: Note[] = []
+  for (const item of list) {
+    if (seenIds.has(item.id) || seenClientIds.has(item.client_id)) {
+      continue
+    }
+    seenIds.add(item.id)
+    seenClientIds.add(item.client_id)
+    result.push(item)
+  }
+  return result
 }
 
 export const useNotesStore = defineStore('notes', () => {
@@ -66,20 +81,15 @@ export const useNotesStore = defineStore('notes', () => {
       },
       onItemSynced(clientId, serverNote) {
         lastSyncError.value = null
-        const existingIdx = notes.value.findIndex((n) => n.id === serverNote.id)
-        if (existingIdx !== -1) {
-          notes.value = notes.value
-            .map((n) => (n.id === serverNote.id ? serverNote : n))
-            .filter((n) => n.id === serverNote.id || n.client_id !== clientId)
-        } else {
-          notes.value = notes.value.filter(
-            (n) =>
-              n.client_id !== clientId &&
-              n.id !== serverNote.id &&
-              n.client_id !== serverNote.client_id
-          )
-          notes.value.unshift(serverNote)
-        }
+        // Удаляем временную local-запись (clientId) и обновляем целевую карточку, если сервер её слил
+        const remaining = notes.value.filter(
+          (n) =>
+            n.client_id !== clientId &&
+            n.id !== `local-${clientId}` &&
+            n.id !== serverNote.id &&
+            n.client_id !== serverNote.client_id
+        )
+        notes.value = dedupeNotes([serverNote, ...remaining])
         void storage.saveCachedNotes(notes.value)
 
         if (
@@ -133,36 +143,6 @@ export const useNotesStore = defineStore('notes', () => {
     }
     return [...set].sort((a, b) => a.localeCompare(b, 'ru'))
   })
-
-  const openAiQuestions = computed<FlattenedAiQuestion[]>(() =>
-    collectAiQuestions(sortedNotes.value, false)
-  )
-
-  const allAiQuestions = computed<FlattenedAiQuestion[]>(() =>
-    collectAiQuestions(sortedNotes.value, 'all')
-  )
-
-  function collectAiQuestions(
-    list: Note[],
-    filterResolved: boolean | 'all'
-  ): FlattenedAiQuestion[] {
-    const result: FlattenedAiQuestion[] = []
-    for (const note of list) {
-      const prompts = note.ai_prompts ?? note.ai_questions ?? []
-      for (const q of prompts) {
-        if (filterResolved === 'all' || q.resolved === filterResolved) {
-          result.push({
-            noteId: note.id,
-            noteTitle: note.title,
-            recordedAt: note.recorded_at,
-            tags: note.tags,
-            question: q
-          })
-        }
-      }
-    }
-    return result
-  }
 
   function stopPolling() {
     if (pollTimer !== null) {
@@ -233,6 +213,7 @@ export const useNotesStore = defineStore('notes', () => {
     }
 
     if (changed) {
+      notes.value = dedupeNotes(notes.value)
       void storage.saveCachedNotes(notes.value)
     }
 
@@ -266,12 +247,11 @@ export const useNotesStore = defineStore('notes', () => {
       byClientId.set(srv.client_id, srv)
     }
     for (const item of queue) {
-      if (item.mode === 'append' && item.target_note_id) continue
       if (!byClientId.has(item.client_id)) {
         byClientId.set(item.client_id, buildLocalPendingNote(item))
       }
     }
-    return [...byClientId.values()]
+    return dedupeNotes([...byClientId.values()])
   }
 
   async function init(): Promise<void> {
@@ -294,18 +274,11 @@ export const useNotesStore = defineStore('notes', () => {
       await storage.saveCachedNotes(notes.value)
       await storage.setMeta(DEMO_SEED_META_KEY, true)
     } else {
-      notes.value = cached
+      notes.value = dedupeNotes(cached)
     }
 
     const queue = await storage.getQueue()
     for (const item of queue) {
-      if (item.mode === 'append' && item.target_note_id) {
-        const target = notes.value.find((n) => n.id === item.target_note_id)
-        if (target && target.status === 'uploading') {
-          target.status = 'pending_sync'
-        }
-        continue
-      }
       const existing = notes.value.find((n) => n.client_id === item.client_id)
       if (!existing) {
         notes.value.unshift(buildLocalPendingNote(item))
@@ -313,6 +286,7 @@ export const useNotesStore = defineStore('notes', () => {
         existing.status = 'pending_sync'
       }
     }
+    notes.value = dedupeNotes(notes.value)
 
     if (apiTransport && !isOffline.value && authStore.isAuthenticated) {
       try {
@@ -349,10 +323,9 @@ export const useNotesStore = defineStore('notes', () => {
             : 'Голосовая заметка',
       summary: 'Сохранено локально и ждёт отправки на сервер.',
       action_items: [],
-      ai_prompts: [],
-      ai_questions: [],
       tags: item.hint_tag ? [item.hint_tag] : [],
       status: item.permanent_error ? 'failed' : 'pending_sync',
+      due_at: null,
       error_message: item.last_error,
       created_at: item.created_at,
       updated_at: item.created_at
@@ -398,7 +371,6 @@ export const useNotesStore = defineStore('notes', () => {
       mime_type: audio.mimeType,
       text: null,
       blob: audio.blob,
-      mode: 'create',
       attempts: 0,
       next_retry_at: 0,
       last_error: null,
@@ -407,7 +379,7 @@ export const useNotesStore = defineStore('notes', () => {
     }
 
     const note = buildLocalPendingNote(queueItem)
-    notes.value.unshift(note)
+    notes.value = dedupeNotes([note, ...notes.value])
     await storage.upsertCachedNote(note)
     await storage.enqueue(queueItem)
 
@@ -431,7 +403,6 @@ export const useNotesStore = defineStore('notes', () => {
       source: 'app',
       mime_type: null,
       text: trimmed,
-      mode: 'create',
       attempts: 0,
       next_retry_at: 0,
       last_error: null,
@@ -440,7 +411,7 @@ export const useNotesStore = defineStore('notes', () => {
     }
 
     const note = buildLocalPendingNote(queueItem)
-    notes.value.unshift(note)
+    notes.value = dedupeNotes([note, ...notes.value])
     await storage.upsertCachedNote(note)
     await storage.enqueue(queueItem)
 
@@ -448,85 +419,6 @@ export const useNotesStore = defineStore('notes', () => {
       void syncQueue.flush(true)
     }
     return note
-  }
-
-  async function appendVoiceNote(targetNoteId: string, audio: RecordedAudio): Promise<void> {
-    const target = notes.value.find((n) => n.id === targetNoteId)
-    if (!target) return
-
-    const clientId = createUuid()
-    const nowIso = new Date().toISOString()
-
-    await storage.saveLocalAudio(clientId, audio.blob, audio.mimeType)
-
-    const queueItem: PendingQueueItem = {
-      client_id: clientId,
-      kind: 'audio',
-      recorded_at: nowIso,
-      duration_sec: audio.durationSec,
-      hint_tag: null,
-      source: 'app',
-      mime_type: audio.mimeType,
-      text: null,
-      blob: audio.blob,
-      target_note_id: targetNoteId,
-      mode: 'append',
-      attempts: 0,
-      next_retry_at: 0,
-      last_error: null,
-      permanent_error: false,
-      created_at: nowIso
-    }
-
-    target.status = isOffline.value ? 'pending_sync' : 'uploading'
-    target.error_message = null
-    target.updated_at = nowIso
-    await storage.upsertCachedNote(target)
-    await storage.enqueue(queueItem)
-
-    if (!isOffline.value) {
-      void syncQueue.flush(true)
-    }
-  }
-
-  async function appendTextNote(targetNoteId: string, text: string): Promise<void> {
-    const target = notes.value.find((n) => n.id === targetNoteId)
-    const trimmed = text.trim()
-    if (!target || !trimmed) return
-
-    const clientId = createUuid()
-    const nowIso = new Date().toISOString()
-
-    const queueItem: PendingQueueItem = {
-      client_id: clientId,
-      kind: 'text',
-      recorded_at: nowIso,
-      duration_sec: null,
-      hint_tag: null,
-      source: 'app',
-      mime_type: null,
-      text: trimmed,
-      target_note_id: targetNoteId,
-      mode: 'append',
-      attempts: 0,
-      next_retry_at: 0,
-      last_error: null,
-      permanent_error: false,
-      created_at: nowIso
-    }
-
-    target.raw_transcript = target.raw_transcript
-      ? `${target.raw_transcript}\n\n${trimmed}`
-      : trimmed
-    target.status = isOffline.value ? 'pending_sync' : 'uploading'
-    target.error_message = null
-    target.updated_at = nowIso
-    await storage.upsertCachedNote(target)
-    await storage.enqueue(queueItem)
-
-    if (!isOffline.value) {
-      void syncQueue.flush(true)
-    }
   }
 
   async function getPlayableAudioUrl(note: Note): Promise<string | null> {
@@ -615,18 +507,6 @@ export const useNotesStore = defineStore('notes', () => {
     }
   }
 
-  function toggleAiQuestion(noteId: string, questionId: string) {
-    const note = notes.value.find((n) => n.id === noteId)
-    const prompts = note?.ai_prompts ?? note?.ai_questions
-    const q = prompts?.find((item) => item.id === questionId)
-    if (q && note) {
-      q.resolved = !q.resolved
-      note.updated_at = new Date().toISOString()
-      void storage.upsertCachedNote(note)
-      void patchNoteOnServer(note, { ai_questions: prompts, ai_prompts: prompts })
-    }
-  }
-
   async function updateNoteFields(noteId: string, patch: NotePatchPayload): Promise<void> {
     const note = notes.value.find((n) => n.id === noteId)
     if (!note) return
@@ -634,8 +514,7 @@ export const useNotesStore = defineStore('notes', () => {
     if (patch.summary !== undefined) note.summary = patch.summary
     if (patch.tags !== undefined) note.tags = patch.tags
     if (patch.action_items !== undefined) note.action_items = patch.action_items
-    if (patch.ai_questions !== undefined) note.ai_questions = patch.ai_questions
-    if (patch.ai_prompts !== undefined) note.ai_prompts = patch.ai_prompts
+    if (patch.due_at !== undefined) note.due_at = patch.due_at
     note.updated_at = new Date().toISOString()
     await storage.upsertCachedNote(note)
     await patchNoteOnServer(note, patch)
@@ -702,18 +581,13 @@ export const useNotesStore = defineStore('notes', () => {
     pendingCount,
     syncHealth,
     allTags,
-    openAiQuestions,
-    allAiQuestions,
     init,
     addVoiceNote,
     addTextNote,
-    appendVoiceNote,
-    appendTextNote,
     getPlayableAudioUrl,
     toggleOfflineMode,
     triggerSyncNow,
     toggleActionItem,
-    toggleAiQuestion,
     updateNoteFields,
     reprocessNote,
     deleteNote,

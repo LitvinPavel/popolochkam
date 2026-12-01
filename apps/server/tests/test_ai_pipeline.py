@@ -1,73 +1,57 @@
+from datetime import datetime, timezone
+
 from app.services.ai_pipeline import (
     _build_text_prompt,
+    _normalize_due_at,
     _normalize_structured_payload,
 )
 from app.worker import _merge_dict_items
 
 
-def test_normalize_structured_payload_supports_empty_and_filled_ai_prompts():
-    empty_res = _normalize_structured_payload(
+def test_normalize_structured_payload_returns_empty_ai_questions_and_parses_due_at():
+    target_id = "11111111-1111-1111-1111-111111111111"
+    res = _normalize_structured_payload(
         {
-            "title": "Купить молоко",
-            "summary": "Зайти в магазин за молоком",
-            "action_items": ["Купить молоко"],
-            "ai_prompts": [],
-            "tags": ["покупки"],
+            "title": "Встреча с командой",
+            "summary": "Обсудить релиз завтра в 15:00",
+            "action_items": ["Подготовить демо"],
+            "ai_questions": ["Лишний вопрос, который должен игнорироваться"],
+            "tags": ["работа"],
+            "target_note_id": target_id,
+            "due_at": "2026-12-02T15:00:00Z",
         },
-        fallback_transcript="Купить молоко",
+        fallback_transcript="Встреча завтра в 15:00",
     )
-    assert empty_res["ai_prompts"] == []
-    assert empty_res["ai_questions"] == []
-
-    filled_res = _normalize_structured_payload(
-        {
-            "title": "Сравнение хранилищ для По полочкам",
-            "summary": "Нужно сравнить варианты хранения аудио для приложения По полочкам",
-            "action_items": [],
-            "ai_prompts": [
-                "Сравни Supabase Storage и Cloudflare R2 для хранения аудио в приложении По полочкам.",
-                "Составь чек-лист для [вписать: название сервиса]",
-                "Третий лишний промпт, который должен быть обрезан лимитом в 2 элемента",
-            ],
-            "tags": ["разработка"],
-        },
-        fallback_transcript="Сравнение хранилищ",
-    )
-    assert len(filled_res["ai_prompts"]) == 1
-    assert "По полочкам" in filled_res["ai_prompts"][0]["text"]
-    assert filled_res["ai_questions"] == filled_res["ai_prompts"]
+    assert res["ai_questions"] == []
+    assert res["target_note_id"] == target_id
+    assert res["due_at"] == datetime(2026, 12, 2, 15, 0, tzinfo=timezone.utc)
 
 
-def test_build_text_prompt_includes_target_note_for_append():
+def test_normalize_due_at_handles_invalid_and_empty_values():
+    assert _normalize_due_at(None) is None
+    assert _normalize_due_at("null") is None
+    assert _normalize_due_at("not-a-date") is None
+
+
+def test_build_text_prompt_includes_existing_notes_and_current_time():
     target_id = "11111111-1111-1111-1111-111111111111"
     prompt = _build_text_prompt(
-        "Добавить ещё хлеб и сыр",
-        target_note_context={
-            "id": target_id,
-            "title": "Список покупок",
-            "summary": "Купить молоко и яйца",
-            "tags": ["покупки"],
-            "action_items": [{"id": "a-1", "text": "Купить молоко", "done": False}],
-        },
+        "Допиши в список покупок хлеб и сыр",
+        existing_notes=[
+            {
+                "id": target_id,
+                "title": "Список покупок",
+                "tags": ["покупки"],
+                "date": "2026-12-01",
+            }
+        ],
     )
-    assert "[TARGET_NOTE_FOR_APPEND]" in prompt
+    assert "[CURRENT_TIME]" in prompt
+    assert "[EXISTING_NOTES]" in prompt
     assert target_id in prompt
     assert "Список покупок" in prompt
-    assert "Купить молоко" in prompt
-    assert "[EXISTING_NOTES]" not in prompt
-
-    normalized = _normalize_structured_payload(
-        {
-            "title": "Список покупок",
-            "summary": "Купить молоко, яйца, хлеб и сыр",
-            "action_items": ["Купить хлеб", "Купить сыр"],
-            "ai_prompts": [],
-            "tags": ["покупки"],
-        },
-        fallback_transcript="Добавить ещё хлеб и сыр",
-        explicit_target_note_id=target_id,
-    )
-    assert normalized["target_note_id"] == target_id
+    assert '"due_at"' in prompt
+    assert "ai_prompts" not in prompt
 
 
 def test_merge_dict_items_deduplicates_action_items():

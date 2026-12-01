@@ -2,33 +2,28 @@
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import {
   AlertTriangle,
+  CalendarPlus,
   Check,
   ChevronDown,
   ChevronUp,
-  Copy,
   Download,
-  Keyboard,
-  Mic,
+  ListChecks,
   Pause,
   Pencil,
   Play,
   Plus,
   RotateCcw,
-  Send,
-  Sparkles,
-  Square,
   Trash2,
   X
 } from 'lucide-vue-next'
-import PromptText from '@/components/common/PromptText.vue'
-import { useRecorder } from '@/composables/useRecorder'
 import { QUICK_TAGS } from '@/data/mockNotes'
-import type { RecordedAudio } from '@/services/audio/RecorderService'
 import type { NotePatchPayload } from '@/services/sync/ApiSyncTransport'
 import type { ActionItem, Note } from '@/types/note'
 import {
+  downloadNoteIcs,
   formatDuration,
   formatRecordedAt,
+  noteListToClipboardText,
   noteToMarkdown,
   sourceLabel,
   statusLabel
@@ -43,11 +38,8 @@ interface Props {
 interface Emits {
   close: []
   toggleAction: [noteId: string, itemId: string]
-  toggleQuestion: [noteId: string, questionId: string]
   updateNote: [noteId: string, patch: NotePatchPayload]
   reprocess: [noteId: string, tags?: string[]]
-  appendVoice: [noteId: string, audio: RecordedAudio]
-  appendText: [noteId: string, text: string]
   delete: [noteId: string]
 }
 
@@ -60,7 +52,8 @@ const emit = defineEmits<Emits>()
 const showTranscript = shallowRef(false)
 const isPlaying = shallowRef(false)
 const audioProgressPct = shallowRef(0)
-const copiedId = shallowRef<string | null>(null)
+const copiedListToast = shallowRef(false)
+const calendarAddedToast = shallowRef(false)
 const exportedToast = shallowRef(false)
 
 const isEditing = shallowRef(false)
@@ -69,15 +62,18 @@ const draftSummary = shallowRef('')
 const draftTagsInput = shallowRef('')
 const draftActions = ref<ActionItem[]>([])
 
-const appendRecorder = useRecorder()
-const isAppending = shallowRef(false)
-const appendMode = shallowRef<'text' | 'voice'>('text')
-const appendDraftText = shallowRef('')
-
-const notePrompts = computed(() => props.note.ai_prompts ?? props.note.ai_questions ?? [])
-
 let audioEl: HTMLAudioElement | null = null
 let activeObjectUrl: string | null = null
+
+const hasListActions = computed(() => props.note.action_items.length > 0)
+
+const CALENDAR_TAGS = new Set(['напоминание', 'встреча', 'событие', 'календарь', 'дело'])
+const hasCalendarAction = computed(
+  () =>
+    Boolean(props.note.due_at) ||
+    props.note.tags.some((t) => CALENDAR_TAGS.has(t.toLowerCase())) ||
+    props.note.action_items.length > 0
+)
 
 function resetAudioPlayer() {
   if (audioEl) {
@@ -99,39 +95,10 @@ watch(
     resetAudioPlayer()
     showTranscript.value = false
     isEditing.value = false
-    isAppending.value = false
-    appendDraftText.value = ''
-    if (appendRecorder.isRecording.value) {
-      appendRecorder.cancel()
-    }
   }
 )
 
 onUnmounted(resetAudioPlayer)
-
-function openAppend(mode: 'text' | 'voice' = 'text') {
-  appendMode.value = mode
-  isAppending.value = !isAppending.value
-}
-
-function submitAppendText() {
-  const text = appendDraftText.value.trim()
-  if (!text) return
-  emit('appendText', props.note.id, text)
-  appendDraftText.value = ''
-  isAppending.value = false
-}
-
-async function toggleAppendVoice() {
-  if (!appendRecorder.isRecording.value) {
-    await appendRecorder.start()
-    return
-  }
-  const audio = await appendRecorder.stop()
-  if (!audio) return
-  emit('appendVoice', props.note.id, audio)
-  isAppending.value = false
-}
 
 function startEditing() {
   draftTitle.value = props.note.title
@@ -183,6 +150,23 @@ function switchCategoryAndReprocess(tag: string) {
   emit('reprocess', props.note.id, nextTags)
 }
 
+async function copyChecklist() {
+  const text = noteListToClipboardText(props.note)
+  await navigator.clipboard?.writeText(text)
+  copiedListToast.value = true
+  setTimeout(() => {
+    copiedListToast.value = false
+  }, 1600)
+}
+
+function addToCalendar() {
+  downloadNoteIcs(props.note)
+  calendarAddedToast.value = true
+  setTimeout(() => {
+    calendarAddedToast.value = false
+  }, 1600)
+}
+
 async function togglePlayback() {
   if (!props.note.audio_url) return
 
@@ -225,14 +209,6 @@ async function togglePlayback() {
 
 const markdownContent = computed(() => noteToMarkdown(props.note))
 
-async function copyQuestion(id: string, text: string) {
-  await navigator.clipboard?.writeText(text)
-  copiedId.value = id
-  setTimeout(() => {
-    if (copiedId.value === id) copiedId.value = null
-  }, 1500)
-}
-
 function downloadMarkdown() {
   const blob = new Blob([markdownContent.value], { type: 'text/markdown;charset=utf-8' })
   const url = URL.createObjectURL(blob)
@@ -260,17 +236,6 @@ function downloadMarkdown() {
       </div>
 
       <div class="detail-actions">
-        <button
-          v-if="!isEditing && !note.id.startsWith('local-')"
-          type="button"
-          class="action-text-btn"
-          :class="{ 'action-text-btn--active': isAppending }"
-          title="Дополнить заметку голосом или текстом"
-          @click="openAppend('text')"
-        >
-          <Plus :size="14" />
-          <span>Дополнить</span>
-        </button>
         <button
           v-if="!isEditing"
           type="button"
@@ -376,6 +341,32 @@ function downloadMarkdown() {
         <span v-for="tag in note.tags" :key="tag" class="tag-pill">#{{ tag }}</span>
       </div>
 
+      <div v-if="hasListActions || hasCalendarAction" class="quick-actions-row">
+        <button
+          v-if="hasListActions"
+          type="button"
+          class="quick-action-btn"
+          title="Скопировать список с чекбоксами"
+          @click="copyChecklist"
+        >
+          <Check v-if="copiedListToast" :size="15" />
+          <ListChecks v-else :size="15" />
+          <span>{{ copiedListToast ? 'Список скопирован' : 'Копировать списком' }}</span>
+        </button>
+
+        <button
+          v-if="hasCalendarAction"
+          type="button"
+          class="quick-action-btn"
+          title="Скачать .ics событие для календаря"
+          @click="addToCalendar"
+        >
+          <Check v-if="calendarAddedToast" :size="15" />
+          <CalendarPlus v-else :size="15" />
+          <span>{{ calendarAddedToast ? 'Событие создано' : 'Добавить в календарь' }}</span>
+        </button>
+      </div>
+
       <div v-if="!note.id.startsWith('local-')" class="reprocess-tags-row">
         <span class="reprocess-label">Категория AI:</span>
         <button
@@ -389,82 +380,6 @@ function downloadMarkdown() {
         >
           #{{ tag }}
         </button>
-      </div>
-
-      <div v-if="isAppending && !note.id.startsWith('local-')" class="append-box">
-        <div class="append-header">
-          <span class="append-title">Дополнить заметку</span>
-          <div class="append-mode-tabs">
-            <button
-              type="button"
-              class="append-tab"
-              :class="{ 'append-tab--active': appendMode === 'text' }"
-              @click="appendMode = 'text'"
-            >
-              <Keyboard :size="13" />
-              <span>Текст</span>
-            </button>
-            <button
-              type="button"
-              class="append-tab"
-              :class="{ 'append-tab--active': appendMode === 'voice' }"
-              @click="appendMode = 'voice'"
-            >
-              <Mic :size="13" />
-              <span>Голос</span>
-            </button>
-          </div>
-        </div>
-
-        <form v-if="appendMode === 'text'" class="append-text-form" @submit.prevent="submitAppendText">
-          <textarea
-            v-model="appendDraftText"
-            rows="3"
-            class="edit-textarea"
-            placeholder="Что нужно добавить к этой заметке…"
-            @keydown.meta.enter.prevent="submitAppendText"
-            @keydown.ctrl.enter.prevent="submitAppendText"
-          />
-          <div class="edit-actions">
-            <button type="submit" class="btn-primary" :disabled="!appendDraftText.trim()">
-              <Send :size="14" />
-              <span>Дополнить</span>
-            </button>
-            <button type="button" class="btn-secondary" @click="isAppending = false">Отмена</button>
-          </div>
-        </form>
-
-        <div v-else class="append-voice-box">
-          <p v-if="appendRecorder.errorMessage.value" class="append-error">
-            {{ appendRecorder.errorMessage.value }}
-          </p>
-          <div class="append-voice-controls">
-            <button
-              type="button"
-              class="append-record-btn"
-              :class="{ 'append-record-btn--active': appendRecorder.isRecording.value }"
-              @click="toggleAppendVoice"
-            >
-              <Square v-if="appendRecorder.isRecording.value" :size="15" fill="currentColor" />
-              <Mic v-else :size="16" />
-              <span>
-                {{
-                  appendRecorder.isRecording.value
-                    ? `Сохранить (${formatDuration(appendRecorder.elapsedSec.value)})`
-                    : 'Надиктовать дополнение'
-                }}
-              </span>
-            </button>
-            <button
-              v-if="appendRecorder.isRecording.value"
-              type="button"
-              class="btn-secondary"
-              @click="appendRecorder.cancel()"
-            >
-              Отмена
-            </button>
-          </div>
-        </div>
       </div>
     </template>
 
@@ -511,39 +426,6 @@ function downloadMarkdown() {
             />
             <span :class="{ 'task-done': item.done }">{{ item.text }}</span>
           </label>
-        </li>
-      </ul>
-    </div>
-
-    <div v-if="notePrompts.length > 0" class="detail-section">
-      <h3 class="section-heading">
-        <Sparkles :size="15" />
-        <span>Вопросы для AI</span>
-      </h3>
-      <ul class="question-list">
-        <li
-          v-for="q in notePrompts"
-          :key="q.id"
-          class="question-card"
-          :class="{ 'question-card--resolved': q.resolved }"
-        >
-          <label class="question-check">
-            <input
-              type="checkbox"
-              :checked="q.resolved"
-              @change="emit('toggleQuestion', note.id, q.id)"
-            />
-            <PromptText :text="q.text" />
-          </label>
-          <button
-            type="button"
-            class="copy-btn"
-            title="Скопировать промпт"
-            @click="copyQuestion(q.id, q.text)"
-          >
-            <Check v-if="copiedId === q.id" :size="14" />
-            <Copy v-else :size="14" />
-          </button>
         </li>
       </ul>
     </div>
@@ -604,103 +486,6 @@ function downloadMarkdown() {
   gap: 6px;
 }
 
-.action-text-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid color-mix(in srgb, var(--accent-primary) 45%, transparent);
-  background: var(--accent-primary-soft);
-  color: var(--accent-primary-text);
-  font-size: 0.8rem;
-  font-weight: 600;
-}
-
-.action-text-btn--active {
-  background: var(--accent-primary);
-  color: var(--text-on-accent);
-  border-color: var(--accent-primary);
-}
-
-.append-box {
-  padding: 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface-muted);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.append-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.append-title {
-  font-size: 0.82rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.append-mode-tabs {
-  display: inline-flex;
-  gap: 4px;
-}
-
-.append-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 10px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  color: var(--text-secondary);
-  font-size: 0.78rem;
-}
-
-.append-tab--active {
-  background: var(--accent-primary);
-  color: var(--text-on-accent);
-  border-color: var(--accent-primary);
-}
-
-.append-text-form {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.append-voice-controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.append-record-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 8px 14px;
-  border-radius: var(--radius-md);
-  border: none;
-  background: var(--accent-record);
-  color: #fff;
-  font-size: 0.85rem;
-  font-weight: 600;
-}
-
-.append-error {
-  margin: 0 0 6px;
-  font-size: 0.8rem;
-  color: var(--status-danger);
-}
-
 .action-icon-btn {
   width: 32px;
   height: 32px;
@@ -747,6 +532,29 @@ function downloadMarkdown() {
   background: var(--bg-surface-muted);
   color: var(--text-secondary);
   font-size: 0.8rem;
+}
+
+.quick-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.quick-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 35%, transparent);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+.quick-action-btn:hover {
+  background: color-mix(in srgb, var(--accent-primary) 20%, transparent);
 }
 
 .reprocess-tags-row {
@@ -836,9 +644,6 @@ function downloadMarkdown() {
 }
 
 .btn-primary {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
   padding: 8px 14px;
   border-radius: var(--radius-sm);
   border: none;
@@ -846,11 +651,6 @@ function downloadMarkdown() {
   color: var(--text-on-accent);
   font-size: 0.875rem;
   font-weight: 600;
-}
-
-.btn-primary:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 .btn-secondary {
@@ -955,8 +755,7 @@ function downloadMarkdown() {
   color: var(--text-muted);
 }
 
-.task-list,
-.question-list {
+.task-list {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -983,46 +782,6 @@ function downloadMarkdown() {
 .task-done {
   text-decoration: line-through;
   color: var(--text-muted);
-}
-
-.question-card {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  background: var(--accent-primary-soft);
-  font-size: 0.9rem;
-}
-
-.question-card--resolved {
-  opacity: 0.6;
-}
-
-.question-card--resolved span {
-  text-decoration: line-through;
-}
-
-.question-check {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  cursor: pointer;
-}
-
-.question-check input {
-  margin-top: 3px;
-  accent-color: var(--accent-primary);
-}
-
-.copy-btn {
-  flex-shrink: 0;
-  padding: 5px;
-  border-radius: var(--radius-sm);
-  border: none;
-  background: transparent;
-  color: var(--accent-primary-text);
 }
 
 .transcript-toggle {

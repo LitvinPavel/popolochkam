@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { Inbox, Mic, Sparkles, User } from 'lucide-vue-next'
+import { Inbox, Mic, User } from 'lucide-vue-next'
 
 interface Props {
   pendingCount: number
-  openQuestionsCount: number
 }
 
 const props = defineProps<Props>()
@@ -14,7 +13,6 @@ const route = useRoute()
 const tabs = computed(() => [
   { to: '/', label: 'Запись', icon: Mic, badge: 0 },
   { to: '/inbox', label: 'Полочки', icon: Inbox, badge: props.pendingCount },
-  { to: '/questions', label: 'Промпты', icon: Sparkles, badge: props.openQuestionsCount },
   { to: '/profile', label: 'Профиль', icon: User, badge: 0 }
 ])
 </script>
@@ -45,7 +43,7 @@ const tabs = computed(() => [
   bottom: 0;
   z-index: 30;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   padding: 6px 8px calc(6px + var(--safe-bottom));
   background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
   backdrop-filter: blur(14px);

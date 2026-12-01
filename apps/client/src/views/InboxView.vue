@@ -115,11 +115,8 @@ function handleDelete(noteId: string) {
           :note="selectedNote"
           :resolve-audio="store.getPlayableAudioUrl"
           @toggle-action="store.toggleActionItem"
-          @toggle-question="store.toggleAiQuestion"
           @update-note="store.updateNoteFields"
           @reprocess="store.reprocessNote"
-          @append-voice="store.appendVoiceNote"
-          @append-text="store.appendTextNote"
           @delete="handleDelete"
         />
       </div>
@@ -137,11 +134,8 @@ function handleDelete(noteId: string) {
           show-close
           @close="mobileDetailOpen = false"
           @toggle-action="store.toggleActionItem"
-          @toggle-question="store.toggleAiQuestion"
           @update-note="store.updateNoteFields"
           @reprocess="store.reprocessNote"
-          @append-voice="store.appendVoiceNote"
-          @append-text="store.appendTextNote"
           @delete="handleDelete"
         />
       </div>

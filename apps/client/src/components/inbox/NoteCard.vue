@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { CheckSquare, Mic, Sparkles } from 'lucide-vue-next'
+import { Calendar, CheckSquare, Mic } from 'lucide-vue-next'
 import type { Note } from '@/types/note'
 import { formatDuration, formatRecordedAt, sourceLabel, statusLabel } from '@/utils/formatters'
 
@@ -19,9 +19,11 @@ const props = withDefaults(defineProps<Props>(), {
 const emit = defineEmits<Emits>()
 
 const doneTasks = computed(() => props.note.action_items.filter((i) => i.done).length)
-const openQuestions = computed(
-  () => props.note.ai_questions.filter((q) => !q.resolved).length
-)
+
+const formattedDueAt = computed(() => {
+  if (!props.note.due_at) return null
+  return formatRecordedAt(props.note.due_at)
+})
 
 const statusTone = computed(() => {
   switch (props.note.status) {
@@ -51,7 +53,6 @@ const statusTone = computed(() => {
         <span class="meta-time">{{ formatRecordedAt(note.recorded_at) }}</span>
         <span class="meta-dot" aria-hidden="true">·</span>
         <span class="meta-source">{{ sourceLabel(note.source) }}</span>
-        <span class="meta-id">{{ note.client_id }}</span>
         <span v-if="note.duration_sec !== null" class="meta-duration">
           <Mic :size="12" />
           {{ formatDuration(note.duration_sec) }}
@@ -66,19 +67,19 @@ const statusTone = computed(() => {
     <h3 class="card-title">{{ note.title }}</h3>
     <p class="card-summary">{{ note.summary }}</p>
 
-    <div v-if="note.tags.length > 0 || note.action_items.length > 0 || openQuestions > 0" class="card-footer">
+    <div v-if="note.tags.length > 0 || note.action_items.length > 0 || formattedDueAt" class="card-footer">
       <div class="card-tags">
         <span v-for="tag in note.tags" :key="tag" class="tag-pill">#{{ tag }}</span>
       </div>
 
       <div class="card-counters">
-        <span v-if="note.action_items.length > 0" class="counter-pill" title="Задачи">
+        <span v-if="formattedDueAt" class="counter-pill counter-pill--due" title="Срок / событие">
+          <Calendar :size="13" />
+          {{ formattedDueAt }}
+        </span>
+        <span v-if="note.action_items.length > 0" class="counter-pill" title="Задачи / пункты списка">
           <CheckSquare :size="13" />
           {{ doneTasks }}/{{ note.action_items.length }}
-        </span>
-        <span v-if="openQuestions > 0" class="counter-pill counter-pill--ai" title="Вопросы для AI">
-          <Sparkles :size="13" />
-          {{ openQuestions }}
         </span>
       </div>
     </div>
@@ -215,7 +216,7 @@ const statusTone = computed(() => {
   color: var(--text-secondary);
 }
 
-.counter-pill--ai {
+.counter-pill--due {
   color: var(--accent-primary-text);
   font-weight: 500;
 }

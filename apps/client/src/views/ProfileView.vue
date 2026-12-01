@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { onMounted, shallowRef } from 'vue'
 import { useRouter } from 'vue-router'
-import { Check, LogOut, Moon, Sparkles, Sun, User } from 'lucide-vue-next'
+import { Check, LogOut, Moon, RefreshCw, Sparkles, Sun, User } from 'lucide-vue-next'
 import SyncBadge from '@/components/common/SyncBadge.vue'
+import { usePwaUpdate } from '@/composables/usePwaUpdate'
 import { useTheme } from '@/composables/useTheme'
 import { ApiSyncTransport } from '@/services/sync/ApiSyncTransport'
 import { useAuthStore } from '@/stores/authStore'
@@ -12,6 +13,7 @@ const router = useRouter()
 const authStore = useAuthStore()
 const notesStore = useNotesStore()
 const { theme, toggleTheme } = useTheme()
+const { isUpdating, applyUpdateAndClearCache } = usePwaUpdate()
 
 const instructions = shallowRef('')
 const enabled = shallowRef(true)
@@ -97,6 +99,11 @@ async function saveProfile() {
   }
 }
 
+async function handleForceRefresh() {
+  await notesStore.triggerSyncNow()
+  await applyUpdateAndClearCache()
+}
+
 async function handleLogout() {
   await authStore.signOut()
   await notesStore.onAuthSignedOut()
@@ -145,6 +152,20 @@ onMounted(() => {
             :error-message="notesStore.lastSyncError"
             @sync-click="notesStore.triggerSyncNow()"
           />
+        </div>
+
+        <div class="pref-item">
+          <span class="account-label">Приложение</span>
+          <button
+            type="button"
+            class="btn-outline"
+            :disabled="isUpdating"
+            title="Синхронизировать, очистить кэш и загрузить свежую версию"
+            @click="handleForceRefresh"
+          >
+            <RefreshCw :size="14" :class="{ 'spin-icon': isUpdating }" />
+            <span>{{ isUpdating ? 'Обновление…' : 'Обновить и сбросить кэш' }}</span>
+          </button>
         </div>
 
         <div class="pref-item">
@@ -308,13 +329,6 @@ onMounted(() => {
   font-weight: 500;
 }
 
-.pref-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
 .btn-outline {
   display: inline-flex;
   align-items: center;
@@ -328,8 +342,13 @@ onMounted(() => {
   font-weight: 500;
 }
 
-.btn-outline:hover {
+.btn-outline:hover:not(:disabled) {
   background: var(--bg-surface-hover);
+}
+
+.btn-outline:disabled {
+  opacity: 0.65;
+  cursor: wait;
 }
 
 .btn-outline--danger {
@@ -444,5 +463,15 @@ onMounted(() => {
 .btn-primary:disabled {
   opacity: 0.65;
   cursor: wait;
+}
+
+.spin-icon {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 </style>

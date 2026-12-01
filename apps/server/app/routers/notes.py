@@ -57,7 +57,6 @@ def _user_scoped_note_stmt(note_id: UUID, current_user: AuthUser):
 
 def note_to_schema(note: Note) -> NoteRead:
     audio_url = f"/api/v1/notes/{note.id}/audio" if note.audio_path else None
-    prompts = note.ai_questions or []
     return NoteRead(
         id=note.id,
         client_id=note.client_id,
@@ -69,10 +68,10 @@ def note_to_schema(note: Note) -> NoteRead:
         title=note.title or "Новая заметка",
         summary=note.summary or "",
         action_items=note.action_items or [],
-        ai_prompts=prompts,
-        ai_questions=prompts,
+        ai_questions=[],
         tags=note.tags or [],
         status=note.status,
+        due_at=note.due_at,
         error_message=note.error_message,
         created_at=note.created_at,
         updated_at=note.updated_at,
@@ -87,21 +86,9 @@ async def create_audio_note(
     duration_sec: int | None = Form(None),
     hint_tag: str | None = Form(None),
     source: str = Form("app"),
-    target_note_id: str | None = Form(None),
-    mode: str = Form("create"),
     db: AsyncSession = Depends(get_db),
     current_user: AuthUser = Depends(get_current_user),
 ):
-    parsed_target_id: UUID | None = None
-    if target_note_id and target_note_id.strip():
-        try:
-            parsed_target_id = UUID(target_note_id.strip())
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail="Invalid target_note_id UUID") from exc
-        target_check = await db.execute(_user_scoped_note_stmt(parsed_target_id, current_user))
-        if not target_check.scalar_one_or_none():
-            raise HTTPException(status_code=404, detail="Target note not found")
-
     result = await db.execute(select(Note).where(Note.client_id == client_id))
     existing = result.scalar_one_or_none()
     if existing:
@@ -144,14 +131,8 @@ async def create_audio_note(
             return note_to_schema(existing_after_race)
         raise
     await db.refresh(note)
-    if IS_SERVERLESS or parsed_target_id is not None or mode == "append":
-        note = await process_note(
-            db,
-            note,
-            audio_bytes=content,
-            audio_mime=file.content_type,
-            explicit_target_note_id=parsed_target_id,
-        )
+    if IS_SERVERLESS:
+        note = await process_note(db, note, audio_bytes=content, audio_mime=file.content_type)
     return note_to_schema(note)
 
 
@@ -161,11 +142,6 @@ async def create_text_note(
     db: AsyncSession = Depends(get_db),
     current_user: AuthUser = Depends(get_current_user),
 ):
-    if payload.target_note_id is not None:
-        target_check = await db.execute(_user_scoped_note_stmt(payload.target_note_id, current_user))
-        if not target_check.scalar_one_or_none():
-            raise HTTPException(status_code=404, detail="Target note not found")
-
     result = await db.execute(select(Note).where(Note.client_id == payload.client_id))
     existing = result.scalar_one_or_none()
     if existing:
@@ -200,12 +176,8 @@ async def create_text_note(
             return note_to_schema(existing_after_race)
         raise
     await db.refresh(note)
-    if IS_SERVERLESS or payload.target_note_id is not None or payload.mode == "append":
-        note = await process_note(
-            db,
-            note,
-            explicit_target_note_id=payload.target_note_id,
-        )
+    if IS_SERVERLESS:
+        note = await process_note(db, note)
     return note_to_schema(note)
 
 
@@ -275,10 +247,6 @@ async def update_note(
         raise HTTPException(status_code=404, detail="Note not found")
 
     update_data = payload.model_dump(exclude_unset=True)
-    if "ai_prompts" in update_data and "ai_questions" not in update_data:
-        update_data["ai_questions"] = update_data.pop("ai_prompts")
-    else:
-        update_data.pop("ai_prompts", None)
     for field, value in update_data.items():
         setattr(note, field, value)
     await db.commit()

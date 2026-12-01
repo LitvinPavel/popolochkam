@@ -122,7 +122,6 @@ async def _merge_into_target_note(
     source_note: Note,
     target_note: Note,
     ai_result: dict[str, Any],
-    was_explicit_append: bool = False,
 ) -> Note:
     addition_transcript = str(ai_result.get("raw_transcript") or source_note.raw_transcript or "").strip()
     if addition_transcript:
@@ -131,14 +130,10 @@ async def _merge_into_target_note(
             f"{base_transcript}\n\n{addition_transcript}" if base_transcript else addition_transcript
         )
 
-    new_title = str(ai_result.get("title") or "").strip()
-    if was_explicit_append and new_title:
-        target_note.title = new_title[:255]
-
     addition_summary = str(ai_result.get("summary") or "").strip()
     if addition_summary:
         base_summary = (target_note.summary or "").strip()
-        if was_explicit_append or not base_summary or base_summary.startswith("Сохранено на сервере"):
+        if not base_summary or base_summary.startswith("Сохранено на сервере"):
             target_note.summary = addition_summary
         elif addition_summary not in base_summary:
             target_note.summary = f"{base_summary}\n{addition_summary}"
@@ -148,15 +143,9 @@ async def _merge_into_target_note(
         ai_result.get("action_items"),
         limit=12,
     )
-    incoming_prompts = ai_result.get("ai_prompts")
-    if incoming_prompts is None:
-        incoming_prompts = ai_result.get("ai_questions")
-    target_note.ai_questions = _merge_dict_items(
-        target_note.ai_questions,
-        incoming_prompts,
-        limit=4,
-    )
     target_note.tags = _merge_tags(target_note.tags, ai_result.get("tags"), limit=8)
+    if ai_result.get("due_at") is not None and target_note.due_at is None:
+        target_note.due_at = ai_result["due_at"]
     target_note.status = NoteStatus.structured.value
     target_note.error_message = None
 
@@ -172,49 +161,19 @@ async def _merge_into_target_note(
     return target_note
 
 
-def _build_target_note_context(target_note: Note) -> dict[str, Any]:
-    return {
-        "id": str(target_note.id),
-        "title": target_note.title or "",
-        "summary": target_note.summary or "",
-        "tags": list(target_note.tags or []),
-        "action_items": list(target_note.action_items or []),
-    }
-
-
 async def process_note(
     session: AsyncSession,
     note: Note,
     audio_bytes: bytes | None = None,
     audio_mime: str | None = None,
     allow_merge: bool = True,
-    explicit_target_note_id: UUID | str | None = None,
 ) -> Note:
     try:
         custom_instructions = await _load_custom_instructions(session, note.user_id)
-
-        explicit_target_note: Note | None = None
-        if explicit_target_note_id:
-            explicit_target_note = await _find_merge_target(
-                session,
-                note,
-                str(explicit_target_note_id),
-            )
-
-        target_note_context = (
-            _build_target_note_context(explicit_target_note)
-            if explicit_target_note is not None
-            else None
-        )
         existing_notes = (
             await _load_existing_notes_context(session, note.user_id, note.id)
-            if (allow_merge and explicit_target_note is None)
+            if allow_merge
             else []
-        )
-        merged_input_tags = _merge_tags(
-            explicit_target_note.tags if explicit_target_note else None,
-            note.tags,
-            limit=8,
         )
 
         ai_result: dict[str, Any] | None = None
@@ -232,31 +191,20 @@ async def process_note(
                 audio_bytes=raw_bytes,
                 filename=os.path.basename(note.audio_path) or "note.webm",
                 content_type=audio_mime,
-                existing_tags=merged_input_tags,
+                existing_tags=note.tags or [],
                 custom_instructions=custom_instructions,
                 existing_notes=existing_notes,
-                target_note_context=target_note_context,
             )
             note.raw_transcript = ai_result["raw_transcript"]
         elif note.raw_transcript:
             ai_result = await structure_text_with_ai(
                 note.raw_transcript,
-                merged_input_tags,
+                note.tags or [],
                 custom_instructions=custom_instructions,
                 existing_notes=existing_notes,
-                target_note_context=target_note_context,
             )
 
         if ai_result is not None:
-            if explicit_target_note is not None:
-                return await _merge_into_target_note(
-                    session,
-                    note,
-                    explicit_target_note,
-                    ai_result,
-                    was_explicit_append=True,
-                )
-
             if allow_merge:
                 target_note = await _find_merge_target(
                     session,
@@ -264,22 +212,14 @@ async def process_note(
                     ai_result.get("target_note_id"),
                 )
                 if target_note is not None:
-                    return await _merge_into_target_note(
-                        session,
-                        note,
-                        target_note,
-                        ai_result,
-                        was_explicit_append=False,
-                    )
+                    return await _merge_into_target_note(session, note, target_note, ai_result)
 
             note.title = ai_result["title"]
             note.summary = ai_result["summary"]
             note.action_items = ai_result["action_items"]
-            prompts = ai_result.get("ai_prompts")
-            if prompts is None:
-                prompts = ai_result.get("ai_questions") or []
-            note.ai_questions = prompts
+            note.ai_questions = []
             note.tags = ai_result["tags"]
+            note.due_at = ai_result.get("due_at")
             note.status = NoteStatus.structured.value
             note.error_message = None
             await session.commit()

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { Inbox, LogOut, Mic, Moon, Sparkles, Sun, User } from 'lucide-vue-next'
+import { Inbox, LogOut, Mic, Moon, Sun, User } from 'lucide-vue-next'
 import AppLogo from '@/components/common/AppLogo.vue'
 import SyncBadge from '@/components/common/SyncBadge.vue'
 import type { SyncHealth } from '@/types/note'
@@ -11,7 +11,6 @@ interface Props {
   health: SyncHealth
   pendingCount: number
   lastSyncError?: string | null
-  openQuestionsCount: number
   theme: ThemeMode
   showLogout?: boolean
   userEmail?: string
@@ -31,11 +30,8 @@ const route = useRoute()
 const navItems = computed(() => [
   { to: '/', label: 'Запись', icon: Mic, badge: 0 },
   { to: '/inbox', label: 'Полочки', icon: Inbox, badge: props.pendingCount },
-  { to: '/questions', label: 'Промпты AI', icon: Sparkles, badge: props.openQuestionsCount },
   { to: '/profile', label: 'Профиль', icon: User, badge: 0 }
 ])
-
-
 </script>
 
 <template>

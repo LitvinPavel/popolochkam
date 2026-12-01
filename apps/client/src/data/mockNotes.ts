@@ -12,25 +12,13 @@ export const INITIAL_MOCK_NOTES: Note[] = [
     duration_sec: 47,
     audio_url: 'mock://audio-101',
     raw_transcript:
-      'Так, пока еду по МКАДу, мысль по архитектуре По полочкам. Нужно не забыть про обрезку длинных голосовых через Silero VAD, потому что GigaAM лучше переваривает куски по двадцать секунд. И ещё спросить у нейросети, как в PostgreSQL лучше индексировать JSONB массив тегов, через GIN или отдельной таблицей.',
+      'Так, пока еду по МКАДу, мысль по архитектуре По полочкам. Нужно не забыть про обрезку длинных голосовых через Silero VAD, потому что GigaAM лучше переваривает куски по двадцать секунд. И ещё уточнить, как в PostgreSQL лучше индексировать JSONB массив тегов, через GIN или отдельной таблицей.',
     title: 'Архитектура ASR и индексация тегов в PostgreSQL',
     summary:
       'Идея добавить VAD-нарезку длинных голосовых перед GigaAM и определиться со схемой хранения тегов в PostgreSQL.',
     action_items: [
       { id: 'a-1', text: 'Подключить Silero VAD перед GigaAM на Этапе 5', done: true },
       { id: 'a-2', text: 'Проверить нагрузку ONNX-рантайма на 2 vCPU', done: false }
-    ],
-    ai_questions: [
-      {
-        id: 'q-1',
-        text: 'Как в PostgreSQL оптимальнее фильтровать заметки по тегам: JSONB с GIN-индексом или нормализованная таблица note_tags?',
-        resolved: false
-      },
-      {
-        id: 'q-2',
-        text: 'Какой размер чанка в секундах оптимален для GigaAM v2 RNNT при потоковой или пакетной нарезке?',
-        resolved: false
-      }
     ],
     tags: ['разработка', 'идея'],
     status: 'structured',
@@ -53,7 +41,6 @@ export const INITIAL_MOCK_NOTES: Note[] = [
       { id: 'a-3', text: 'Купить дюбели 6 мм и белый герметик для ванны', done: false },
       { id: 'a-4', text: 'Забрать посылку с Ozon до 19:00', done: false }
     ],
-    ai_questions: [],
     tags: ['дом', 'покупки'],
     status: 'structured',
     error_message: null,
@@ -71,7 +58,6 @@ export const INITIAL_MOCK_NOTES: Note[] = [
     title: 'Голосовая заметка #работа',
     summary: 'Ожидает отправки на сервер при появлении подключения.',
     action_items: [],
-    ai_questions: [],
     tags: ['работа'],
     status: 'pending_sync',
     error_message: null,
@@ -92,13 +78,6 @@ export const INITIAL_MOCK_NOTES: Note[] = [
     action_items: [
       { id: 'a-5', text: 'Посчитать экономию часов менеджеров для слайда №2', done: false }
     ],
-    ai_questions: [
-      {
-        id: 'q-3',
-        text: 'Как оформить сравнительный слайд «до/после Excel» в 3 цифрах, чтобы он считывался за 5 секунд?',
-        resolved: false
-      }
-    ],
     tags: ['работа', 'идея'],
     status: 'structured',
     error_message: null,
@@ -117,13 +96,6 @@ export const INITIAL_MOCK_NOTES: Note[] = [
     title: 'Заметка по UX: дизайн без текста',
     summary: 'Ключевая мысль из книги про интерфейс за рулём и тактильные паттерны.',
     action_items: [],
-    ai_questions: [
-      {
-        id: 'q-4',
-        text: 'Какие паттерны Voice-first UX применяются в автомобильных интерфейсах CarPlay?',
-        resolved: true
-      }
-    ],
     tags: ['книги', 'идея'],
     status: 'structured',
     error_message: null,
@@ -141,7 +113,6 @@ export const INITIAL_MOCK_NOTES: Note[] = [
     title: 'Сбой структурирования LLM',
     summary: 'Расшифровка сохранена, но ответ от LLM не прошёл валидацию JSON.',
     action_items: [],
-    ai_questions: [],
     tags: ['разработка'],
     status: 'failed',
     error_message: 'LLM timeout after 30s (расшифровка GigaAM сохранена, можно перезапустить)',

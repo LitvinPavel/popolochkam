@@ -1,21 +1,45 @@
 import { describe, expect, it } from 'vitest'
-import { splitPromptPlaceholders } from './formatters'
+import type { Note } from '@/types/note'
+import { buildNoteIcs, noteListToClipboardText } from './formatters'
 
-describe('splitPromptPlaceholders', () => {
-  it('splits [вписать: ...] placeholders from regular text', () => {
-    const input = 'Составь претензию по заказу [вписать: номер заказа] от [вписать: дата].'
-    expect(splitPromptPlaceholders(input)).toEqual([
-      { text: 'Составь претензию по заказу ', isPlaceholder: false },
-      { text: '[вписать: номер заказа]', isPlaceholder: true },
-      { text: ' от ', isPlaceholder: false },
-      { text: '[вписать: дата]', isPlaceholder: true },
-      { text: '.', isPlaceholder: false }
-    ])
+function makeNote(overrides: Partial<Note> = {}): Note {
+  return {
+    id: 'n-1',
+    client_id: 'c-1',
+    source: 'app',
+    recorded_at: '2026-12-01T10:00:00.000Z',
+    duration_sec: null,
+    audio_url: null,
+    raw_transcript: 'Купить молоко и хлеб',
+    title: 'Покупки',
+    summary: 'Зайти в магазин',
+    action_items: [
+      { id: 'a-1', text: 'Молоко', done: false },
+      { id: 'a-2', text: 'Хлеб', done: true }
+    ],
+    tags: ['покупки'],
+    status: 'structured',
+    due_at: '2026-12-02T15:00:00.000Z',
+    error_message: null,
+    created_at: '2026-12-01T10:00:00.000Z',
+    updated_at: '2026-12-01T10:00:00.000Z',
+    ...overrides
+  }
+}
+
+describe('quick action formatters', () => {
+  it('formats action_items with unicode checkboxes for clipboard', () => {
+    const text = noteListToClipboardText(makeNote())
+    expect(text).toBe('Покупки\n☐ Молоко\n☑ Хлеб')
   })
 
-  it('returns plain segment when there are no placeholders', () => {
-    expect(splitPromptPlaceholders('Обычный готовый промпт без вставок')).toEqual([
-      { text: 'Обычный готовый промпт без вставок', isPlaceholder: false }
-    ])
+  it('builds a valid VCALENDAR payload using due_at when present', () => {
+    const ics = buildNoteIcs(makeNote({ title: 'Встреча, команда' }))
+    expect(ics).toContain('BEGIN:VCALENDAR')
+    expect(ics).toContain('BEGIN:VEVENT')
+    expect(ics).toContain('DTSTART:20261202T150000Z')
+    expect(ics).toContain('DTEND:20261202T160000Z')
+    expect(ics).toContain('SUMMARY:Встреча\\, команда')
+    expect(ics).toContain('END:VCALENDAR')
   })
 })

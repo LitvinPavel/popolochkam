@@ -40,7 +40,6 @@ function makeServerNote(clientId: string): Note {
     title: 'Идея для теста',
     summary: 'Идея для теста',
     action_items: [],
-    ai_questions: [],
     tags: [],
     status: 'structured',
     error_message: null,

@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { onMounted } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
+import { RefreshCw } from 'lucide-vue-next'
 import AppHeader from '@/components/layout/AppHeader.vue'
 import MobileNav from '@/components/layout/MobileNav.vue'
+import { usePwaUpdate } from '@/composables/usePwaUpdate'
 import { useTheme } from '@/composables/useTheme'
 import { useAuthStore } from '@/stores/authStore'
 import { useNotesStore } from '@/stores/notesStore'
@@ -12,11 +14,20 @@ const router = useRouter()
 const authStore = useAuthStore()
 const store = useNotesStore()
 const { theme, toggleTheme } = useTheme()
+const { needRefresh, isUpdating, checkForUpdate, applyUpdateAndClearCache } = usePwaUpdate()
 
 onMounted(async () => {
   await authStore.init()
   await store.init()
 })
+
+async function handleSyncAndUpdateCheck() {
+  await store.triggerSyncNow()
+  const hasUpdate = await checkForUpdate()
+  if (hasUpdate) {
+    await applyUpdateAndClearCache()
+  }
+}
 
 async function handleLogout() {
   await authStore.signOut()
@@ -31,14 +42,26 @@ async function handleLogout() {
       :health="store.syncHealth"
       :pending-count="store.pendingCount"
       :last-sync-error="store.lastSyncError"
-      :open-questions-count="store.openAiQuestions.length"
       :theme="theme"
       :show-logout="authStore.isAuthEnabled && authStore.isAuthenticated"
       :user-email="authStore.userEmail"
       @toggle-theme="toggleTheme"
-      @sync-now="store.triggerSyncNow"
+      @sync-now="handleSyncAndUpdateCheck"
       @logout="handleLogout"
     />
+
+    <div v-if="needRefresh" class="pwa-update-banner" role="status">
+      <span class="pwa-update-text">Доступна новая версия приложения</span>
+      <button
+        type="button"
+        class="pwa-update-btn"
+        :disabled="isUpdating"
+        @click="applyUpdateAndClearCache"
+      >
+        <RefreshCw :size="14" :class="{ 'spin-icon': isUpdating }" />
+        <span>{{ isUpdating ? 'Обновление…' : 'Обновить' }}</span>
+      </button>
+    </div>
 
     <div class="app-content">
       <RouterView />
@@ -47,7 +70,6 @@ async function handleLogout() {
     <MobileNav
       v-if="route.path !== '/login' && authStore.isAuthenticated"
       :pending-count="store.pendingCount"
-      :open-questions-count="store.openAiQuestions.length"
     />
   </div>
 </template>
@@ -57,6 +79,40 @@ async function handleLogout() {
   min-height: 100dvh;
   display: flex;
   flex-direction: column;
+}
+
+.pwa-update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 8px 16px;
+  background: var(--accent-primary-soft);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent-primary) 30%, transparent);
+  font-size: 0.85rem;
+}
+
+.pwa-update-text {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.pwa-update-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: none;
+  border-radius: var(--radius-full);
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.pwa-update-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
 }
 
 .app-content {
