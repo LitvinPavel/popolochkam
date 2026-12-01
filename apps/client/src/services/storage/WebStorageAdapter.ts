@@ -35,13 +35,9 @@ function toPlainNote(note: Note): Note {
     title: note.title,
     summary: note.summary,
     action_items: note.action_items.map((a) => ({ id: a.id, text: a.text, done: a.done })),
-    ai_questions: note.ai_questions.map((q) => ({
-      id: q.id,
-      text: q.text,
-      resolved: q.resolved
-    })),
     tags: [...note.tags],
     status: note.status,
+    due_at: note.due_at ?? null,
     error_message: note.error_message,
     created_at: note.created_at,
     updated_at: note.updated_at

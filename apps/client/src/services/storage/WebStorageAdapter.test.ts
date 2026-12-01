@@ -34,7 +34,6 @@ function makeNote(id: string, recordedAt: string): Note {
     title: `Заметка ${id}`,
     summary: 'Краткая выжимка',
     action_items: [{ id: 'a-1', text: 'Сделать шаг', done: false }],
-    ai_questions: [{ id: 'q-1', text: 'Уточнить деталь?', resolved: false }],
     tags: ['идея'],
     status: 'structured',
     error_message: null,
