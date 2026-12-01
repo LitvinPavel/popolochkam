@@ -12,6 +12,7 @@ export default defineConfig({
       ? [
           VitePWA({
             registerType: 'prompt',
+            injectRegister: null,
             includeAssets: ['favicon.svg'],
             manifest: {
               name: 'По полочкам',
