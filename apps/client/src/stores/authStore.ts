@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import {
+  AuthHttpError,
   consumeSessionFromUrlHash,
   isSupabaseAuthConfigured,
   loadStoredSession,
@@ -36,11 +37,39 @@ export const useAuthStore = defineStore('auth', () => {
     }
 
     if (session.value) {
-      await getValidAccessToken()
+      try {
+        await getValidAccessToken()
+      } catch {
+        // Сохраняем локальную сессию при временном отсутствии сети на старте
+      }
     }
   }
 
-  async function getValidAccessToken(): Promise<string> {
+  async function refreshTokenSafe(refreshToken: string): Promise<string> {
+    if (!refreshInFlight) {
+      refreshInFlight = refreshSupabaseSession(refreshToken)
+        .then((nextSession) => {
+          session.value = nextSession
+          return nextSession.access_token
+        })
+        .catch((err: unknown) => {
+          if (err instanceof AuthHttpError && err.isInvalidGrant) {
+            session.value = null
+            saveStoredSession(null)
+            return ''
+          }
+          // При сетевом сбое, таймауте или 5xx НЕ сбрасываем сессию:
+          // пробрасываем ошибку, чтобы очередь повторила попытку позже без 401.
+          throw err
+        })
+        .finally(() => {
+          refreshInFlight = null
+        })
+    }
+    return refreshInFlight
+  }
+
+  async function getValidAccessToken(forceRefresh = false): Promise<string> {
     if (!isAuthEnabled) {
       return (
         import.meta.env.VITE_API_TOKEN ??
@@ -52,27 +81,11 @@ export const useAuthStore = defineStore('auth', () => {
     if (!current) return ''
 
     const nowSec = Math.floor(Date.now() / 1000)
-    if (current.expires_at - nowSec > 60) {
+    if (!forceRefresh && current.expires_at - nowSec > 60) {
       return current.access_token
     }
 
-    if (!refreshInFlight) {
-      refreshInFlight = refreshSupabaseSession(current.refresh_token)
-        .then((nextSession) => {
-          session.value = nextSession
-          return nextSession.access_token
-        })
-        .catch(() => {
-          session.value = null
-          saveStoredSession(null)
-          return ''
-        })
-        .finally(() => {
-          refreshInFlight = null
-        })
-    }
-
-    return refreshInFlight
+    return refreshTokenSafe(current.refresh_token)
   }
 
   async function signIn(email: string, password: string): Promise<void> {

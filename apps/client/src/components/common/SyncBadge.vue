@@ -6,6 +6,7 @@ import type { SyncHealth } from '@/types/note'
 interface Props {
   health: SyncHealth
   pendingCount: number
+  lastError?: string | null
 }
 
 interface Emits {
@@ -28,6 +29,13 @@ const label = computed(() => {
   }
 })
 
+const tooltip = computed(() => {
+  if (props.lastError && props.health !== 'synced') {
+    return `${props.lastError} — нажмите для повтора`
+  }
+  return props.health === 'pending' ? 'Отправить очередь сейчас' : label.value
+})
+
 const badgeClass = computed(() => ['sync-badge', `sync-badge--${props.health}`])
 </script>
 
@@ -35,7 +43,7 @@ const badgeClass = computed(() => ['sync-badge', `sync-badge--${props.health}`])
   <button
     type="button"
     :class="badgeClass"
-    :title="health === 'pending' ? 'Отправить очередь сейчас' : label"
+    :title="tooltip"
     @click="emit('syncClick')"
   >
     <CloudOff v-if="health === 'offline'" :size="15" />

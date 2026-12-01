@@ -8,7 +8,7 @@ from sqlalchemy import text
 
 from .auth import get_current_user
 from .deps import engine, get_db
-from .routers import notes, profile
+from .routers import auth_proxy, notes, profile
 from .worker import launch_worker
 
 logger = logging.getLogger(__name__)
@@ -17,6 +17,12 @@ app = FastAPI(
     title="PoPoLochkam Backend",
     docs_url="/api/docs",
     openapi_url="/api/openapi.json",
+)
+
+# Public auth proxy (same-origin Supabase Auth)
+app.include_router(
+    auth_proxy.router,
+    prefix="/api/auth",
 )
 
 # Include routers (protected by Supabase JWT or static API token)

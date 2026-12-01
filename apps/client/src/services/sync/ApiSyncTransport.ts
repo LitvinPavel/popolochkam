@@ -18,9 +18,10 @@ export interface UserProfilePayload {
 export interface ApiSyncTransportOptions {
   baseUrl: string
   token?: string
-  getToken?: () => Promise<string> | string
+  getToken?: (forceRefresh?: boolean) => Promise<string> | string
   storage?: StorageAdapter
   fetchImpl?: typeof fetch
+  timeoutMs?: number
 }
 
 export function normalizeApiBase(rawBaseUrl: string): { apiBase: string; originBase: string } {
@@ -59,9 +60,10 @@ export class ApiSyncTransport implements SyncTransport {
   private readonly apiBase: string
   private readonly originBase: string
   private readonly token: string
-  private readonly getToken?: () => Promise<string> | string
+  private readonly getToken?: (forceRefresh?: boolean) => Promise<string> | string
   private readonly storage?: StorageAdapter
   private readonly fetchImpl: typeof fetch
+  private readonly timeoutMs: number
 
   constructor(options: ApiSyncTransportOptions) {
     const normalized = normalizeApiBase(options.baseUrl)
@@ -71,10 +73,11 @@ export class ApiSyncTransport implements SyncTransport {
     this.getToken = options.getToken
     this.storage = options.storage
     this.fetchImpl = options.fetchImpl ?? fetch.bind(globalThis)
+    this.timeoutMs = options.timeoutMs ?? 12_000
   }
 
-  private async getAuthHeaders(): Promise<Record<string, string>> {
-    const resolvedFromProvider = this.getToken ? (await this.getToken()).trim() : ''
+  private async getAuthHeaders(forceRefresh = false): Promise<Record<string, string>> {
+    const resolvedFromProvider = this.getToken ? (await this.getToken(forceRefresh)).trim() : ''
     const dynamicToken =
       resolvedFromProvider ||
       this.token ||
@@ -82,17 +85,52 @@ export class ApiSyncTransport implements SyncTransport {
     return dynamicToken ? { Authorization: `Bearer ${dynamicToken}` } : {}
   }
 
-  private async requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  private async fetchWithTimeout(
+    url: string,
+    init: RequestInit,
+    timeoutMs = this.timeoutMs
+  ): Promise<Response> {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      return await this.fetchImpl(url, {
+        ...init,
+        signal: controller.signal
+      })
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw new Error('Таймаут соединения с сервером')
+      }
+      throw err
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  private async requestJson<T>(
+    path: string,
+    init: RequestInit = {},
+    timeoutMs = this.timeoutMs,
+    allowAuthRetry = true
+  ): Promise<T> {
     const url = `${this.apiBase}${path}`
     const headers = new Headers(init.headers)
-    for (const [k, v] of Object.entries(await this.getAuthHeaders())) {
+    for (const [k, v] of Object.entries(await this.getAuthHeaders(false))) {
       headers.set(k, v)
     }
 
-    const response = await this.fetchImpl(url, {
-      ...init,
-      headers
-    })
+    let response = await this.fetchWithTimeout(url, { ...init, headers }, timeoutMs)
+
+    if (response.status === 401 && allowAuthRetry && this.getToken) {
+      const refreshedAuthHeaders = await this.getAuthHeaders(true)
+      if (Object.keys(refreshedAuthHeaders).length > 0) {
+        const refreshedHeaders = new Headers(init.headers)
+        for (const [k, v] of Object.entries(refreshedAuthHeaders)) {
+          refreshedHeaders.set(k, v)
+        }
+        response = await this.fetchWithTimeout(url, { ...init, headers: refreshedHeaders }, timeoutMs)
+      }
+    }
 
     if (!response.ok) {
       let message = `HTTP ${response.status}`
@@ -138,10 +176,14 @@ export class ApiSyncTransport implements SyncTransport {
       form.append('hint_tag', item.hint_tag)
     }
 
-    return this.requestJson<Note>('/notes/audio', {
-      method: 'POST',
-      body: form
-    })
+    return this.requestJson<Note>(
+      '/notes/audio',
+      {
+        method: 'POST',
+        body: form
+      },
+      25_000
+    )
   }
 
   async uploadText(item: PendingQueueItem): Promise<Note> {
@@ -214,8 +256,8 @@ export class ApiSyncTransport implements SyncTransport {
         ? audioUrl
         : `${this.originBase}${audioUrl}`
 
-    const response = await this.fetchImpl(resolvedUrl, {
-      headers: await this.getAuthHeaders()
+    const response = await this.fetchWithTimeout(resolvedUrl, {
+      headers: await this.getAuthHeaders(false)
     })
     if (!response.ok) return null
     const blob = await response.blob()

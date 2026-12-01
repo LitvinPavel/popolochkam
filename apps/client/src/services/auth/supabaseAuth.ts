@@ -10,12 +10,48 @@ export interface SupabaseSession {
   user: SupabaseUser
 }
 
+export class AuthHttpError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'AuthHttpError'
+    this.status = status
+  }
+
+  get isInvalidGrant(): boolean {
+    return this.status === 400 || this.status === 401 || this.status === 403
+  }
+}
+
 const SESSION_STORAGE_KEY = 'popolochkam_supabase_session'
+const AUTH_TIMEOUT_MS = 10_000
 
 export function getSupabaseConfig(): { url: string; anonKey: string } {
   const url = (import.meta.env.VITE_SUPABASE_URL ?? '').trim().replace(/\/+$/, '')
   const anonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim()
   return { url, anonKey }
+}
+
+function getAuthEndpointBase(): { base: string; useProxy: boolean } {
+  const configuredApiBase = (
+    import.meta.env.VITE_API_BASE_URL || (import.meta.env.PROD ? '/api' : '')
+  )
+    .trim()
+    .replace(/\/+$/, '')
+
+  if (configuredApiBase) {
+    if (configuredApiBase.endsWith('/api/v1')) {
+      return { base: `${configuredApiBase.slice(0, -'/api/v1'.length)}/api/auth`, useProxy: true }
+    }
+    if (configuredApiBase === '/api' || configuredApiBase.endsWith('/api')) {
+      return { base: `${configuredApiBase}/auth`, useProxy: true }
+    }
+    return { base: `${configuredApiBase}/api/auth`, useProxy: true }
+  }
+
+  const { url } = getSupabaseConfig()
+  return { base: `${url}/auth/v1`, useProxy: false }
 }
 
 export function isSupabaseAuthConfigured(): boolean {
@@ -49,6 +85,25 @@ export function saveStoredSession(session: SupabaseSession | null): void {
   }
 }
 
+async function fetchWithTimeout(
+  input: string,
+  init: RequestInit,
+  timeoutMs = AUTH_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    return await fetch(input, { ...init, signal: controller.signal })
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Таймаут запроса авторизации. Проверьте соединение.')
+    }
+    throw err
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 function normalizeSessionResponse(data: Record<string, unknown>): SupabaseSession | null {
   const accessToken = typeof data.access_token === 'string' ? data.access_token : ''
   const refreshToken = typeof data.refresh_token === 'string' ? data.refresh_token : ''
@@ -73,13 +128,18 @@ function normalizeSessionResponse(data: Record<string, unknown>): SupabaseSessio
 }
 
 async function authRequest(path: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const { url, anonKey } = getSupabaseConfig()
-  const response = await fetch(`${url}/auth/v1${path}`, {
+  const { anonKey } = getSupabaseConfig()
+  const { base, useProxy } = getAuthEndpointBase()
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json'
+  }
+  if (!useProxy && anonKey) {
+    headers.apikey = anonKey
+  }
+
+  const response = await fetchWithTimeout(`${base}${path}`, {
     method: 'POST',
-    headers: {
-      apikey: anonKey,
-      'Content-Type': 'application/json'
-    },
+    headers,
     body: JSON.stringify(body)
   })
 
@@ -88,9 +148,10 @@ async function authRequest(path: string, body: Record<string, unknown>): Promise
     const message =
       (typeof json.error_description === 'string' && json.error_description) ||
       (typeof json.msg === 'string' && json.msg) ||
+      (typeof json.detail === 'string' && json.detail) ||
       (typeof json.message === 'string' && json.message) ||
       `Ошибка авторизации (${response.status})`
-    throw new Error(message)
+    throw new AuthHttpError(response.status, message)
   }
   return json
 }
@@ -98,7 +159,7 @@ async function authRequest(path: string, body: Record<string, unknown>): Promise
 export async function signInWithPassword(email: string, password: string): Promise<SupabaseSession> {
   const data = await authRequest('/token?grant_type=password', { email, password })
   const session = normalizeSessionResponse(data)
-  if (!session) throw new Error('Не удалось получить сессию от Supabase')
+  if (!session) throw new Error('Не удалось получить сессию от сервера')
   saveStoredSession(session)
   return session
 }
@@ -131,23 +192,27 @@ export async function refreshSupabaseSession(refreshToken: string): Promise<Supa
   const session = normalizeSessionResponse(data)
   if (!session) {
     saveStoredSession(null)
-    throw new Error('Сессия истекла, войдите снова')
+    throw new AuthHttpError(401, 'Сессия истекла, войдите снова')
   }
   saveStoredSession(session)
   return session
 }
 
 export async function signOutSupabase(accessToken: string | null): Promise<void> {
-  const { url, anonKey } = getSupabaseConfig()
+  const { anonKey } = getSupabaseConfig()
+  const { base, useProxy } = getAuthEndpointBase()
   saveStoredSession(null)
-  if (!url || !anonKey || !accessToken) return
+  if (!accessToken) return
   try {
-    await fetch(`${url}/auth/v1/logout`, {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${accessToken}`
+    }
+    if (!useProxy && anonKey) {
+      headers.apikey = anonKey
+    }
+    await fetchWithTimeout(`${base}/logout`, {
       method: 'POST',
-      headers: {
-        apikey: anonKey,
-        Authorization: `Bearer ${accessToken}`
-      }
+      headers
     })
   } catch {
     // ignore network error on logout
@@ -165,26 +230,26 @@ export async function consumeSessionFromUrlHash(): Promise<SupabaseSession | nul
   const expiresIn = Number(params.get('expires_in') ?? '3600')
   const expiresAt = Math.floor(Date.now() / 1000) + (Number.isFinite(expiresIn) ? expiresIn : 3600)
 
-  const { url, anonKey } = getSupabaseConfig()
+  const { anonKey } = getSupabaseConfig()
+  const { base, useProxy } = getAuthEndpointBase()
   let user: SupabaseUser = { id: '' }
-  if (url && anonKey) {
-    try {
-      const resp = await fetch(`${url}/auth/v1/user`, {
-        headers: {
-          apikey: anonKey,
-          Authorization: `Bearer ${accessToken}`
-        }
-      })
-      if (resp.ok) {
-        const u = (await resp.json()) as Record<string, unknown>
-        user = {
-          id: typeof u.id === 'string' ? u.id : '',
-          email: typeof u.email === 'string' ? u.email : undefined
-        }
-      }
-    } catch {
-      // ignore user fetch failure
+  try {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${accessToken}`
     }
+    if (!useProxy && anonKey) {
+      headers.apikey = anonKey
+    }
+    const resp = await fetchWithTimeout(`${base}/user`, { headers })
+    if (resp.ok) {
+      const u = (await resp.json()) as Record<string, unknown>
+      user = {
+        id: typeof u.id === 'string' ? u.id : '',
+        email: typeof u.email === 'string' ? u.email : undefined
+      }
+    }
+  } catch {
+    // ignore user fetch failure
   }
 
   const session: SupabaseSession = {

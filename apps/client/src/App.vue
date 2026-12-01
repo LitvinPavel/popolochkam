@@ -30,6 +30,7 @@ async function handleLogout() {
     <AppHeader
       :health="store.syncHealth"
       :pending-count="store.pendingCount"
+      :last-sync-error="store.lastSyncError"
       :open-questions-count="store.openAiQuestions.length"
       :theme="theme"
       :show-logout="authStore.isAuthEnabled && authStore.isAuthenticated"

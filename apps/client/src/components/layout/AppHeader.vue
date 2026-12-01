@@ -10,6 +10,7 @@ import type { ThemeMode } from '@/composables/useTheme'
 interface Props {
   health: SyncHealth
   pendingCount: number
+  lastSyncError?: string | null
   openQuestionsCount: number
   theme: ThemeMode
   showLogout?: boolean
@@ -64,6 +65,7 @@ const isSyncing = computed(() => props.health === 'syncing')
           <SyncBadge
             :health="health"
             :pending-count="pendingCount"
+            :last-error="lastSyncError"
             @sync-click="emit('syncNow')"
           />
 

@@ -32,7 +32,7 @@ export const useNotesStore = defineStore('notes', () => {
     ? new ApiSyncTransport({
         baseUrl: configuredBaseUrl,
         token: import.meta.env.VITE_API_TOKEN ?? '',
-        getToken: () => authStore.getValidAccessToken(),
+        getToken: (forceRefresh) => authStore.getValidAccessToken(forceRefresh),
         storage
       })
     : null
@@ -44,6 +44,7 @@ export const useNotesStore = defineStore('notes', () => {
   const browserOnline = shallowRef(typeof navigator !== 'undefined' ? navigator.onLine : true)
   const simulatedOffline = shallowRef(false)
   const isSyncing = shallowRef(false)
+  const lastSyncError = shallowRef<string | null>(null)
 
   let pollTimer: ReturnType<typeof setInterval> | null = null
   let pollAttempts = 0
@@ -64,6 +65,7 @@ export const useNotesStore = defineStore('notes', () => {
         }
       },
       onItemSynced(clientId, serverNote) {
+        lastSyncError.value = null
         notes.value = notes.value.filter((n) => n.client_id !== clientId)
         notes.value.unshift(serverNote)
         void storage.saveCachedNotes(notes.value)
@@ -79,6 +81,7 @@ export const useNotesStore = defineStore('notes', () => {
         startPollingIfNeeded()
       },
       onItemFailed(clientId, message, permanent) {
+        lastSyncError.value = message
         const target = notes.value.find((n) => n.client_id === clientId)
         if (target) {
           target.status = permanent ? 'failed' : 'pending_sync'
@@ -435,8 +438,12 @@ export const useNotesStore = defineStore('notes', () => {
         ])
         notes.value = mergeNotesWithQueue(serverNotes, queue)
         await storage.saveCachedNotes(notes.value)
-      } catch {
-        // Игнорируем временный сетевой сбой при ручном обновлении
+        if (queue.length === 0) {
+          lastSyncError.value = null
+        }
+      } catch (err) {
+        lastSyncError.value =
+          err instanceof Error ? err.message : 'Ошибка соединения с сервером'
       }
     }
     startPollingIfNeeded()
@@ -558,6 +565,7 @@ export const useNotesStore = defineStore('notes', () => {
     isOffline,
     simulatedOffline,
     isSyncing,
+    lastSyncError,
     pendingCount,
     syncHealth,
     allTags,
