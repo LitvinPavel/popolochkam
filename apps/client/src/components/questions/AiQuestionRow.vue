@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { shallowRef } from 'vue'
 import { ArrowUpRight, Check, Copy } from 'lucide-vue-next'
+import PromptText from '@/components/common/PromptText.vue'
 import type { FlattenedAiQuestion } from '@/types/note'
 import { formatRecordedAt } from '@/utils/formatters'
 
@@ -39,7 +40,9 @@ async function copyText() {
           :checked="entry.question.resolved"
           @change="emit('toggle', entry.noteId, entry.question.id)"
         />
-        <span class="question-text">{{ entry.question.text }}</span>
+        <span class="question-text">
+          <PromptText :text="entry.question.text" />
+        </span>
       </label>
 
       <div class="row-meta">
@@ -59,7 +62,7 @@ async function copyText() {
     <button
       type="button"
       class="copy-pill"
-      :title="copied ? 'Скопировано' : 'Скопировать вопрос'"
+      :title="copied ? 'Скопировано' : 'Скопировать промпт'"
       @click="copyText"
     >
       <Check v-if="copied" :size="15" />

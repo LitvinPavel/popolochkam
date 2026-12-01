@@ -91,7 +91,7 @@ export function noteToMarkdown(note: Note): string {
   }
 
   if (note.ai_questions.length > 0) {
-    lines.push('## Вопросы для AI')
+    lines.push('## Запросы для AI')
     for (const q of note.ai_questions) {
       lines.push(`- [${q.resolved ? 'x' : ' '}] ${q.text}`)
     }
@@ -107,7 +107,7 @@ export function noteToMarkdown(note: Note): string {
 
 export function questionsToMarkdown(items: FlattenedAiQuestion[]): string {
   if (items.length === 0) return ''
-  const lines = ['# Вопросы для обсуждения с AI', '']
+  const lines = ['# Готовые промпты для AI', '']
   items.forEach((entry, idx) => {
     const tags = entry.tags.length > 0 ? ` (${entry.tags.map((t) => `#${t}`).join(' ')})` : ''
     lines.push(
@@ -116,4 +116,22 @@ export function questionsToMarkdown(items: FlattenedAiQuestion[]): string {
     )
   })
   return lines.join('\n')
+}
+
+export interface PromptSegment {
+  text: string
+  isPlaceholder: boolean
+}
+
+const PLACEHOLDER_RE = /(\[вписать:[^\]]*\])/gi
+
+export function splitPromptPlaceholders(text: string): PromptSegment[] {
+  if (!text) return []
+  return text
+    .split(PLACEHOLDER_RE)
+    .filter((part) => part.length > 0)
+    .map((part) => ({
+      text: part,
+      isPlaceholder: /^\[вписать:[^\]]*\]$/i.test(part)
+    }))
 }

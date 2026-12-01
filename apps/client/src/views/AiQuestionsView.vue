@@ -41,9 +41,9 @@ function openSourceNote(noteId: string) {
   <main class="questions-page">
     <header class="questions-header">
       <div>
-        <h1 class="page-title">Вопросы для AI</h1>
+        <h1 class="page-title">Готовые промпты для AI</h1>
         <p class="page-subtitle">
-          Вопросы из ваших голосовых заметок, готовые для обсуждения с Gemini или GPT
+          Готовые запросы от вашего лица из заметок — скопируйте и вставьте в Gemini или GPT
         </p>
       </div>
 
@@ -78,7 +78,7 @@ function openSourceNote(noteId: string) {
         :class="{ 'tab-pill--active': filter === 'resolved' }"
         @click="filter = 'resolved'"
       >
-        Обсуждённые
+        Использованные
       </button>
       <button
         type="button"
@@ -95,7 +95,7 @@ function openSourceNote(noteId: string) {
       <Sparkles :size="26" class="empty-icon" />
       <p class="empty-title">Здесь пока пусто</p>
       <p class="empty-sub">
-        Когда вы произнесёте вопрос в голосовой заметке, LLM автоматически вынесет его сюда.
+        Когда в заметке появится задача для разбора, AI подготовит готовый промпт для копирования.
       </p>
     </div>
 

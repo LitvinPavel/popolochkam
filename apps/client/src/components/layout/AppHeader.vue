@@ -31,7 +31,7 @@ const route = useRoute()
 const navItems = computed(() => [
   { to: '/', label: 'Запись', icon: Mic, badge: 0 },
   { to: '/inbox', label: 'Полочки', icon: Inbox, badge: props.pendingCount },
-  { to: '/questions', label: 'Вопросы AI', icon: Sparkles, badge: props.openQuestionsCount },
+  { to: '/questions', label: 'Промпты AI', icon: Sparkles, badge: props.openQuestionsCount },
   { to: '/profile', label: 'Профиль', icon: User, badge: 0 }
 ])
 

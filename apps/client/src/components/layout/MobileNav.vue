@@ -14,7 +14,7 @@ const route = useRoute()
 const tabs = computed(() => [
   { to: '/', label: 'Запись', icon: Mic, badge: 0 },
   { to: '/inbox', label: 'Полочки', icon: Inbox, badge: props.pendingCount },
-  { to: '/questions', label: 'Вопросы', icon: Sparkles, badge: props.openQuestionsCount },
+  { to: '/questions', label: 'Промпты', icon: Sparkles, badge: props.openQuestionsCount },
   { to: '/profile', label: 'Профиль', icon: User, badge: 0 }
 ])
 </script>

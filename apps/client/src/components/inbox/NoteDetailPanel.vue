@@ -16,6 +16,7 @@ import {
   Trash2,
   X
 } from 'lucide-vue-next'
+import PromptText from '@/components/common/PromptText.vue'
 import { QUICK_TAGS } from '@/data/mockNotes'
 import type { NotePatchPayload } from '@/services/sync/ApiSyncTransport'
 import type { ActionItem, Note } from '@/types/note'
@@ -386,7 +387,7 @@ function downloadMarkdown() {
     <div v-if="note.ai_questions.length > 0" class="detail-section">
       <h3 class="section-heading">
         <Sparkles :size="15" />
-        <span>Вопросы для AI</span>
+        <span>Запросы для AI</span>
       </h3>
       <ul class="question-list">
         <li
@@ -401,12 +402,12 @@ function downloadMarkdown() {
               :checked="q.resolved"
               @change="emit('toggleQuestion', note.id, q.id)"
             />
-            <span>{{ q.text }}</span>
+            <PromptText :text="q.text" />
           </label>
           <button
             type="button"
             class="copy-btn"
-            title="Скопировать вопрос"
+            title="Скопировать промпт"
             @click="copyQuestion(q.id, q.text)"
           >
             <Check v-if="copiedId === q.id" :size="14" />
