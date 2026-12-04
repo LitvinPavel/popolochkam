@@ -30,12 +30,13 @@ elif raw_database_url.startswith("postgresql://"):
 else:
     DATABASE_URL = raw_database_url
 
-# asyncpg uses `ssl=require` rather than libpq's `sslmode=require`
+# asyncpg uses `ssl=require` rather than libpq's `sslmode=require`, and rejects `channel_binding`
 if "sslmode=" in DATABASE_URL:
     DATABASE_URL = DATABASE_URL.replace("sslmode=", "ssl=")
+DATABASE_URL = DATABASE_URL.replace("&channel_binding=require", "").replace("channel_binding=require&", "").replace("?channel_binding=require", "")
 
 connect_args: dict = {}
-if "pooler.supabase.com" in DATABASE_URL:
+if "pooler.supabase.com" in DATABASE_URL or "-pooler." in DATABASE_URL:
     connect_args["statement_cache_size"] = 0
 
 engine_kwargs: dict = {
