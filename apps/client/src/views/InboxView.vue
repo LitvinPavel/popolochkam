@@ -116,6 +116,8 @@ function handleDelete(noteId: string) {
           :resolve-audio="store.getPlayableAudioUrl"
           @toggle-action="store.toggleActionItem"
           @update-note="store.updateNoteFields"
+          @transcribe="store.transcribeNote"
+          @structure="store.structureNote"
           @reprocess="store.reprocessNote"
           @delete="handleDelete"
         />
@@ -135,6 +137,8 @@ function handleDelete(noteId: string) {
           @close="mobileDetailOpen = false"
           @toggle-action="store.toggleActionItem"
           @update-note="store.updateNoteFields"
+          @transcribe="store.transcribeNote"
+          @structure="store.structureNote"
           @reprocess="store.reprocessNote"
           @delete="handleDelete"
         />

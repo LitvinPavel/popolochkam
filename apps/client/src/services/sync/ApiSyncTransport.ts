@@ -175,6 +175,7 @@ export class ApiSyncTransport implements SyncTransport {
     if (item.hint_tag) {
       form.append('hint_tag', item.hint_tag)
     }
+    form.append('auto_structure', 'false')
 
     return this.requestJson<Note>(
       '/notes/audio',
@@ -182,7 +183,7 @@ export class ApiSyncTransport implements SyncTransport {
         method: 'POST',
         body: form
       },
-      25_000
+      35_000
     )
   }
 
@@ -199,7 +200,7 @@ export class ApiSyncTransport implements SyncTransport {
         hint_tag: item.hint_tag,
         source: item.source
       })
-    })
+    }, 35_000)
   }
 
   async listNotes(limit = 100, offset = 0): Promise<Note[]> {
@@ -220,6 +221,45 @@ export class ApiSyncTransport implements SyncTransport {
     })
   }
 
+  async transcribeNote(
+    noteId: string,
+    blob?: Blob | null,
+    mimeType?: string | null
+  ): Promise<Note> {
+    if (blob) {
+      const form = new FormData()
+      const ext = extFromMime(mimeType ?? blob.type ?? null)
+      form.append('file', blob, `${noteId}.${ext}`)
+      return this.requestJson<Note>(
+        `/notes/${encodeURIComponent(noteId)}/transcribe`,
+        {
+          method: 'POST',
+          body: form
+        },
+        35_000
+      )
+    }
+    return this.requestJson<Note>(
+      `/notes/${encodeURIComponent(noteId)}/transcribe`,
+      { method: 'POST' },
+      35_000
+    )
+  }
+
+  async structureNote(noteId: string, tags?: string[]): Promise<Note> {
+    return this.requestJson<Note>(
+      `/notes/${encodeURIComponent(noteId)}/structure`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(tags ? { tags } : {})
+      },
+      35_000
+    )
+  }
+
   async reprocessNote(noteId: string, tags?: string[]): Promise<Note> {
     return this.requestJson<Note>(`/notes/${encodeURIComponent(noteId)}/reprocess`, {
       method: 'POST',
@@ -227,7 +267,7 @@ export class ApiSyncTransport implements SyncTransport {
         'Content-Type': 'application/json'
       },
       body: JSON.stringify(tags ? { tags } : {})
-    })
+    }, 35_000)
   }
 
   async deleteNote(noteId: string): Promise<void> {

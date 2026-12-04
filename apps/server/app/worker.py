@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .deps import AsyncSessionLocal
 from .models import Note, NoteStatus, UserProfile
-from .services.ai_pipeline import process_audio_with_ai, structure_text_with_ai
+from .services.ai_pipeline import structure_text_with_ai, transcribe_audio_with_ai
 
 logger = logging.getLogger(__name__)
 
@@ -161,69 +161,33 @@ async def _merge_into_target_note(
     return target_note
 
 
-async def process_note(
+async def transcribe_note(
     session: AsyncSession,
     note: Note,
     audio_bytes: bytes | None = None,
     audio_mime: str | None = None,
-    allow_merge: bool = True,
 ) -> Note:
+    """Step 1: Transcribe note audio via Sber SaluteSpeech and save raw_transcript."""
     try:
-        custom_instructions = await _load_custom_instructions(session, note.user_id)
-        existing_notes = (
-            await _load_existing_notes_context(session, note.user_id, note.id)
-            if allow_merge
-            else []
+        raw_bytes = audio_bytes
+        if raw_bytes is None and note.audio_path and os.path.isfile(note.audio_path):
+            async with aiofiles.open(note.audio_path, "rb") as f:
+                raw_bytes = await f.read()
+
+        if raw_bytes is None:
+            raise FileNotFoundError(f"Аудиофайл для заметки {note.id} не найден на сервере")
+
+        transcript = await transcribe_audio_with_ai(
+            audio_bytes=raw_bytes,
+            filename=os.path.basename(note.audio_path or "") or "note.webm",
+            content_type=audio_mime,
         )
-
-        ai_result: dict[str, Any] | None = None
-
-        if note.audio_path and not note.raw_transcript:
-            raw_bytes = audio_bytes
-            if raw_bytes is None and os.path.isfile(note.audio_path):
-                async with aiofiles.open(note.audio_path, "rb") as f:
-                    raw_bytes = await f.read()
-
-            if raw_bytes is None:
-                raise FileNotFoundError(f"Audio file not available for note {note.id}")
-
-            ai_result = await process_audio_with_ai(
-                audio_bytes=raw_bytes,
-                filename=os.path.basename(note.audio_path) or "note.webm",
-                content_type=audio_mime,
-                existing_tags=note.tags or [],
-                custom_instructions=custom_instructions,
-                existing_notes=existing_notes,
-            )
-            note.raw_transcript = ai_result["raw_transcript"]
-        elif note.raw_transcript:
-            ai_result = await structure_text_with_ai(
-                note.raw_transcript,
-                note.tags or [],
-                custom_instructions=custom_instructions,
-                existing_notes=existing_notes,
-            )
-
-        if ai_result is not None:
-            if allow_merge:
-                target_note = await _find_merge_target(
-                    session,
-                    note,
-                    ai_result.get("target_note_id"),
-                )
-                if target_note is not None:
-                    return await _merge_into_target_note(session, note, target_note, ai_result)
-
-            note.title = ai_result["title"]
-            note.summary = ai_result["summary"]
-            note.action_items = ai_result["action_items"]
-            note.ai_questions = []
-            note.tags = ai_result["tags"]
-            note.due_at = ai_result.get("due_at")
-            note.status = NoteStatus.structured.value
-            note.error_message = None
-            await session.commit()
-            await session.refresh(note)
+        note.raw_transcript = transcript
+        note.summary = transcript[:200]
+        note.status = NoteStatus.transcribed.value
+        note.error_message = None
+        await session.commit()
+        await session.refresh(note)
         return note
     except Exception as exc:
         await session.rollback()
@@ -231,8 +195,78 @@ async def process_note(
         note.error_message = str(exc)[:500]
         await session.commit()
         await session.refresh(note)
-        logger.exception("Failed processing note %s", note.id)
+        logger.exception("Failed transcribing note %s", note.id)
         return note
+
+
+async def structure_note(
+    session: AsyncSession,
+    note: Note,
+    allow_merge: bool = True,
+) -> Note:
+    """Step 2: Structure note.raw_transcript via Sber GigaChat-2-Max."""
+    try:
+        if not (note.raw_transcript or "").strip():
+            raise ValueError("Нет текста расшифровки для структурирования")
+
+        custom_instructions = await _load_custom_instructions(session, note.user_id)
+        existing_notes = (
+            await _load_existing_notes_context(session, note.user_id, note.id)
+            if allow_merge
+            else []
+        )
+
+        ai_result = await structure_text_with_ai(
+            note.raw_transcript or "",
+            note.tags or [],
+            custom_instructions=custom_instructions,
+            existing_notes=existing_notes,
+        )
+
+        if allow_merge:
+            target_note = await _find_merge_target(
+                session,
+                note,
+                ai_result.get("target_note_id"),
+            )
+            if target_note is not None:
+                return await _merge_into_target_note(session, note, target_note, ai_result)
+
+        note.title = ai_result["title"]
+        note.summary = ai_result["summary"]
+        note.action_items = ai_result["action_items"]
+        note.ai_questions = []
+        note.tags = ai_result["tags"]
+        note.due_at = ai_result.get("due_at")
+        note.status = NoteStatus.structured.value
+        note.error_message = None
+        await session.commit()
+        await session.refresh(note)
+        return note
+    except Exception as exc:
+        await session.rollback()
+        note.status = NoteStatus.failed.value
+        note.error_message = str(exc)[:500]
+        await session.commit()
+        await session.refresh(note)
+        logger.exception("Failed structuring note %s", note.id)
+        return note
+
+
+async def process_note(
+    session: AsyncSession,
+    note: Note,
+    audio_bytes: bytes | None = None,
+    audio_mime: str | None = None,
+    allow_merge: bool = True,
+) -> Note:
+    if note.audio_path and not (note.raw_transcript or "").strip():
+        note = await transcribe_note(session, note, audio_bytes=audio_bytes, audio_mime=audio_mime)
+        if note.status == NoteStatus.failed.value:
+            return note
+    if (note.raw_transcript or "").strip():
+        note = await structure_note(session, note, allow_merge=allow_merge)
+    return note
 
 
 async def process_next_batch(batch_size: int = 3) -> int:

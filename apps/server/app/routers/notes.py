@@ -1,7 +1,7 @@
 """Notes router for PoPoLochkam backend.
 
-Provides CRUD endpoints and idempotent creation for audio and text notes.
-All routes are scoped to the authenticated user when Supabase Auth is active.
+Provides CRUD endpoints, 2-step STT (SaluteSpeech) -> LLM (GigaChat-2-Max) processing,
+and manual retry endpoints for each step.
 """
 
 from datetime import datetime, timezone
@@ -20,13 +20,13 @@ from ..auth import AuthUser, get_current_user
 from ..deps import get_db
 from ..models import Note, NoteStatus
 from ..schemas import NoteCreateText, NoteRead, NoteReprocessRequest, NoteUpdate
-from ..worker import process_note
+from ..worker import process_note, structure_note, transcribe_note
 
 router = APIRouter()
 
-IS_SERVERLESS = bool(os.getenv("VERCEL") or os.getenv("AI_SYNC_PROCESS"))
+IS_SYNC_AI = os.getenv("AI_SYNC_PROCESS", "true").strip().lower() in {"1", "true", "yes"}
 
-DEFAULT_MEDIA_DIR = "/tmp/media" if os.getenv("VERCEL") else "/app/media"
+DEFAULT_MEDIA_DIR = "/tmp/media" if (os.getenv("VERCEL") or os.getenv("LAYERO")) else "/app/media"
 MEDIA_DIR = os.getenv("MEDIA_DIR", DEFAULT_MEDIA_DIR)
 try:
     os.makedirs(MEDIA_DIR, exist_ok=True)
@@ -86,6 +86,7 @@ async def create_audio_note(
     duration_sec: int | None = Form(None),
     hint_tag: str | None = Form(None),
     source: str = Form("app"),
+    auto_structure: bool = Form(False),
     db: AsyncSession = Depends(get_db),
     current_user: AuthUser = Depends(get_current_user),
 ):
@@ -131,8 +132,11 @@ async def create_audio_note(
             return note_to_schema(existing_after_race)
         raise
     await db.refresh(note)
-    if IS_SERVERLESS:
-        note = await process_note(db, note, audio_bytes=content, audio_mime=file.content_type)
+
+    if IS_SYNC_AI or not auto_structure:
+        note = await transcribe_note(db, note, audio_bytes=content, audio_mime=file.content_type)
+        if auto_structure and note.status == NoteStatus.transcribed.value:
+            note = await structure_note(db, note, allow_merge=True)
     return note_to_schema(note)
 
 
@@ -176,8 +180,62 @@ async def create_text_note(
             return note_to_schema(existing_after_race)
         raise
     await db.refresh(note)
-    if IS_SERVERLESS:
-        note = await process_note(db, note)
+    if IS_SYNC_AI:
+        note = await structure_note(db, note, allow_merge=True)
+    return note_to_schema(note)
+
+
+@router.post("/{note_id}/transcribe", response_model=NoteRead)
+async def transcribe_existing_note(
+    note_id: UUID,
+    file: UploadFile | None = File(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
+):
+    result = await db.execute(_user_scoped_note_stmt(note_id, current_user))
+    note = result.scalar_one_or_none()
+    if not note:
+        raise HTTPException(status_code=404, detail="Note not found")
+
+    audio_bytes: bytes | None = None
+    audio_mime: str | None = None
+    if file is not None:
+        audio_bytes = await file.read()
+        audio_mime = file.content_type
+        ext = os.path.splitext(file.filename or "")[1] or ".webm"
+        safe_client_id = os.path.basename(note.client_id)
+        file_path = os.path.join(MEDIA_DIR, f"{safe_client_id}{ext}")
+        async with aiofiles.open(file_path, "wb") as out_file:
+            await out_file.write(audio_bytes)
+        note.audio_path = file_path
+
+    note.status = NoteStatus.queued.value
+    note.error_message = None
+    await db.commit()
+    await db.refresh(note)
+
+    note = await transcribe_note(db, note, audio_bytes=audio_bytes, audio_mime=audio_mime)
+    return note_to_schema(note)
+
+
+@router.post("/{note_id}/structure", response_model=NoteRead)
+async def structure_existing_note(
+    note_id: UUID,
+    payload: NoteReprocessRequest | None = Body(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
+):
+    result = await db.execute(_user_scoped_note_stmt(note_id, current_user))
+    note = result.scalar_one_or_none()
+    if not note:
+        raise HTTPException(status_code=404, detail="Note not found")
+    if payload and payload.tags is not None:
+        note.tags = [t.strip() for t in payload.tags if t.strip()]
+    note.error_message = None
+    await db.commit()
+    await db.refresh(note)
+
+    note = await structure_note(db, note, allow_merge=True)
     return note_to_schema(note)
 
 
@@ -271,7 +329,7 @@ async def reprocess_note(
     note.error_message = None
     await db.commit()
     await db.refresh(note)
-    if IS_SERVERLESS:
+    if IS_SYNC_AI:
         note = await process_note(db, note, allow_merge=False)
     return note_to_schema(note)
 

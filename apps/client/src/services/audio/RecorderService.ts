@@ -5,10 +5,10 @@ export interface RecordedAudio {
 }
 
 const MIME_CANDIDATES = [
+  'audio/ogg;codecs=opus',
   'audio/webm;codecs=opus',
   'audio/webm',
-  'audio/mp4',
-  'audio/ogg;codecs=opus'
+  'audio/mp4'
 ]
 
 export function pickSupportedMimeType(): string {

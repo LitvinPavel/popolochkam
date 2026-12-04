@@ -1,78 +1,135 @@
 """Authentication helpers for PoPoLochkam backend.
 
-Supports Supabase Auth JWT verification (via Supabase /auth/v1/user with short TTL cache)
+Supports local HS256 JWT tokens backed by PostgreSQL `users` table
 and static Bearer API_TOKEN / API_SECRET_KEY fallback for Shortcuts / local dev.
 """
 
+import base64
 from dataclasses import dataclass
 import hashlib
+import hmac
+import json
 import os
+import secrets
 import time
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-import httpx
 
 security = HTTPBearer(auto_error=False)
 
-_TOKEN_CACHE_TTL_SEC = 60.0
-_token_cache: dict[str, tuple[str, float]] = {}
+ACCESS_TOKEN_TTL_SEC = 60 * 60 * 24  # 24 hours
+REFRESH_TOKEN_TTL_SEC = 60 * 60 * 24 * 30  # 30 days
 
 
 @dataclass(frozen=True)
 class AuthUser:
     user_id: str | None
+    email: str | None = None
     is_legacy_token: bool = False
 
 
 def _get_static_api_token() -> str:
-    return (os.getenv("API_TOKEN") or os.getenv("API_SECRET_KEY") or "TEST_TOKEN").strip()
+    return (os.getenv("API_TOKEN") or os.getenv("API_SECRET_KEY") or "").strip()
 
 
-def _get_supabase_config() -> tuple[str, str]:
-    url = (os.getenv("SUPABASE_URL") or os.getenv("VITE_SUPABASE_URL") or "").strip().rstrip("/")
-    anon_key = (
-        os.getenv("SUPABASE_ANON_KEY") or os.getenv("VITE_SUPABASE_ANON_KEY") or ""
+def _get_jwt_secret() -> str:
+    secret = (
+        os.getenv("JWT_SECRET")
+        or os.getenv("API_SECRET_KEY")
+        or os.getenv("API_TOKEN")
+        or ""
     ).strip()
-    return url, anon_key
+    if secret:
+        return secret
+    # Fallback derived from DATABASE_URL so tokens stay stable across restarts in single-instance setups
+    db_url = os.getenv("DATABASE_URL", "popolochkam-dev-secret")
+    return hashlib.sha256(f"popolochkam-jwt:{db_url}".encode("utf-8")).hexdigest()
 
 
-async def _verify_supabase_token(token: str, supabase_url: str, anon_key: str) -> str:
-    cache_key = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    now = time.monotonic()
-    cached = _token_cache.get(cache_key)
-    if cached and cached[1] > now:
-        return cached[0]
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
-    headers = {"Authorization": f"Bearer {token}"}
-    if anon_key:
-        headers["apikey"] = anon_key
+
+def _b64url_decode(raw: str) -> bytes:
+    padding = "=" * (-len(raw) % 4)
+    return base64.urlsafe_b64decode(raw + padding)
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_hex(16)
+    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt.encode("utf-8"), n=16384, r=8, p=1)
+    return f"scrypt${salt}${_b64url_encode(dk)}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    try:
+        scheme, salt, expected_b64 = stored_hash.split("$", 2)
+        if scheme != "scrypt":
+            return False
+        dk = hashlib.scrypt(password.encode("utf-8"), salt=salt.encode("utf-8"), n=16384, r=8, p=1)
+        return hmac.compare_digest(_b64url_encode(dk), expected_b64)
+    except Exception:
+        return False
+
+
+def create_jwt_token(
+    user_id: str,
+    email: str,
+    *,
+    token_type: str = "access",
+    ttl_sec: int = ACCESS_TOKEN_TTL_SEC,
+) -> tuple[str, int]:
+    now = int(time.time())
+    exp = now + ttl_sec
+    header = _b64url_encode(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode("utf-8"))
+    payload = _b64url_encode(
+        json.dumps(
+            {
+                "sub": user_id,
+                "email": email,
+                "type": token_type,
+                "iat": now,
+                "exp": exp,
+            },
+            separators=(",", ":"),
+        ).encode("utf-8")
+    )
+    signing_input = f"{header}.{payload}".encode("ascii")
+    sig = hmac.new(_get_jwt_secret().encode("utf-8"), signing_input, hashlib.sha256).digest()
+    return f"{header}.{payload}.{_b64url_encode(sig)}", exp
+
+
+def decode_jwt_token(token: str, expected_type: str | None = "access") -> dict:
+    parts = token.split(".")
+    if len(parts) != 3:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authorization token",
+        )
+    header_b64, payload_b64, sig_b64 = parts
+    signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
+    expected_sig = hmac.new(_get_jwt_secret().encode("utf-8"), signing_input, hashlib.sha256).digest()
+    try:
+        actual_sig = _b64url_decode(sig_b64)
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token signature") from exc
+
+    if not hmac.compare_digest(actual_sig, expected_sig):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token signature")
 
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            resp = await client.get(f"{supabase_url}/auth/v1/user", headers=headers)
-    except httpx.HTTPError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Auth service unavailable",
-        ) from exc
+        payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed token payload") from exc
 
-    if resp.status_code != 200:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired auth session",
-        )
+    if int(payload.get("exp") or 0) <= int(time.time()):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired")
 
-    data = resp.json()
-    user_id = str(data.get("id") or "").strip()
-    if not user_id:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Supabase user ID missing in token",
-        )
+    if expected_type and payload.get("type") != expected_type:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token type")
 
-    _token_cache[cache_key] = (user_id, now + _TOKEN_CACHE_TTL_SEC)
-    return user_id
+    return payload
 
 
 async def get_current_user(
@@ -90,12 +147,13 @@ async def get_current_user(
         owner_id = (os.getenv("DEFAULT_USER_ID") or "").strip() or None
         return AuthUser(user_id=owner_id, is_legacy_token=True)
 
-    supabase_url, anon_key = _get_supabase_config()
-    if supabase_url:
-        user_id = await _verify_supabase_token(token, supabase_url, anon_key)
-        return AuthUser(user_id=user_id, is_legacy_token=False)
+    payload = decode_jwt_token(token, expected_type="access")
+    user_id = str(payload.get("sub") or "").strip()
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User ID missing in token")
 
-    raise HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Invalid or missing API token",
+    return AuthUser(
+        user_id=user_id,
+        email=payload.get("email"),
+        is_legacy_token=False,
     )

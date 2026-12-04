@@ -1,12 +1,15 @@
-"""AI pipeline for PoPoLochkam: Gemini 3.5 Flash-Lite primary + Groq fallback."""
+"""AI pipeline for PoPoLochkam: Sber SaluteSpeech (STT) + Sber GigaChat-2-Max (LLM)."""
 
-import base64
+import asyncio
 from datetime import datetime, timezone
 import json
 import logging
 import mimetypes
 import os
 import re
+import shutil
+import subprocess
+import time
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -14,12 +17,16 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
-GROQ_API_BASE = "https://api.groq.com/openai/v1"
+SBER_OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
+SALUTE_RECOGNIZE_URL = "https://smartspeech.sber.ru/rest/v1/speech:recognize"
+GIGACHAT_CHAT_URL = "https://gigachat.devices.sberbank.ru/api/v1/chat/completions"
 
-DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
-DEFAULT_GROQ_STT_MODEL = "whisper-large-v3-turbo"
-DEFAULT_GROQ_LLM_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_GIGACHAT_MODEL = "GigaChat-2-Max"
+DEFAULT_GIGACHAT_SCOPE = "GIGACHAT_API_PERS"
+DEFAULT_SALUTE_SCOPE = "SALUTE_SPEECH_PERS"
+
+# In-memory OAuth token cache keyed by (auth_key, scope) -> (access_token, expires_at_monotonic)
+_oauth_cache: dict[tuple[str, str], tuple[str, float]] = {}
 
 SYSTEM_PROMPT = (
     "[SYSTEM_SCHEMA_AND_RULES]\n"
@@ -39,6 +46,14 @@ SYSTEM_PROMPT = (
     "(например: «Добавь в заметку про...», «Допиши к списку покупок...»), верни её UUID в target_note_id.\n"
     "- Во всех остальных случаях или при малейшем сомнении возвращай target_note_id: null."
 )
+
+
+def _get_sber_ssl_verify() -> bool | str:
+    ca_bundle = (os.getenv("SBER_CA_BUNDLE") or os.getenv("RUSSIAN_CA_PATH") or "").strip()
+    if ca_bundle and os.path.isfile(ca_bundle):
+        return ca_bundle
+    raw_verify = (os.getenv("SBER_VERIFY_SSL") or "false").strip().lower()
+    return raw_verify in {"1", "true", "yes"}
 
 
 def _extract_json_object(raw_text: str) -> dict[str, Any]:
@@ -179,149 +194,240 @@ def _build_text_prompt(
     )
 
 
-def _build_audio_prompt(
-    existing_tags: list[str] | None = None,
-    existing_notes: list[dict[str, Any]] | None = None,
-) -> str:
-    tags_hint = f"Текущие теги пользователя: {', '.join(existing_tags)}.\n" if existing_tags else ""
-    existing_block = _format_existing_notes_block(existing_notes)
-    now_iso = datetime.now(timezone.utc).isoformat()
-    return (
-        f"[CURRENT_TIME]\n{now_iso}\n\n"
-        f"{existing_block}"
-        "[NOTE_INPUT]\n"
-        f"{tags_hint}"
-        "Расшифруй аудиозапись дословно на языке оригинала (обычно русский) и структурируй заметку. "
-        "Верни строго JSON со следующими полями:\n"
-        '- "target_note_id": UUID существующей заметки из [EXISTING_NOTES], если пользователь явно просит дополнить именно её, иначе null\n'
-        '- "raw_transcript": точная текстовая расшифровка речи\n'
-        '- "title": короткий заголовок до 60 символов от лица автора заметки\n'
-        '- "summary": ёмкое резюме сути (1-3 предложения) от лица автора (без «У пользователя...»)\n'
-        '- "action_items": массив строк с конкретными задачами/пунктами списка из речи (пустой массив, если нет)\n'
-        '- "due_at": ISO 8601 дата и время события/напоминания, если указано, иначе null\n'
-        '- "tags": 1-4 коротких тега в нижнем регистре без # (например: ["работа", "идея", "дом", "покупки", "разработка"])'
-    )
-
-
-def _guess_audio_mime(filename: str | None, content_type: str | None) -> str:
-    if content_type and content_type.startswith("audio/"):
-        return content_type.split(";")[0].strip()
-    if filename:
-        guessed, _ = mimetypes.guess_type(filename)
-        if guessed and guessed.startswith("audio/"):
-            return guessed
-        ext = os.path.splitext(filename)[1].lower()
-        if ext == ".m4a":
-            return "audio/mp4"
-        if ext == ".ogg":
-            return "audio/ogg"
-        if ext == ".wav":
-            return "audio/wav"
-        if ext == ".mp3":
-            return "audio/mpeg"
-    return "audio/webm"
-
-
 def _build_system_prompt(custom_instructions: str | None = None) -> str:
     cleaned = (custom_instructions or "").strip()
     profile_block = cleaned if cleaned else "Не заданы"
     return (
         f"{SYSTEM_PROMPT}\n\n"
         "[USER_PROFILE_INSTRUCTIONS]\n"
-        "Персональный контекст и инструкции пользователя (учитывай при расшифровке терминов, "
+        "Персональный контекст и инструкции пользователя (учитывай при разборе терминов, "
         f"выборе тегов и постановке задач):\n{profile_block}"
     )
 
 
-async def _call_gemini_json(
-    parts: list[dict[str, Any]],
-    api_key: str,
-    custom_instructions: str | None = None,
-) -> dict[str, Any]:
-    model = os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
-    url = f"{GEMINI_API_BASE}/models/{model}:generateContent"
-    payload = {
-        "systemInstruction": {"parts": [{"text": _build_system_prompt(custom_instructions)}]},
-        "contents": [{"role": "user", "parts": parts}],
-        "generationConfig": {
-            "temperature": 0.2,
-            "responseMimeType": "application/json",
-        },
+async def _get_sber_oauth_token(auth_key: str, scope: str) -> str:
+    cache_key = (auth_key, scope)
+    now = time.monotonic()
+    cached = _oauth_cache.get(cache_key)
+    if cached and cached[1] > now + 60:
+        return cached[0]
+
+    headers = {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Accept": "application/json",
+        "RqUID": str(uuid4()),
+        "Authorization": f"Basic {auth_key}",
     }
-    async with httpx.AsyncClient(timeout=8.5) as client:
-        response = await client.post(url, params={"key": api_key}, json=payload)
-        response.raise_for_status()
-        body = response.json()
-
-    candidates = body.get("candidates") or []
-    if not candidates:
-        raise ValueError(f"Gemini returned no candidates: {body}")
-    text_parts = (candidates[0].get("content") or {}).get("parts") or []
-    raw_text = "".join(part.get("text", "") for part in text_parts if isinstance(part, dict))
-    if not raw_text.strip():
-        raise ValueError("Gemini returned empty text response")
-    return _extract_json_object(raw_text)
-
-
-async def _call_groq_stt(
-    audio_bytes: bytes,
-    filename: str,
-    mime_type: str,
-    api_key: str,
-) -> str:
-    model = os.getenv("GROQ_STT_MODEL", DEFAULT_GROQ_STT_MODEL).strip() or DEFAULT_GROQ_STT_MODEL
-    headers = {"Authorization": f"Bearer {api_key}"}
-    files = {"file": (filename, audio_bytes, mime_type)}
-    data = {"model": model, "language": "ru", "response_format": "json"}
-    async with httpx.AsyncClient(timeout=8.5) as client:
+    async with httpx.AsyncClient(timeout=15.0, verify=_get_sber_ssl_verify()) as client:
         response = await client.post(
-            f"{GROQ_API_BASE}/audio/transcriptions",
+            SBER_OAUTH_URL,
             headers=headers,
-            files=files,
-            data=data,
+            data={"scope": scope},
         )
         response.raise_for_status()
         body = response.json()
-    transcript = str(body.get("text") or "").strip()
+
+    access_token = str(body.get("access_token") or "").strip()
+    if not access_token:
+        raise RuntimeError(f"Sber OAuth returned no access_token for scope {scope}")
+
+    expires_at_ms = body.get("expires_at")
+    if isinstance(expires_at_ms, (int, float)) and expires_at_ms > 1_000_000_000_000:
+        ttl_sec = max(60.0, (expires_at_ms / 1000.0) - time.time())
+    else:
+        ttl_sec = 25 * 60.0
+    _oauth_cache[cache_key] = (access_token, now + ttl_sec)
+    return access_token
+
+
+def _guess_audio_mime(filename: str | None, content_type: str | None) -> str:
+    if content_type and content_type.startswith("audio/"):
+        return content_type.split(";")[0].strip().lower()
+    if filename:
+        guessed, _ = mimetypes.guess_type(filename)
+        if guessed and guessed.startswith("audio/"):
+            return guessed.lower()
+        ext = os.path.splitext(filename)[1].lower()
+        if ext in {".ogg", ".opus"}:
+            return "audio/ogg"
+        if ext == ".m4a":
+            return "audio/mp4"
+        if ext == ".wav":
+            return "audio/wav"
+        if ext == ".mp3":
+            return "audio/mpeg"
+        if ext == ".flac":
+            return "audio/flac"
+    return "audio/webm"
+
+
+def _find_ffmpeg_executable() -> str | None:
+    system_ffmpeg = shutil.which("ffmpeg")
+    if system_ffmpeg:
+        return system_ffmpeg
+    try:
+        import imageio_ffmpeg  # type: ignore
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
+def _convert_to_pcm_s16le(audio_bytes: bytes) -> bytes:
+    ffmpeg_bin = _find_ffmpeg_executable()
+    if not ffmpeg_bin:
+        raise RuntimeError(
+            "Для конвертации аудио в формат SaluteSpeech (PCM 16kHz) требуется ffmpeg"
+        )
+    proc = subprocess.run(
+        [
+            ffmpeg_bin,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            "pipe:0",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-f",
+            "s16le",
+            "-acodec",
+            "pcm_s16le",
+            "pipe:1",
+        ],
+        input=audio_bytes,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        err = proc.stderr.decode("utf-8", errors="ignore").strip()
+        raise RuntimeError(f"Ошибка конвертации аудио через ffmpeg: {err or 'empty output'}")
+    return proc.stdout
+
+
+async def _prepare_salute_audio(
+    audio_bytes: bytes,
+    filename: str | None,
+    content_type: str | None,
+) -> tuple[bytes, str]:
+    mime = _guess_audio_mime(filename, content_type)
+    if mime in {"audio/ogg", "application/ogg"}:
+        return audio_bytes, "audio/ogg;codecs=opus"
+    if mime == "audio/mpeg":
+        return audio_bytes, "audio/mpeg"
+    if mime == "audio/flac":
+        return audio_bytes, "audio/flac"
+
+    pcm_bytes = await asyncio.to_thread(_convert_to_pcm_s16le, audio_bytes)
+    return pcm_bytes, "audio/x-pcm;bit=16;rate=16000"
+
+
+async def transcribe_audio_with_ai(
+    audio_bytes: bytes,
+    filename: str = "note.webm",
+    content_type: str | None = None,
+) -> str:
+    auth_key = (
+        os.getenv("SALUTESPEECH_AUTH_KEY")
+        or os.getenv("SBER_SALUTE_AUTH_KEY")
+        or ""
+    ).strip()
+    if not auth_key:
+        raise RuntimeError(
+            "Не задан ключ SaluteSpeech: установите переменную окружения SALUTESPEECH_AUTH_KEY"
+        )
+
+    scope = (os.getenv("SALUTESPEECH_SCOPE") or DEFAULT_SALUTE_SCOPE).strip() or DEFAULT_SALUTE_SCOPE
+    payload_bytes, salute_content_type = await _prepare_salute_audio(
+        audio_bytes, filename, content_type
+    )
+
+    access_token = await _get_sber_oauth_token(auth_key, scope)
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Content-Type": salute_content_type,
+        "Accept": "application/json",
+    }
+    params = {
+        "language": os.getenv("SALUTESPEECH_LANGUAGE", "ru-RU").strip() or "ru-RU",
+        "enable_profanity_filter": "false",
+    }
+
+    async with httpx.AsyncClient(timeout=30.0, verify=_get_sber_ssl_verify()) as client:
+        response = await client.post(
+            SALUTE_RECOGNIZE_URL,
+            headers=headers,
+            params=params,
+            content=payload_bytes,
+        )
+        if response.status_code == 401:
+            _oauth_cache.pop((auth_key, scope), None)
+            access_token = await _get_sber_oauth_token(auth_key, scope)
+            headers["Authorization"] = f"Bearer {access_token}"
+            response = await client.post(
+                SALUTE_RECOGNIZE_URL,
+                headers=headers,
+                params=params,
+                content=payload_bytes,
+            )
+        response.raise_for_status()
+        body = response.json()
+
+    raw_result = body.get("result")
+    if isinstance(raw_result, list):
+        transcript = " ".join(str(part).strip() for part in raw_result if str(part).strip()).strip()
+    elif isinstance(raw_result, str):
+        transcript = raw_result.strip()
+    else:
+        transcript = str(body.get("text") or "").strip()
+
     if not transcript:
-        raise ValueError("Groq Whisper returned empty transcript")
+        raise ValueError("SaluteSpeech вернул пустую расшифровку")
     return transcript
 
 
-async def _call_groq_json(
+async def _call_gigachat_json(
     prompt: str,
-    api_key: str,
+    auth_key: str,
     custom_instructions: str | None = None,
 ) -> dict[str, Any]:
-    model = os.getenv("GROQ_LLM_MODEL", DEFAULT_GROQ_LLM_MODEL).strip() or DEFAULT_GROQ_LLM_MODEL
+    scope = (os.getenv("GIGACHAT_SCOPE") or DEFAULT_GIGACHAT_SCOPE).strip() or DEFAULT_GIGACHAT_SCOPE
+    model = (os.getenv("GIGACHAT_MODEL") or DEFAULT_GIGACHAT_MODEL).strip() or DEFAULT_GIGACHAT_MODEL
+
+    access_token = await _get_sber_oauth_token(auth_key, scope)
     headers = {
-        "Authorization": f"Bearer {api_key}",
+        "Authorization": f"Bearer {access_token}",
         "Content-Type": "application/json",
+        "Accept": "application/json",
     }
     payload = {
         "model": model,
         "temperature": 0.2,
-        "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": _build_system_prompt(custom_instructions)},
             {"role": "user", "content": prompt},
         ],
     }
-    async with httpx.AsyncClient(timeout=8.5) as client:
-        response = await client.post(
-            f"{GROQ_API_BASE}/chat/completions",
-            headers=headers,
-            json=payload,
-        )
+
+    async with httpx.AsyncClient(timeout=30.0, verify=_get_sber_ssl_verify()) as client:
+        response = await client.post(GIGACHAT_CHAT_URL, headers=headers, json=payload)
+        if response.status_code == 401:
+            _oauth_cache.pop((auth_key, scope), None)
+            access_token = await _get_sber_oauth_token(auth_key, scope)
+            headers["Authorization"] = f"Bearer {access_token}"
+            response = await client.post(GIGACHAT_CHAT_URL, headers=headers, json=payload)
         response.raise_for_status()
         body = response.json()
 
     choices = body.get("choices") or []
     if not choices:
-        raise ValueError(f"Groq returned no choices: {body}")
+        raise ValueError(f"GigaChat returned no choices: {body}")
     raw_text = str((choices[0].get("message") or {}).get("content") or "")
     if not raw_text.strip():
-        raise ValueError("Groq returned empty message content")
+        raise ValueError("GigaChat returned empty message content")
     return _extract_json_object(raw_text)
 
 
@@ -331,31 +437,26 @@ async def structure_text_with_ai(
     custom_instructions: str | None = None,
     existing_notes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    gemini_key = (os.getenv("GEMINI_API_KEY") or "").strip()
-    groq_key = (os.getenv("GROQ_API_KEY") or "").strip()
-    if not gemini_key and not groq_key:
-        raise RuntimeError("AI API key is missing: set GEMINI_API_KEY or GROQ_API_KEY")
+    auth_key = (
+        os.getenv("GIGACHAT_AUTH_KEY")
+        or os.getenv("SBER_GIGACHAT_AUTH_KEY")
+        or ""
+    ).strip()
+    if not auth_key:
+        raise RuntimeError(
+            "Не задан ключ GigaChat: установите переменную окружения GIGACHAT_AUTH_KEY"
+        )
 
     prompt = _build_text_prompt(
         transcript,
         existing_tags=existing_tags,
         existing_notes=existing_notes,
     )
-
-    if gemini_key:
-        try:
-            raw = await _call_gemini_json(
-                [{"text": prompt}],
-                gemini_key,
-                custom_instructions=custom_instructions,
-            )
-            return _normalize_structured_payload(raw, transcript, existing_tags=existing_tags)
-        except Exception as exc:
-            logger.warning("Gemini text structuring failed, falling back to Groq: %s", exc)
-            if not groq_key:
-                raise
-
-    raw = await _call_groq_json(prompt, groq_key, custom_instructions=custom_instructions)
+    raw = await _call_gigachat_json(
+        prompt,
+        auth_key,
+        custom_instructions=custom_instructions,
+    )
     return _normalize_structured_payload(raw, transcript, existing_tags=existing_tags)
 
 
@@ -367,40 +468,14 @@ async def process_audio_with_ai(
     custom_instructions: str | None = None,
     existing_notes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    gemini_key = (os.getenv("GEMINI_API_KEY") or "").strip()
-    groq_key = (os.getenv("GROQ_API_KEY") or "").strip()
-    if not gemini_key and not groq_key:
-        raise RuntimeError("AI API key is missing: set GEMINI_API_KEY or GROQ_API_KEY")
-
-    mime_type = _guess_audio_mime(filename, content_type)
-    audio_prompt = _build_audio_prompt(
+    transcript = await transcribe_audio_with_ai(
+        audio_bytes=audio_bytes,
+        filename=filename,
+        content_type=content_type,
+    )
+    return await structure_text_with_ai(
+        transcript=transcript,
         existing_tags=existing_tags,
+        custom_instructions=custom_instructions,
         existing_notes=existing_notes,
     )
-
-    if gemini_key:
-        try:
-            encoded = base64.b64encode(audio_bytes).decode("ascii")
-            parts = [
-                {"text": audio_prompt},
-                {"inlineData": {"mimeType": mime_type, "data": encoded}},
-            ]
-            raw = await _call_gemini_json(
-                parts,
-                gemini_key,
-                custom_instructions=custom_instructions,
-            )
-            return _normalize_structured_payload(raw, "", existing_tags=existing_tags)
-        except Exception as exc:
-            logger.warning("Gemini audio processing failed, falling back to Groq: %s", exc)
-            if not groq_key:
-                raise
-
-    transcript = await _call_groq_stt(audio_bytes, filename, mime_type, groq_key)
-    text_prompt = _build_text_prompt(
-        transcript,
-        existing_tags=existing_tags,
-        existing_notes=existing_notes,
-    )
-    raw = await _call_groq_json(text_prompt, groq_key, custom_instructions=custom_instructions)
-    return _normalize_structured_payload(raw, transcript, existing_tags=existing_tags)

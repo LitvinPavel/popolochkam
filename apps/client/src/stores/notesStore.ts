@@ -93,11 +93,17 @@ export const useNotesStore = defineStore('notes', () => {
         void storage.saveCachedNotes(notes.value)
 
         if (
+          serverNote.status === 'structured' &&
           serverNote.audio_url &&
           !serverNote.audio_url.startsWith('idb://') &&
           !serverNote.audio_url.startsWith('mock://')
         ) {
           void storage.deleteLocalAudio(clientId)
+        }
+
+        // Шаг 2: сразу после получения расшифровки отправляем на структурирование в GigaChat-2-Max
+        if (serverNote.status === 'transcribed' && apiTransport && !isOffline.value) {
+          void structureNote(serverNote.id)
         }
 
         startPollingIfNeeded()
@@ -520,7 +526,45 @@ export const useNotesStore = defineStore('notes', () => {
     await patchNoteOnServer(note, patch)
   }
 
-  async function reprocessNote(noteId: string, tags?: string[]): Promise<void> {
+  async function transcribeNote(noteId: string): Promise<void> {
+    const note = notes.value.find((n) => n.id === noteId)
+    if (!note || isOffline.value) return
+
+    if (note.id.startsWith('local-')) {
+      await triggerSyncNow()
+      return
+    }
+
+    if (!apiTransport) {
+      note.error_message = null
+      note.status = 'transcribed'
+      await storage.upsertCachedNote(note)
+      return
+    }
+
+    note.status = 'queued'
+    note.error_message = null
+    try {
+      const localRecord = await storage.getLocalAudio(note.client_id)
+      const updated = await apiTransport.transcribeNote(
+        note.id,
+        localRecord?.blob ?? null,
+        localRecord?.mime_type ?? null
+      )
+      const remaining = notes.value.filter(
+        (n) => n.id !== note.id && n.id !== updated.id && n.client_id !== updated.client_id
+      )
+      notes.value = dedupeNotes([updated, ...remaining])
+      await storage.saveCachedNotes(notes.value)
+    } catch (err) {
+      note.status = 'failed'
+      note.error_message =
+        err instanceof Error ? err.message : 'Не удалось расшифровать аудио'
+      await storage.upsertCachedNote(note)
+    }
+  }
+
+  async function structureNote(noteId: string, tags?: string[]): Promise<void> {
     const note = notes.value.find((n) => n.id === noteId)
     if (!note || isOffline.value) return
 
@@ -528,30 +572,62 @@ export const useNotesStore = defineStore('notes', () => {
       note.tags = tags
     }
 
-    if (apiTransport && !note.id.startsWith('local-')) {
-      try {
-        const updated = await apiTransport.reprocessNote(note.id, tags)
-        const idx = notes.value.findIndex((n) => n.id === noteId)
-        if (idx !== -1) {
-          notes.value[idx] = updated
-          await storage.upsertCachedNote(updated)
-        }
-        startPollingIfNeeded()
-        return
-      } catch (err) {
-        note.error_message = err instanceof Error ? err.message : 'Не удалось отправить на переобработку'
-        await storage.upsertCachedNote(note)
-        return
-      }
+    if (note.id.startsWith('local-')) {
+      await triggerSyncNow()
+      return
+    }
+
+    if (!apiTransport) {
+      note.error_message = null
+      note.status = 'structured'
+      note.summary = note.raw_transcript
+        ? `Повторно структурировано${note.tags.length ? ` (#${note.tags.join(', #')})` : ''}: ${note.raw_transcript.slice(0, 90)}`
+        : note.summary
+      note.updated_at = new Date().toISOString()
+      await storage.upsertCachedNote(note)
+      return
     }
 
     note.error_message = null
-    note.status = 'structured'
-    note.summary = note.raw_transcript
-      ? `Повторно структурировано${note.tags.length ? ` (#${note.tags.join(', #')})` : ''}: ${note.raw_transcript.slice(0, 90)}`
-      : note.summary
-    note.updated_at = new Date().toISOString()
-    await storage.upsertCachedNote(note)
+    try {
+      const updated = await apiTransport.structureNote(note.id, tags)
+      const remaining = notes.value.filter(
+        (n) => n.id !== note.id && n.id !== updated.id && n.client_id !== updated.client_id
+      )
+      notes.value = dedupeNotes([updated, ...remaining])
+      await storage.saveCachedNotes(notes.value)
+      if (
+        updated.status === 'structured' &&
+        updated.audio_url &&
+        !updated.audio_url.startsWith('idb://') &&
+        !updated.audio_url.startsWith('mock://')
+      ) {
+        void storage.deleteLocalAudio(note.client_id)
+      }
+      startPollingIfNeeded()
+    } catch (err) {
+      note.status = 'failed'
+      note.error_message =
+        err instanceof Error ? err.message : 'Не удалось структурировать через GigaChat'
+      await storage.upsertCachedNote(note)
+    }
+  }
+
+  async function reprocessNote(noteId: string, tags?: string[]): Promise<void> {
+    const note = notes.value.find((n) => n.id === noteId)
+    if (!note || isOffline.value) return
+
+    if (note.id.startsWith('local-')) {
+      await triggerSyncNow()
+      return
+    }
+
+    if (note.raw_transcript) {
+      await structureNote(noteId, tags)
+      return
+    }
+
+    await transcribeNote(noteId)
   }
 
   async function deleteNote(noteId: string): Promise<void> {
@@ -589,6 +665,8 @@ export const useNotesStore = defineStore('notes', () => {
     triggerSyncNow,
     toggleActionItem,
     updateNoteFields,
+    transcribeNote,
+    structureNote,
     reprocessNote,
     deleteNote,
     onAuthSignedIn,

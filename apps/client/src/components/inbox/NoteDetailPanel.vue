@@ -8,11 +8,13 @@ import {
   ChevronUp,
   Download,
   ListChecks,
+  Mic,
   Pause,
   Pencil,
   Play,
   Plus,
   RotateCcw,
+  Sparkles,
   Trash2,
   X
 } from 'lucide-vue-next'
@@ -39,6 +41,8 @@ interface Emits {
   close: []
   toggleAction: [noteId: string, itemId: string]
   updateNote: [noteId: string, patch: NotePatchPayload]
+  transcribe: [noteId: string]
+  structure: [noteId: string, tags?: string[]]
   reprocess: [noteId: string, tags?: string[]]
   delete: [noteId: string]
 }
@@ -388,9 +392,60 @@ function downloadMarkdown() {
         <AlertTriangle :size="18" />
         <span>{{ note.error_message || 'Не удалось обработать заметку' }}</span>
       </div>
-      <button type="button" class="retry-btn" @click="emit('reprocess', note.id)">
-        <RotateCcw :size="14" />
-        <span>Повторить LLM</span>
+      <div class="error-actions">
+        <button
+          v-if="note.audio_url"
+          type="button"
+          class="retry-btn"
+          @click="emit('transcribe', note.id)"
+        >
+          <Mic :size="14" />
+          <span>Расшифровать</span>
+        </button>
+        <button
+          v-if="note.raw_transcript"
+          type="button"
+          class="retry-btn"
+          @click="emit('structure', note.id)"
+        >
+          <Sparkles :size="14" />
+          <span>Структурировать</span>
+        </button>
+        <button
+          v-if="!note.audio_url && !note.raw_transcript"
+          type="button"
+          class="retry-btn"
+          @click="emit('reprocess', note.id)"
+        >
+          <RotateCcw :size="14" />
+          <span>Повторить</span>
+        </button>
+      </div>
+    </div>
+
+    <div
+      v-if="note.audio_url || note.raw_transcript"
+      class="pipeline-actions-row"
+    >
+      <button
+        v-if="note.audio_url"
+        type="button"
+        class="pipeline-btn"
+        title="Отправить аудио на расшифровку (SaluteSpeech)"
+        @click="emit('transcribe', note.id)"
+      >
+        <Mic :size="14" />
+        <span>{{ note.raw_transcript ? 'Расшифровать заново' : 'Расшифровать аудио' }}</span>
+      </button>
+      <button
+        v-if="note.raw_transcript"
+        type="button"
+        class="pipeline-btn"
+        title="Отправить текст на структурирование (GigaChat-2-Max)"
+        @click="emit('structure', note.id)"
+      >
+        <Sparkles :size="14" />
+        <span>Структурировать (GigaChat)</span>
       </button>
     </div>
 
@@ -679,6 +734,35 @@ function downloadMarkdown() {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pipeline-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pipeline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-muted);
+  color: var(--text-primary);
+  font-size: 0.82rem;
+  font-weight: 500;
+}
+
+.pipeline-btn:hover {
+  background: var(--bg-surface-hover);
 }
 
 .retry-btn {

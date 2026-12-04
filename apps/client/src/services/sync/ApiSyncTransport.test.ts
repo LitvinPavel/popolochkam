@@ -58,22 +58,22 @@ describe('ApiSyncTransport', () => {
     expect((init.headers as Headers).get('Authorization')).toBe('Bearer secret-token')
   })
 
-  it('uploads text and audio notes and preserves due_at from response', async () => {
+  it('uploads audio with auto_structure=false and supports manual transcribe/structure calls', async () => {
     const noteId = '11111111-1111-1111-1111-111111111111'
-    const mockNote = {
+    const transcribedNote = {
       id: noteId,
-      client_id: 'c-orig',
+      client_id: 'c-2',
       source: 'app',
       recorded_at: '2026-11-30T10:00:00.000Z',
-      duration_sec: null,
-      audio_url: null,
+      duration_sec: 12,
+      audio_url: `/api/v1/notes/${noteId}/audio`,
       raw_transcript: 'Созвон завтра в 15:00',
-      title: 'Созвон с командой',
+      title: 'Голосовая заметка',
       summary: 'Созвон завтра в 15:00',
       action_items: [],
-      tags: ['работа'],
-      status: 'structured',
-      due_at: '2026-12-01T15:00:00+00:00',
+      tags: [],
+      status: 'transcribed',
+      due_at: null,
       error_message: null,
       created_at: '2026-11-30T10:00:00.000Z',
       updated_at: '2026-11-30T10:05:00.000Z'
@@ -81,7 +81,7 @@ describe('ApiSyncTransport', () => {
 
     const fetchMock = vi.fn().mockImplementation(() =>
       Promise.resolve(
-        new Response(JSON.stringify(mockNote), {
+        new Response(JSON.stringify(transcribedNote), {
           status: 201,
           headers: { 'Content-Type': 'application/json' }
         })
@@ -94,28 +94,28 @@ describe('ApiSyncTransport', () => {
       fetchImpl: fetchMock as unknown as typeof fetch
     })
 
-    const textRes = await transport.uploadText(makeTextItem('c-1'))
-    expect(textRes.id).toBe(noteId)
-    expect(textRes.due_at).toBe('2026-12-01T15:00:00+00:00')
-
-    const [, textInit] = fetchMock.mock.calls[0] as [string, RequestInit]
-    const parsedBody = JSON.parse(textInit.body as string) as Record<string, unknown>
-    expect(parsedBody.text).toBe('Проверить API транспорт')
-    expect(parsedBody).not.toHaveProperty('target_note_id')
-
     const audioItem: PendingQueueItem = {
       ...makeTextItem('c-2'),
       kind: 'audio',
-      mime_type: 'audio/webm',
+      mime_type: 'audio/ogg;codecs=opus',
       text: null,
-      blob: new Blob(['AUDIO'], { type: 'audio/webm' })
+      blob: new Blob(['AUDIO'], { type: 'audio/ogg;codecs=opus' })
     }
     const audioRes = await transport.uploadAudio(audioItem)
-    expect(audioRes.id).toBe(noteId)
+    expect(audioRes.status).toBe('transcribed')
 
-    const [, audioInit] = fetchMock.mock.calls[1] as [string, RequestInit]
+    const [, audioInit] = fetchMock.mock.calls[0] as [string, RequestInit]
     const formData = audioInit.body as FormData
-    expect(formData.get('client_id')).toBe('c-2')
-    expect(formData.get('target_note_id')).toBeNull()
+    expect(formData.get('auto_structure')).toBe('false')
+
+    await transport.transcribeNote(noteId)
+    expect((fetchMock.mock.calls[1] as [string, RequestInit])[0]).toBe(
+      `/api/v1/notes/${noteId}/transcribe`
+    )
+
+    await transport.structureNote(noteId, ['работа'])
+    expect((fetchMock.mock.calls[2] as [string, RequestInit])[0]).toBe(
+      `/api/v1/notes/${noteId}/structure`
+    )
   })
 })

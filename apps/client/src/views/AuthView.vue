@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { shallowRef } from 'vue'
 import { useRouter } from 'vue-router'
-import { AlertCircle, CheckCircle2, Lock, Mail, Sparkles } from 'lucide-vue-next'
+import { AlertCircle, CheckCircle2, Lock, Mail } from 'lucide-vue-next'
 import AppLogo from '@/components/common/AppLogo.vue'
 import { useAuthStore } from '@/stores/authStore'
 import { useNotesStore } from '@/stores/notesStore'
 
-type AuthMode = 'login' | 'register' | 'magic'
+type AuthMode = 'login' | 'register'
 
 const router = useRouter()
 const authStore = useAuthStore()
@@ -27,7 +27,7 @@ async function handleSubmit() {
     errorText.value = 'Введите email'
     return
   }
-  if (mode.value !== 'magic' && password.value.length < 6) {
+  if (password.value.length < 6) {
     errorText.value = 'Пароль должен быть не короче 6 символов'
     return
   }
@@ -38,17 +38,14 @@ async function handleSubmit() {
       await authStore.signIn(email.value, password.value)
       await notesStore.onAuthSignedIn()
       await router.replace('/')
-    } else if (mode.value === 'register') {
+    } else {
       const res = await authStore.signUp(email.value, password.value)
       if (res.needsConfirmation) {
-        infoText.value = 'Письмо со ссылкой для подтверждения отправлено на почту.'
+        infoText.value = 'Аккаунт создан.'
       } else {
         await notesStore.onAuthSignedIn()
         await router.replace('/')
       }
-    } else {
-      await authStore.sendMagicLink(email.value)
-      infoText.value = 'Ссылка для входа отправлена на почту.'
     }
   } catch (err) {
     errorText.value = err instanceof Error ? err.message : 'Не удалось выполнить вход'
@@ -86,14 +83,6 @@ async function handleSubmit() {
         >
           Регистрация
         </button>
-        <button
-          type="button"
-          class="auth-tab"
-          :class="{ 'auth-tab--active': mode === 'magic' }"
-          @click="mode = 'magic'"
-        >
-          По ссылке
-        </button>
       </div>
 
       <form class="auth-form" @submit.prevent="handleSubmit">
@@ -112,7 +101,7 @@ async function handleSubmit() {
           </div>
         </label>
 
-        <label v-if="mode !== 'magic'" class="auth-field">
+        <label class="auth-field">
           <span class="auth-label">Пароль</span>
           <div class="auth-input-wrap">
             <Lock :size="16" class="auth-input-icon" />
@@ -138,16 +127,13 @@ async function handleSubmit() {
         </div>
 
         <button type="submit" class="auth-submit" :disabled="loading">
-          <Sparkles v-if="mode === 'magic'" :size="16" />
           <span>
             {{
               loading
                 ? 'Подождите…'
                 : mode === 'login'
                   ? 'Войти'
-                  : mode === 'register'
-                    ? 'Создать аккаунт'
-                    : 'Отправить ссылку на почту'
+                  : 'Создать аккаунт'
             }}
           </span>
         </button>
@@ -197,7 +183,7 @@ async function handleSubmit() {
 
 .auth-tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 4px;
   padding: 4px;
   border-radius: var(--radius-md);

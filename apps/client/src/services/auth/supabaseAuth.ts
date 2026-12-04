@@ -55,6 +55,8 @@ function getAuthEndpointBase(): { base: string; useProxy: boolean } {
 }
 
 export function isSupabaseAuthConfigured(): boolean {
+  if (import.meta.env.PROD) return true
+  if ((import.meta.env.VITE_API_BASE_URL ?? '').trim()) return true
   const { url, anonKey } = getSupabaseConfig()
   return Boolean(url && anonKey)
 }
