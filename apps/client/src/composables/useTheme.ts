@@ -23,12 +23,17 @@ watch(
 )
 
 export function useTheme() {
+  function setTheme(mode: ThemeMode) {
+    theme.value = mode
+  }
+
   function toggleTheme() {
     theme.value = theme.value === 'light' ? 'dark' : 'light'
   }
 
   return {
     theme,
+    setTheme,
     toggleTheme
   }
 }
