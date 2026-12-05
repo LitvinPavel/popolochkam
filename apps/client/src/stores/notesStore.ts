@@ -10,6 +10,8 @@ import { SyncQueueService, type SyncTransport } from '@/services/sync/SyncQueueS
 import { useAuthStore } from '@/stores/authStore'
 import type { Note, SyncHealth } from '@/types/note'
 
+export type NoteProcessingStep = 'transcribing' | 'structuring'
+
 const DEMO_SEED_META_KEY = 'demo_seeded_v1'
 const POLL_INTERVAL_MS = 2500
 const MAX_POLL_ATTEMPTS = 24
@@ -55,6 +57,7 @@ export const useNotesStore = defineStore('notes', () => {
   const transport: SyncTransport = apiTransport ?? new MockSyncTransport()
 
   const notes = ref<Note[]>([])
+  const processingSteps = ref<Record<string, NoteProcessingStep>>({})
   const initialized = shallowRef(false)
   const browserOnline = shallowRef(typeof navigator !== 'undefined' ? navigator.onLine : true)
   const simulatedOffline = shallowRef(false)
@@ -101,7 +104,7 @@ export const useNotesStore = defineStore('notes', () => {
           void storage.deleteLocalAudio(clientId)
         }
 
-        // Шаг 2: сразу после получения расшифровки отправляем на структурирование в GigaChat-2-Max
+        // Шаг 2: сразу после получения расшифровки отправляем на структурирование в GigaChat-3-Ultra
         if (serverNote.status === 'transcribed' && apiTransport && !isOffline.value) {
           void structureNote(serverNote.id)
         }
@@ -484,6 +487,7 @@ export const useNotesStore = defineStore('notes', () => {
 
   async function onAuthSignedOut(): Promise<void> {
     stopPolling()
+    processingSteps.value = {}
     notes.value = []
     await storage.saveCachedNotes([])
   }
@@ -528,7 +532,7 @@ export const useNotesStore = defineStore('notes', () => {
 
   async function transcribeNote(noteId: string): Promise<void> {
     const note = notes.value.find((n) => n.id === noteId)
-    if (!note || isOffline.value) return
+    if (!note || isOffline.value || processingSteps.value[noteId]) return
 
     if (note.id.startsWith('local-')) {
       await triggerSyncNow()
@@ -542,6 +546,7 @@ export const useNotesStore = defineStore('notes', () => {
       return
     }
 
+    processingSteps.value[noteId] = 'transcribing'
     note.status = 'queued'
     note.error_message = null
     try {
@@ -561,12 +566,14 @@ export const useNotesStore = defineStore('notes', () => {
       note.error_message =
         err instanceof Error ? err.message : 'Не удалось расшифровать аудио'
       await storage.upsertCachedNote(note)
+    } finally {
+      delete processingSteps.value[noteId]
     }
   }
 
   async function structureNote(noteId: string, tags?: string[]): Promise<void> {
     const note = notes.value.find((n) => n.id === noteId)
-    if (!note || isOffline.value) return
+    if (!note || isOffline.value || processingSteps.value[noteId]) return
 
     if (tags !== undefined) {
       note.tags = tags
@@ -588,6 +595,7 @@ export const useNotesStore = defineStore('notes', () => {
       return
     }
 
+    processingSteps.value[noteId] = 'structuring'
     note.error_message = null
     try {
       const updated = await apiTransport.structureNote(note.id, tags)
@@ -610,6 +618,8 @@ export const useNotesStore = defineStore('notes', () => {
       note.error_message =
         err instanceof Error ? err.message : 'Не удалось структурировать через GigaChat'
       await storage.upsertCachedNote(note)
+    } finally {
+      delete processingSteps.value[noteId]
     }
   }
 
@@ -632,6 +642,7 @@ export const useNotesStore = defineStore('notes', () => {
 
   async function deleteNote(noteId: string): Promise<void> {
     const note = notes.value.find((n) => n.id === noteId)
+    delete processingSteps.value[noteId]
     notes.value = notes.value.filter((n) => n.id !== noteId)
     await storage.deleteCachedNote(noteId)
     if (note) {
@@ -650,6 +661,7 @@ export const useNotesStore = defineStore('notes', () => {
   return {
     notes,
     sortedNotes,
+    processingSteps,
     isOffline,
     simulatedOffline,
     isSyncing,

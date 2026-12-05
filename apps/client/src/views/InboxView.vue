@@ -15,6 +15,16 @@ const tagFilter = shallowRef<string | null>(null)
 const selectedId = shallowRef<string | null>(null)
 const mobileDetailOpen = shallowRef(false)
 
+const hasActiveFilters = computed(() =>
+  Boolean(search.value.trim() || statusFilter.value !== 'all' || tagFilter.value)
+)
+
+function resetFilters() {
+  search.value = ''
+  statusFilter.value = 'all'
+  tagFilter.value = null
+}
+
 const filteredNotes = computed(() => {
   const q = search.value.trim().toLowerCase()
   return store.sortedNotes.filter((note) => {
@@ -96,7 +106,21 @@ function handleDelete(noteId: string) {
 
     <div v-if="filteredNotes.length === 0" class="empty-state">
       <p class="empty-title">Ничего не найдено</p>
-      <p class="empty-subtitle">Попробуйте сбросить фильтры или запишите новую мысль.</p>
+      <p class="empty-subtitle">
+        {{
+          hasActiveFilters
+            ? 'Попробуйте сбросить фильтры или изменить запрос.'
+            : 'Запишите первую голосовую или текстовую мысль.'
+        }}
+      </p>
+      <button
+        v-if="hasActiveFilters"
+        type="button"
+        class="empty-reset-btn"
+        @click="resetFilters"
+      >
+        Сбросить фильтры
+      </button>
     </div>
 
     <div v-else class="inbox-split">
@@ -113,6 +137,7 @@ function handleDelete(noteId: string) {
       <div v-if="selectedNote" class="detail-desktop">
         <NoteDetailPanel
           :note="selectedNote"
+          :processing-step="store.processingSteps[selectedNote.id] ?? null"
           :resolve-audio="store.getPlayableAudioUrl"
           @toggle-action="store.toggleActionItem"
           @update-note="store.updateNoteFields"
@@ -132,6 +157,7 @@ function handleDelete(noteId: string) {
       <div class="mobile-sheet">
         <NoteDetailPanel
           :note="selectedNote"
+          :processing-step="store.processingSteps[selectedNote.id] ?? null"
           :resolve-audio="store.getPlayableAudioUrl"
           show-close
           @close="mobileDetailOpen = false"
@@ -198,6 +224,10 @@ function handleDelete(noteId: string) {
   text-align: center;
   border-radius: var(--radius-lg);
   border: 1px dashed var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
 }
 
 .empty-title {
@@ -206,9 +236,24 @@ function handleDelete(noteId: string) {
 }
 
 .empty-subtitle {
-  margin: 4px 0 0;
+  margin: 0;
   font-size: 0.9rem;
   color: var(--text-secondary);
+}
+
+.empty-reset-btn {
+  margin-top: 8px;
+  padding: 7px 14px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+.empty-reset-btn:hover {
+  background: var(--bg-surface-hover);
 }
 
 .mobile-sheet-backdrop {

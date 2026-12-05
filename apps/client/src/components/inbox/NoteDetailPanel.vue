@@ -8,6 +8,7 @@ import {
   ChevronUp,
   Download,
   ListChecks,
+  Loader2,
   Mic,
   Pause,
   Pencil,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-vue-next'
 import { QUICK_TAGS } from '@/data/mockNotes'
 import type { NotePatchPayload } from '@/services/sync/ApiSyncTransport'
+import type { NoteProcessingStep } from '@/stores/notesStore'
 import type { ActionItem, Note } from '@/types/note'
 import {
   downloadNoteIcs,
@@ -34,6 +36,7 @@ import {
 interface Props {
   note: Note
   showClose?: boolean
+  processingStep?: NoteProcessingStep | null
   resolveAudio?: (note: Note) => Promise<string | null>
 }
 
@@ -49,16 +52,20 @@ interface Emits {
 
 const props = withDefaults(defineProps<Props>(), {
   showClose: false,
+  processingStep: null,
   resolveAudio: undefined
 })
 const emit = defineEmits<Emits>()
 
-const showTranscript = shallowRef(false)
+const showTranscript = shallowRef(
+  props.note.status === 'transcribed' || props.note.status === 'failed'
+)
 const isPlaying = shallowRef(false)
 const audioProgressPct = shallowRef(0)
 const copiedListToast = shallowRef(false)
 const calendarAddedToast = shallowRef(false)
 const exportedToast = shallowRef(false)
+const confirmDelete = shallowRef(false)
 
 const isEditing = shallowRef(false)
 const draftTitle = shallowRef('')
@@ -68,6 +75,15 @@ const draftActions = ref<ActionItem[]>([])
 
 let audioEl: HTMLAudioElement | null = null
 let activeObjectUrl: string | null = null
+let deleteConfirmTimer: ReturnType<typeof setTimeout> | null = null
+
+const isBusy = computed(() => Boolean(props.processingStep))
+
+const activeStatusText = computed(() => {
+  if (props.processingStep === 'transcribing') return 'Расшифровка…'
+  if (props.processingStep === 'structuring') return 'Структурирую через AI…'
+  return statusLabel(props.note.status)
+})
 
 const hasListActions = computed(() => props.note.action_items.length > 0)
 
@@ -78,6 +94,27 @@ const hasCalendarAction = computed(
     props.note.tags.some((t) => CALENDAR_TAGS.has(t.toLowerCase())) ||
     props.note.action_items.length > 0
 )
+
+function clearDeleteConfirm() {
+  confirmDelete.value = false
+  if (deleteConfirmTimer !== null) {
+    clearTimeout(deleteConfirmTimer)
+    deleteConfirmTimer = null
+  }
+}
+
+function requestDelete() {
+  if (!confirmDelete.value) {
+    confirmDelete.value = true
+    deleteConfirmTimer = setTimeout(() => {
+      confirmDelete.value = false
+      deleteConfirmTimer = null
+    }, 3500)
+    return
+  }
+  clearDeleteConfirm()
+  emit('delete', props.note.id)
+}
 
 function resetAudioPlayer() {
   if (audioEl) {
@@ -97,12 +134,26 @@ watch(
   () => props.note.id,
   () => {
     resetAudioPlayer()
-    showTranscript.value = false
+    clearDeleteConfirm()
+    showTranscript.value =
+      props.note.status === 'transcribed' || props.note.status === 'failed'
     isEditing.value = false
   }
 )
 
-onUnmounted(resetAudioPlayer)
+watch(
+  () => props.note.status,
+  (nextStatus) => {
+    if (nextStatus === 'transcribed' || nextStatus === 'failed') {
+      showTranscript.value = true
+    }
+  }
+)
+
+onUnmounted(() => {
+  resetAudioPlayer()
+  clearDeleteConfirm()
+})
 
 function startEditing() {
   draftTitle.value = props.note.title
@@ -147,6 +198,7 @@ function saveEdits() {
 }
 
 function switchCategoryAndReprocess(tag: string) {
+  if (isBusy.value) return
   const withoutQuick = props.note.tags.filter((t) => !QUICK_TAGS.includes(t))
   const nextTags = props.note.tags.includes(tag)
     ? withoutQuick
@@ -236,7 +288,9 @@ function downloadMarkdown() {
         <span>·</span>
         <span>{{ sourceLabel(note.source) }}</span>
         <span>·</span>
-        <span class="status-text">{{ statusLabel(note.status) }}</span>
+        <span class="status-text" :class="{ 'status-text--busy': isBusy }">
+          {{ activeStatusText }}
+        </span>
       </div>
 
       <div class="detail-actions">
@@ -245,36 +299,51 @@ function downloadMarkdown() {
           type="button"
           class="action-icon-btn"
           title="Редактировать заметку"
+          aria-label="Редактировать заметку"
           @click="startEditing"
         >
           <Pencil :size="15" />
         </button>
         <button
-          v-if="!note.id.startsWith('local-')"
-          type="button"
-          class="action-icon-btn"
-          title="Пересобрать через AI"
-          @click="emit('reprocess', note.id)"
-        >
-          <RotateCcw :size="15" />
-        </button>
-        <button
           type="button"
           class="action-icon-btn"
           title="Экспорт в Markdown (.md)"
+          aria-label="Экспорт в Markdown"
           @click="downloadMarkdown"
         >
           <Check v-if="exportedToast" :size="16" />
           <Download v-else :size="16" />
         </button>
+
+        <template v-if="confirmDelete">
+          <button
+            type="button"
+            class="delete-confirm-btn"
+            @click="requestDelete"
+          >
+            Удалить?
+          </button>
+          <button
+            type="button"
+            class="action-icon-btn"
+            title="Отменить удаление"
+            aria-label="Отменить удаление"
+            @click="clearDeleteConfirm"
+          >
+            <X :size="15" />
+          </button>
+        </template>
         <button
+          v-else
           type="button"
           class="action-icon-btn action-icon-btn--danger"
           title="Удалить заметку"
-          @click="emit('delete', note.id)"
+          aria-label="Удалить заметку"
+          @click="requestDelete"
         >
           <Trash2 :size="16" />
         </button>
+
         <button
           v-if="showClose"
           type="button"
@@ -372,14 +441,15 @@ function downloadMarkdown() {
       </div>
 
       <div v-if="!note.id.startsWith('local-')" class="reprocess-tags-row">
-        <span class="reprocess-label">Категория AI:</span>
+        <span class="reprocess-label">Переключить тег и пересобрать:</span>
         <button
           v-for="tag in QUICK_TAGS"
           :key="tag"
           type="button"
           class="category-chip"
           :class="{ 'category-chip--active': note.tags.includes(tag) }"
-          title="Переключить категорию и пересобрать заметку"
+          :disabled="isBusy"
+          title="Переключить тег и пересобрать заметку через AI"
           @click="switchCategoryAndReprocess(tag)"
         >
           #{{ tag }}
@@ -397,24 +467,29 @@ function downloadMarkdown() {
           v-if="note.audio_url"
           type="button"
           class="retry-btn"
+          :disabled="isBusy"
           @click="emit('transcribe', note.id)"
         >
-          <Mic :size="14" />
-          <span>Расшифровать</span>
+          <Loader2 v-if="processingStep === 'transcribing'" :size="14" class="spin-icon" />
+          <Mic v-else :size="14" />
+          <span>{{ processingStep === 'transcribing' ? 'Расшифровка…' : 'Расшифровать' }}</span>
         </button>
         <button
           v-if="note.raw_transcript"
           type="button"
           class="retry-btn"
+          :disabled="isBusy"
           @click="emit('structure', note.id)"
         >
-          <Sparkles :size="14" />
-          <span>Структурировать</span>
+          <Loader2 v-if="processingStep === 'structuring'" :size="14" class="spin-icon" />
+          <Sparkles v-else :size="14" />
+          <span>{{ processingStep === 'structuring' ? 'Структурирую…' : 'Структурировать' }}</span>
         </button>
         <button
           v-if="!note.audio_url && !note.raw_transcript"
           type="button"
           class="retry-btn"
+          :disabled="isBusy"
           @click="emit('reprocess', note.id)"
         >
           <RotateCcw :size="14" />
@@ -431,21 +506,39 @@ function downloadMarkdown() {
         v-if="note.audio_url"
         type="button"
         class="pipeline-btn"
+        :disabled="isBusy"
         title="Отправить аудио на расшифровку (Yandex SpeechKit)"
         @click="emit('transcribe', note.id)"
       >
-        <Mic :size="14" />
-        <span>{{ note.raw_transcript ? 'Расшифровать заново' : 'Расшифровать аудио' }}</span>
+        <Loader2 v-if="processingStep === 'transcribing'" :size="14" class="spin-icon" />
+        <Mic v-else :size="14" />
+        <span>
+          {{
+            processingStep === 'transcribing'
+              ? 'Расшифровка…'
+              : note.raw_transcript
+                ? 'Расшифровать заново'
+                : 'Расшифровать аудио'
+          }}
+        </span>
       </button>
       <button
         v-if="note.raw_transcript"
         type="button"
         class="pipeline-btn"
-        title="Отправить текст на структурирование (GigaChat-2-Max)"
+        :disabled="isBusy"
+        title="Отправить текст на структурирование (GigaChat-3-Ultra)"
         @click="emit('structure', note.id)"
       >
-        <Sparkles :size="14" />
-        <span>Структурировать (GigaChat)</span>
+        <Loader2 v-if="processingStep === 'structuring'" :size="14" class="spin-icon" />
+        <Sparkles v-else :size="14" />
+        <span>
+          {{
+            processingStep === 'structuring'
+              ? 'Структурирую…'
+              : 'Структурировать (GigaChat)'
+          }}
+        </span>
       </button>
     </div>
 
@@ -535,6 +628,10 @@ function downloadMarkdown() {
   color: var(--text-secondary);
 }
 
+.status-text--busy {
+  color: var(--accent-primary-text);
+}
+
 .detail-actions {
   display: flex;
   align-items: center;
@@ -560,6 +657,17 @@ function downloadMarkdown() {
 .action-icon-btn--danger:hover {
   color: var(--status-danger);
   border-color: var(--status-danger);
+}
+
+.delete-confirm-btn {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--status-danger);
+  background: var(--status-danger);
+  color: #fff;
+  font-size: 0.78rem;
+  font-weight: 600;
 }
 
 .detail-title {
@@ -631,6 +739,11 @@ function downloadMarkdown() {
   background: transparent;
   color: var(--text-secondary);
   font-size: 0.78rem;
+}
+
+.category-chip:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 
 .category-chip--active {
@@ -761,8 +874,14 @@ function downloadMarkdown() {
   font-weight: 500;
 }
 
-.pipeline-btn:hover {
+.pipeline-btn:hover:not(:disabled) {
   background: var(--bg-surface-hover);
+}
+
+.pipeline-btn:disabled,
+.retry-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
 }
 
 .retry-btn {
@@ -776,6 +895,16 @@ function downloadMarkdown() {
   color: #fff;
   font-size: 0.8rem;
   font-weight: 600;
+}
+
+.spin-icon {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .audio-bar {

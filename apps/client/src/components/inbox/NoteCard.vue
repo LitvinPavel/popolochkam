@@ -47,6 +47,7 @@ const statusTone = computed(() => {
     role="button"
     @click="emit('select', note.id)"
     @keydown.enter="emit('select', note.id)"
+    @keydown.space.prevent="emit('select', note.id)"
   >
     <div class="card-top">
       <div class="card-meta">

@@ -21,12 +21,9 @@ onMounted(async () => {
   await store.init()
 })
 
-async function handleSyncAndUpdateCheck() {
+async function handleSyncOnly() {
   await store.triggerSyncNow()
-  const hasUpdate = await checkForUpdate()
-  if (hasUpdate) {
-    await applyUpdateAndClearCache()
-  }
+  void checkForUpdate()
 }
 
 async function handleLogout() {
@@ -46,7 +43,7 @@ async function handleLogout() {
       :show-logout="authStore.isAuthEnabled && authStore.isAuthenticated"
       :user-email="authStore.userEmail"
       @toggle-theme="toggleTheme"
-      @sync-now="handleSyncAndUpdateCheck"
+      @sync-now="handleSyncOnly"
       @logout="handleLogout"
     />
 

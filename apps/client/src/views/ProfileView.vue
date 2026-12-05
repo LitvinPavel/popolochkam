@@ -129,7 +129,7 @@ onMounted(() => {
         <span class="account-label">Аккаунт</span>
         <div class="account-line">
           <span class="account-email">
-            {{ authStore.userEmail || 'Локальный режим (без Supabase Auth)' }}
+            {{ authStore.userEmail || 'Локальный режим' }}
           </span>
           <button
             v-if="authStore.isAuthEnabled && authStore.isAuthenticated"
@@ -192,6 +192,7 @@ onMounted(() => {
         </div>
 
         <label class="toggle-switch" :title="enabled ? 'Инструкции включены' : 'Инструкции выключены'">
+          <span class="toggle-state-text">{{ enabled ? 'Вкл' : 'Выкл' }}</span>
           <input v-model="enabled" type="checkbox" class="toggle-input" />
           <span class="toggle-track" />
         </label>
@@ -360,8 +361,15 @@ onMounted(() => {
   position: relative;
   display: inline-flex;
   align-items: center;
+  gap: 8px;
   cursor: pointer;
   flex-shrink: 0;
+}
+
+.toggle-state-text {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
 }
 
 .toggle-input {
