@@ -7,6 +7,15 @@ export function formatDuration(seconds: number | null): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
 }
 
+export function pluralizeNotes(count: number): string {
+  const abs = Math.abs(count) % 100
+  const lastDigit = abs % 10
+  if (abs >= 11 && abs <= 19) return 'заметок'
+  if (lastDigit === 1) return 'заметка'
+  if (lastDigit >= 2 && lastDigit <= 4) return 'заметки'
+  return 'заметок'
+}
+
 export function formatRecordedAt(iso: string): string {
   const date = new Date(iso)
   const now = new Date()

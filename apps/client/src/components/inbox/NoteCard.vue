@@ -66,7 +66,7 @@ const statusTone = computed(() => {
     </div>
 
     <h3 class="card-title">{{ note.title }}</h3>
-    <p class="card-summary">{{ note.summary }}</p>
+    <p v-if="note.summary" class="card-summary">{{ note.summary }}</p>
 
     <div v-if="note.tags.length > 0 || note.action_items.length > 0 || formattedDueAt" class="card-footer">
       <div class="card-tags">
@@ -106,9 +106,11 @@ const statusTone = computed(() => {
   background: var(--bg-surface-hover);
 }
 
-.note-card--selected {
-  border-color: var(--accent-primary);
-  box-shadow: 0 0 0 1px var(--accent-primary);
+@media (min-width: 960px) {
+  .note-card--selected {
+    border-color: var(--accent-primary);
+    box-shadow: 0 0 0 1px var(--accent-primary);
+  }
 }
 
 .card-top {

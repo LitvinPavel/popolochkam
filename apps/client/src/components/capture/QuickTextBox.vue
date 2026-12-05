@@ -102,7 +102,8 @@ function handleSend() {
 }
 
 .btn-send:disabled {
-  opacity: 0.45;
+  background: var(--bg-surface-muted);
+  color: var(--text-muted);
   cursor: not-allowed;
 }
 </style>

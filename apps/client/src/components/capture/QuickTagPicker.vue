@@ -106,23 +106,34 @@ function submitCustomTag() {
 
 <style scoped>
 .tag-picker {
+  width: 100%;
+  max-width: 100%;
   display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
+  flex-wrap: nowrap;
+  align-items: center;
   gap: 8px;
+  overflow-x: auto;
+  padding: 2px 4px;
+  scrollbar-width: none;
+}
+
+.tag-picker::-webkit-scrollbar {
+  display: none;
 }
 
 .tag-chip {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 7px 13px;
+  padding: 6px 12px;
   border-radius: var(--radius-full);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-secondary);
-  font-size: 0.875rem;
+  font-size: 0.84rem;
   font-weight: 500;
+  white-space: nowrap;
   transition: all 0.15s ease;
 }
 

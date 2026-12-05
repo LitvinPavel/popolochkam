@@ -6,10 +6,12 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   Download,
   ListChecks,
   Loader2,
   Mic,
+  MoreHorizontal,
   Pause,
   Pencil,
   Play,
@@ -63,8 +65,9 @@ const showTranscript = shallowRef(
 const isPlaying = shallowRef(false)
 const audioProgressPct = shallowRef(0)
 const copiedListToast = shallowRef(false)
+const copiedMdToast = shallowRef(false)
 const calendarAddedToast = shallowRef(false)
-const exportedToast = shallowRef(false)
+const menuOpen = shallowRef(false)
 const confirmDelete = shallowRef(false)
 
 const isEditing = shallowRef(false)
@@ -81,11 +84,9 @@ const isBusy = computed(() => Boolean(props.processingStep))
 
 const activeStatusText = computed(() => {
   if (props.processingStep === 'transcribing') return 'Расшифровка…'
-  if (props.processingStep === 'structuring') return 'Структурирую через AI…'
+  if (props.processingStep === 'structuring') return 'Обработка AI…'
   return statusLabel(props.note.status)
 })
-
-const hasListActions = computed(() => props.note.action_items.length > 0)
 
 const CALENDAR_TAGS = new Set(['напоминание', 'встреча', 'событие', 'календарь', 'дело'])
 const hasCalendarAction = computed(
@@ -113,6 +114,7 @@ function requestDelete() {
     return
   }
   clearDeleteConfirm()
+  menuOpen.value = false
   emit('delete', props.note.id)
 }
 
@@ -135,6 +137,7 @@ watch(
   () => {
     resetAudioPlayer()
     clearDeleteConfirm()
+    menuOpen.value = false
     showTranscript.value =
       props.note.status === 'transcribed' || props.note.status === 'failed'
     isEditing.value = false
@@ -156,6 +159,7 @@ onUnmounted(() => {
 })
 
 function startEditing() {
+  menuOpen.value = false
   draftTitle.value = props.note.title
   draftSummary.value = props.note.summary
   draftTagsInput.value = props.note.tags.join(', ')
@@ -165,6 +169,17 @@ function startEditing() {
 
 function cancelEditing() {
   isEditing.value = false
+}
+
+function toggleDraftTag(tag: string) {
+  const current = draftTagsInput.value
+    .split(',')
+    .map((t) => t.trim().replace(/^#/, ''))
+    .filter(Boolean)
+  const next = current.includes(tag)
+    ? current.filter((t) => t !== tag)
+    : [...current, tag]
+  draftTagsInput.value = next.join(', ')
 }
 
 function addDraftAction() {
@@ -197,15 +212,6 @@ function saveEdits() {
   isEditing.value = false
 }
 
-function switchCategoryAndReprocess(tag: string) {
-  if (isBusy.value) return
-  const withoutQuick = props.note.tags.filter((t) => !QUICK_TAGS.includes(t))
-  const nextTags = props.note.tags.includes(tag)
-    ? withoutQuick
-    : [tag, ...withoutQuick]
-  emit('reprocess', props.note.id, nextTags)
-}
-
 async function copyChecklist() {
   const text = noteListToClipboardText(props.note)
   await navigator.clipboard?.writeText(text)
@@ -215,12 +221,35 @@ async function copyChecklist() {
   }, 1600)
 }
 
+async function copyMarkdown() {
+  await navigator.clipboard?.writeText(markdownContent.value)
+  copiedMdToast.value = true
+  setTimeout(() => {
+    copiedMdToast.value = false
+  }, 1600)
+}
+
 function addToCalendar() {
   downloadNoteIcs(props.note)
   calendarAddedToast.value = true
   setTimeout(() => {
     calendarAddedToast.value = false
   }, 1600)
+}
+
+function handleMenuTranscribe() {
+  menuOpen.value = false
+  emit('transcribe', props.note.id)
+}
+
+function handleMenuStructure() {
+  menuOpen.value = false
+  emit('structure', props.note.id)
+}
+
+function handleMenuDownload() {
+  menuOpen.value = false
+  downloadMarkdown()
 }
 
 async function togglePlayback() {
@@ -273,10 +302,6 @@ function downloadMarkdown() {
   link.download = `${props.note.title.slice(0, 40).replace(/\s+/g, '_')}.md`
   link.click()
   URL.revokeObjectURL(url)
-  exportedToast.value = true
-  setTimeout(() => {
-    exportedToast.value = false
-  }, 1600)
 }
 </script>
 
@@ -304,45 +329,57 @@ function downloadMarkdown() {
         >
           <Pencil :size="15" />
         </button>
-        <button
-          type="button"
-          class="action-icon-btn"
-          title="Экспорт в Markdown (.md)"
-          aria-label="Экспорт в Markdown"
-          @click="downloadMarkdown"
-        >
-          <Check v-if="exportedToast" :size="16" />
-          <Download v-else :size="16" />
-        </button>
 
-        <template v-if="confirmDelete">
-          <button
-            type="button"
-            class="delete-confirm-btn"
-            @click="requestDelete"
-          >
-            Удалить?
-          </button>
+        <div class="menu-wrap">
           <button
             type="button"
             class="action-icon-btn"
-            title="Отменить удаление"
-            aria-label="Отменить удаление"
-            @click="clearDeleteConfirm"
+            title="Действия"
+            aria-label="Дополнительные действия"
+            :aria-expanded="menuOpen"
+            @click="menuOpen = !menuOpen"
           >
-            <X :size="15" />
+            <MoreHorizontal :size="16" />
           </button>
-        </template>
-        <button
-          v-else
-          type="button"
-          class="action-icon-btn action-icon-btn--danger"
-          title="Удалить заметку"
-          aria-label="Удалить заметку"
-          @click="requestDelete"
-        >
-          <Trash2 :size="16" />
-        </button>
+
+          <div v-if="menuOpen" class="actions-menu" role="menu">
+            <button
+              v-if="note.audio_url"
+              type="button"
+              class="menu-item"
+              :disabled="isBusy"
+              @click="handleMenuTranscribe"
+            >
+              <Loader2 v-if="processingStep === 'transcribing'" :size="14" class="spin-icon" />
+              <Mic v-else :size="14" />
+              <span>{{ processingStep === 'transcribing' ? 'Расшифровка…' : 'Расшифровать заново' }}</span>
+            </button>
+            <button
+              v-if="note.raw_transcript"
+              type="button"
+              class="menu-item"
+              :disabled="isBusy"
+              @click="handleMenuStructure"
+            >
+              <Loader2 v-if="processingStep === 'structuring'" :size="14" class="spin-icon" />
+              <Sparkles v-else :size="14" />
+              <span>{{ processingStep === 'structuring' ? 'Обработка AI…' : 'Пересобрать через AI' }}</span>
+            </button>
+            <button type="button" class="menu-item" @click="handleMenuDownload">
+              <Download :size="14" />
+              <span>Скачать Markdown (.md)</span>
+            </button>
+            <div class="menu-divider" />
+            <button
+              type="button"
+              class="menu-item menu-item--danger"
+              @click="requestDelete"
+            >
+              <Trash2 :size="14" />
+              <span>{{ confirmDelete ? 'Точно удалить?' : 'Удалить заметку' }}</span>
+            </button>
+          </div>
+        </div>
 
         <button
           v-if="showClose"
@@ -376,6 +413,18 @@ function downloadMarkdown() {
             class="edit-input"
             placeholder="работа, идея"
           />
+          <div class="edit-quick-tags">
+            <button
+              v-for="tag in QUICK_TAGS"
+              :key="tag"
+              type="button"
+              class="category-chip"
+              :class="{ 'category-chip--active': draftTagsInput.split(',').map((t) => t.trim()).includes(tag) }"
+              @click="toggleDraftTag(tag)"
+            >
+              #{{ tag }}
+            </button>
+          </div>
         </label>
 
         <div class="edit-field">
@@ -408,52 +457,10 @@ function downloadMarkdown() {
 
     <template v-else>
       <h2 class="detail-title">{{ note.title }}</h2>
-      <p class="detail-summary">{{ note.summary }}</p>
+      <p v-if="note.summary" class="detail-summary">{{ note.summary }}</p>
 
       <div v-if="note.tags.length > 0" class="detail-tags">
         <span v-for="tag in note.tags" :key="tag" class="tag-pill">#{{ tag }}</span>
-      </div>
-
-      <div v-if="hasListActions || hasCalendarAction" class="quick-actions-row">
-        <button
-          v-if="hasListActions"
-          type="button"
-          class="quick-action-btn"
-          title="Скопировать список с чекбоксами"
-          @click="copyChecklist"
-        >
-          <Check v-if="copiedListToast" :size="15" />
-          <ListChecks v-else :size="15" />
-          <span>{{ copiedListToast ? 'Список скопирован' : 'Копировать списком' }}</span>
-        </button>
-
-        <button
-          v-if="hasCalendarAction"
-          type="button"
-          class="quick-action-btn"
-          title="Скачать .ics событие для календаря"
-          @click="addToCalendar"
-        >
-          <Check v-if="calendarAddedToast" :size="15" />
-          <CalendarPlus v-else :size="15" />
-          <span>{{ calendarAddedToast ? 'Событие создано' : 'Добавить в календарь' }}</span>
-        </button>
-      </div>
-
-      <div v-if="!note.id.startsWith('local-')" class="reprocess-tags-row">
-        <span class="reprocess-label">Переключить тег и пересобрать:</span>
-        <button
-          v-for="tag in QUICK_TAGS"
-          :key="tag"
-          type="button"
-          class="category-chip"
-          :class="{ 'category-chip--active': note.tags.includes(tag) }"
-          :disabled="isBusy"
-          title="Переключить тег и пересобрать заметку через AI"
-          @click="switchCategoryAndReprocess(tag)"
-        >
-          #{{ tag }}
-        </button>
       </div>
     </template>
 
@@ -483,7 +490,7 @@ function downloadMarkdown() {
         >
           <Loader2 v-if="processingStep === 'structuring'" :size="14" class="spin-icon" />
           <Sparkles v-else :size="14" />
-          <span>{{ processingStep === 'structuring' ? 'Структурирую…' : 'Структурировать' }}</span>
+          <span>{{ processingStep === 'structuring' ? 'Обработка…' : 'Пересобрать AI' }}</span>
         </button>
         <button
           v-if="!note.audio_url && !note.raw_transcript"
@@ -496,50 +503,6 @@ function downloadMarkdown() {
           <span>Повторить</span>
         </button>
       </div>
-    </div>
-
-    <div
-      v-if="note.audio_url || note.raw_transcript"
-      class="pipeline-actions-row"
-    >
-      <button
-        v-if="note.audio_url"
-        type="button"
-        class="pipeline-btn"
-        :disabled="isBusy"
-        title="Отправить аудио на расшифровку (Yandex SpeechKit)"
-        @click="emit('transcribe', note.id)"
-      >
-        <Loader2 v-if="processingStep === 'transcribing'" :size="14" class="spin-icon" />
-        <Mic v-else :size="14" />
-        <span>
-          {{
-            processingStep === 'transcribing'
-              ? 'Расшифровка…'
-              : note.raw_transcript
-                ? 'Расшифровать заново'
-                : 'Расшифровать аудио'
-          }}
-        </span>
-      </button>
-      <button
-        v-if="note.raw_transcript"
-        type="button"
-        class="pipeline-btn"
-        :disabled="isBusy"
-        title="Отправить текст на структурирование (GigaChat-3-Ultra)"
-        @click="emit('structure', note.id)"
-      >
-        <Loader2 v-if="processingStep === 'structuring'" :size="14" class="spin-icon" />
-        <Sparkles v-else :size="14" />
-        <span>
-          {{
-            processingStep === 'structuring'
-              ? 'Структурирую…'
-              : 'Структурировать (GigaChat)'
-          }}
-        </span>
-      </button>
     </div>
 
     <div v-if="note.audio_url" class="audio-bar">
@@ -562,7 +525,20 @@ function downloadMarkdown() {
     </div>
 
     <div v-if="!isEditing && note.action_items.length > 0" class="detail-section">
-      <h3 class="section-heading">Задачи</h3>
+      <div class="section-header-row">
+        <h3 class="section-heading">Задачи</h3>
+        <button
+          type="button"
+          class="inline-action-btn"
+          title="Скопировать список с чекбоксами"
+          @click="copyChecklist"
+        >
+          <Check v-if="copiedListToast" :size="14" />
+          <ListChecks v-else :size="14" />
+          <span>{{ copiedListToast ? 'Скопировано' : 'Копировать списком' }}</span>
+        </button>
+      </div>
+
       <ul class="task-list">
         <li v-for="item in note.action_items" :key="item.id" class="task-row">
           <label class="task-label">
@@ -576,6 +552,31 @@ function downloadMarkdown() {
           </label>
         </li>
       </ul>
+    </div>
+
+    <div v-if="!isEditing" class="quick-actions-row">
+      <button
+        v-if="hasCalendarAction"
+        type="button"
+        class="quick-action-btn"
+        title="Скачать .ics событие для календаря"
+        @click="addToCalendar"
+      >
+        <Check v-if="calendarAddedToast" :size="15" />
+        <CalendarPlus v-else :size="15" />
+        <span>{{ calendarAddedToast ? 'Событие создано' : 'Добавить в календарь' }}</span>
+      </button>
+
+      <button
+        type="button"
+        class="quick-action-btn quick-action-btn--subtle"
+        title="Скопировать заметку в формате Markdown"
+        @click="copyMarkdown"
+      >
+        <Check v-if="copiedMdToast" :size="15" />
+        <Copy v-else :size="15" />
+        <span>{{ copiedMdToast ? 'Markdown скопирован' : 'Копировать Markdown' }}</span>
+      </button>
     </div>
 
     <div v-if="note.raw_transcript" class="detail-section">
@@ -638,6 +639,59 @@ function downloadMarkdown() {
   gap: 6px;
 }
 
+.menu-wrap {
+  position: relative;
+}
+
+.actions-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  min-width: 210px;
+  padding: 6px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-md, 0 10px 25px rgba(0, 0, 0, 0.2));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 0.84rem;
+  text-align: left;
+}
+
+.menu-item:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+}
+
+.menu-item:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.menu-item--danger {
+  color: var(--status-danger);
+}
+
+.menu-divider {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--border-subtle);
+}
+
 .action-icon-btn {
   width: 32px;
   height: 32px;
@@ -657,17 +711,6 @@ function downloadMarkdown() {
 .action-icon-btn--danger:hover {
   color: var(--status-danger);
   border-color: var(--status-danger);
-}
-
-.delete-confirm-btn {
-  height: 32px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--status-danger);
-  background: var(--status-danger);
-  color: #fff;
-  font-size: 0.78rem;
-  font-weight: 600;
 }
 
 .detail-title {
@@ -720,16 +763,23 @@ function downloadMarkdown() {
   background: color-mix(in srgb, var(--accent-primary) 20%, transparent);
 }
 
-.reprocess-tags-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
+.quick-action-btn--subtle {
+  border-color: var(--border-subtle);
+  background: var(--bg-surface-muted);
+  color: var(--text-secondary);
+  font-weight: 500;
 }
 
-.reprocess-label {
-  font-size: 0.78rem;
-  color: var(--text-muted);
+.quick-action-btn--subtle:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.edit-quick-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
 }
 
 .category-chip {
@@ -739,11 +789,6 @@ function downloadMarkdown() {
   background: transparent;
   color: var(--text-secondary);
   font-size: 0.78rem;
-}
-
-.category-chip:disabled {
-  opacity: 0.6;
-  cursor: wait;
 }
 
 .category-chip--active {
@@ -855,35 +900,6 @@ function downloadMarkdown() {
   gap: 6px;
 }
 
-.pipeline-actions-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.pipeline-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 11px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface-muted);
-  color: var(--text-primary);
-  font-size: 0.82rem;
-  font-weight: 500;
-}
-
-.pipeline-btn:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-}
-
-.pipeline-btn:disabled,
-.retry-btn:disabled {
-  opacity: 0.65;
-  cursor: wait;
-}
-
 .retry-btn {
   display: inline-flex;
   align-items: center;
@@ -895,6 +911,11 @@ function downloadMarkdown() {
   color: #fff;
   font-size: 0.8rem;
   font-weight: 600;
+}
+
+.retry-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
 }
 
 .spin-icon {
@@ -956,6 +977,13 @@ function downloadMarkdown() {
   gap: 8px;
 }
 
+.section-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .section-heading {
   margin: 0;
   display: inline-flex;
@@ -966,6 +994,19 @@ function downloadMarkdown() {
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--text-muted);
+}
+
+.inline-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 35%, transparent);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+  font-size: 0.78rem;
+  font-weight: 600;
 }
 
 .task-list {

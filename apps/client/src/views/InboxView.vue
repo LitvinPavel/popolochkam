@@ -5,6 +5,7 @@ import InboxFilters, { type StatusFilter } from '@/components/inbox/InboxFilters
 import NoteCard from '@/components/inbox/NoteCard.vue'
 import NoteDetailPanel from '@/components/inbox/NoteDetailPanel.vue'
 import { useNotesStore } from '@/stores/notesStore'
+import { pluralizeNotes } from '@/utils/formatters'
 
 const route = useRoute()
 const store = useNotesStore()
@@ -17,6 +18,10 @@ const mobileDetailOpen = shallowRef(false)
 
 const hasActiveFilters = computed(() =>
   Boolean(search.value.trim() || statusFilter.value !== 'all' || tagFilter.value)
+)
+
+const failedCount = computed(
+  () => store.sortedNotes.filter((n) => n.status === 'failed').length
 )
 
 function resetFilters() {
@@ -92,7 +97,7 @@ function handleDelete(noteId: string) {
       <div>
         <h1 class="page-title">Полочки</h1>
         <p class="page-subtitle">
-          {{ filteredNotes.length }} {{ filteredNotes.length === 1 ? 'заметка' : 'заметок' }}
+          {{ filteredNotes.length }} {{ pluralizeNotes(filteredNotes.length) }}
         </p>
       </div>
     </div>
@@ -102,6 +107,7 @@ function handleDelete(noteId: string) {
       v-model:status-filter="statusFilter"
       v-model:tag-filter="tagFilter"
       :available-tags="store.allTags"
+      :failed-count="failedCount"
     />
 
     <div v-if="filteredNotes.length === 0" class="empty-state">

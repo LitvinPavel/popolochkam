@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { Search, X } from 'lucide-vue-next'
 import type { NoteStatus } from '@/types/note'
 
@@ -9,6 +10,7 @@ interface Props {
   statusFilter: StatusFilter
   tagFilter: string | null
   availableTags: string[]
+  failedCount?: number
 }
 
 interface Emits {
@@ -17,15 +19,22 @@ interface Emits {
   'update:tagFilter': [value: string | null]
 }
 
-defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), {
+  failedCount: 0
+})
 const emit = defineEmits<Emits>()
 
-const statusOptions: { id: StatusFilter; label: string; statuses?: NoteStatus[] }[] = [
-  { id: 'all', label: 'Все' },
-  { id: 'structured', label: 'Готово' },
-  { id: 'pending', label: 'В работе' },
-  { id: 'failed', label: 'С ошибкой' }
-]
+const statusOptions = computed(() => {
+  const base: { id: StatusFilter; label: string; statuses?: NoteStatus[] }[] = [
+    { id: 'all', label: 'Все' },
+    { id: 'structured', label: 'Готово' },
+    { id: 'pending', label: 'В работе' }
+  ]
+  if (props.failedCount > 0 || props.statusFilter === 'failed') {
+    base.push({ id: 'failed', label: `С ошибкой (${props.failedCount})` })
+  }
+  return base
+})
 </script>
 
 <template>
@@ -50,7 +59,7 @@ const statusOptions: { id: StatusFilter; label: string; statuses?: NoteStatus[] 
       </button>
     </div>
 
-    <div class="chip-row">
+    <div class="chip-row chip-row--statuses">
       <button
         v-for="opt in statusOptions"
         :key="opt.id"
@@ -61,9 +70,9 @@ const statusOptions: { id: StatusFilter; label: string; statuses?: NoteStatus[] 
       >
         {{ opt.label }}
       </button>
+    </div>
 
-      <span v-if="availableTags.length > 0" class="chip-divider" aria-hidden="true" />
-
+    <div v-if="availableTags.length > 0" class="chip-row chip-row--tags">
       <button
         v-for="tag in availableTags"
         :key="tag"
@@ -82,7 +91,7 @@ const statusOptions: { id: StatusFilter; label: string; statuses?: NoteStatus[] 
 .filters-box {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .search-wrap {
@@ -136,14 +145,6 @@ const statusOptions: { id: StatusFilter; label: string; statuses?: NoteStatus[] 
   display: none;
 }
 
-.chip-divider {
-  width: 1px;
-  height: 18px;
-  background: var(--border-subtle);
-  flex-shrink: 0;
-  margin: 0 2px;
-}
-
 .filter-chip {
   flex-shrink: 0;
   padding: 5px 12px;
@@ -153,6 +154,11 @@ const statusOptions: { id: StatusFilter; label: string; statuses?: NoteStatus[] 
   color: var(--text-secondary);
   font-size: 0.8125rem;
   font-weight: 500;
+}
+
+.filter-chip--tag {
+  font-size: 0.78rem;
+  padding: 4px 10px;
 }
 
 .filter-chip--active {

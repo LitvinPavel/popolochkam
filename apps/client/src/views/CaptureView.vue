@@ -171,7 +171,6 @@ async function handleQuickText(text: string) {
         >
           <span class="recent-card-title">{{ note.title }}</span>
           <span class="recent-card-status">{{ statusLabel(note.status) }}</span>
-
         </button>
       </div>
     </section>
@@ -182,15 +181,19 @@ async function handleQuickText(text: string) {
 .capture-page {
   min-height: calc(100dvh - 140px);
   max-width: 720px;
+  width: 100%;
   margin: 0 auto;
   padding: 20px 16px 24px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   gap: 24px;
+  overflow-x: hidden;
 }
 
 .capture-top {
+  width: 100%;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -276,6 +279,8 @@ async function handleQuickText(text: string) {
 }
 
 .recent-strip {
+  width: 100%;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -307,12 +312,16 @@ async function handleQuickText(text: string) {
 }
 
 .recent-grid {
+  width: 100%;
+  min-width: 0;
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 
 .recent-card {
+  width: 100%;
+  min-width: 0;
   padding: 10px 14px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
@@ -322,6 +331,7 @@ async function handleQuickText(text: string) {
   justify-content: space-between;
   gap: 10px;
   text-align: left;
+  overflow: hidden;
 }
 
 .recent-card:hover {
@@ -329,6 +339,8 @@ async function handleQuickText(text: string) {
 }
 
 .recent-card-title {
+  min-width: 0;
+  flex: 1;
   font-size: 0.9rem;
   font-weight: 500;
   overflow: hidden;
@@ -344,7 +356,7 @@ async function handleQuickText(text: string) {
 
 @media (min-width: 640px) {
   .recent-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 </style>
