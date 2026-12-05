@@ -1,38 +1,38 @@
 :root {
-  --bg-canvas: #f6f8fc;
+  --bg-canvas: #f4f7fa;
   --bg-surface: #ffffff;
-  --bg-surface-muted: #edf1f8;
-  --bg-surface-hover: #f3f6fc;
-  --border-subtle: #e1e6ef;
-  --border-strong: #c8d1e0;
+  --bg-surface-muted: #e9eff6;
+  --bg-surface-hover: #f0f5fb;
+  --border-subtle: #dce4ef;
+  --border-strong: #c2cedd;
 
-  --text-primary: #111827;
-  --text-secondary: #4b5565;
-  --text-muted: #7c8698;
+  --text-primary: #0b1220;
+  --text-secondary: #475569;
+  --text-muted: #78869b;
 
-  /* Кнопка записи остаётся акцентно-красной */
-  --accent-record: #e5484d;
-  --accent-record-hover: #d1383e;
-  --accent-record-glow: rgba(229, 72, 77, 0.22);
-  --shadow-record: 0 12px 32px rgba(229, 72, 77, 0.28);
+  /* Янтарно-оранжевый акцент записи (из палитры логотипа) */
+  --accent-record: #ea580c;
+  --accent-record-hover: #f97316;
+  --accent-record-glow: rgba(249, 115, 22, 0.24);
+  --shadow-record: 0 12px 32px rgba(234, 88, 12, 0.28);
 
-  /* Основной интерфейсный акцент: #1b73e8 */
-  --accent-primary: #1b73e8;
-  --accent-primary-text: #1b73e8;
-  --accent-primary-soft: rgba(27, 115, 232, 0.1);
+  /* Основной интерфейсный акцент: электрический циан-голубой */
+  --accent-primary: #0284c7;
+  --accent-primary-text: #0369a1;
+  --accent-primary-soft: rgba(2, 132, 199, 0.11);
   --text-on-accent: #ffffff;
 
   --status-success: #059669;
   --status-success-soft: rgba(5, 150, 105, 0.11);
-  --status-warning: #d97706;
-  --status-warning-soft: rgba(217, 119, 6, 0.12);
+  --status-warning: #ea580c;
+  --status-warning-soft: rgba(234, 88, 12, 0.12);
   --status-danger: #dc2626;
   --status-danger-soft: rgba(220, 38, 38, 0.11);
-  --status-info: #1b73e8;
-  --status-info-soft: rgba(27, 115, 232, 0.1);
+  --status-info: #0284c7;
+  --status-info-soft: rgba(2, 132, 199, 0.1);
 
-  --shadow-sm: 0 1px 2px rgba(17, 24, 39, 0.05);
-  --shadow-md: 0 8px 24px rgba(17, 24, 39, 0.07);
+  --shadow-sm: 0 1px 2px rgba(11, 18, 32, 0.05);
+  --shadow-md: 0 8px 24px rgba(11, 18, 32, 0.08);
 
   --radius-sm: 8px;
   --radius-md: 14px;
@@ -49,40 +49,40 @@
 }
 
 :root[data-theme='dark'] {
-  --bg-canvas: #0f121a;
-  --bg-surface: #171b26;
-  --bg-surface-muted: #212736;
-  --bg-surface-hover: #1d2331;
-  --border-subtle: #283042;
-  --border-strong: #3a455e;
+  --bg-canvas: #090c10;
+  --bg-surface: #11161e;
+  --bg-surface-muted: #18202c;
+  --bg-surface-hover: #1b2432;
+  --border-subtle: #222c3a;
+  --border-strong: #324155;
 
   --text-primary: #f1f5f9;
-  --text-secondary: #a6b1c2;
-  --text-muted: #727f96;
+  --text-secondary: #9fb0c7;
+  --text-muted: #6e8099;
 
-  /* Кнопка записи остаётся акцентно-красной */
-  --accent-record: #f05252;
-  --accent-record-hover: #f56868;
-  --accent-record-glow: rgba(240, 82, 82, 0.28);
-  --shadow-record: 0 12px 36px rgba(240, 82, 82, 0.3);
+  /* Янтарно-оранжевый акцент записи (из палитры логотипа) */
+  --accent-record: #f97316;
+  --accent-record-hover: #fb923c;
+  --accent-record-glow: rgba(249, 115, 22, 0.3);
+  --shadow-record: 0 12px 36px rgba(249, 115, 22, 0.32);
 
-  /* Основной интерфейсный акцент: #1b73e8 + светлый тон для текста на тёмном */
-  --accent-primary: #1b73e8;
-  --accent-primary-text: #669df6;
-  --accent-primary-soft: rgba(27, 115, 232, 0.18);
-  --text-on-accent: #ffffff;
+  /* Основной интерфейсный акцент: электрический циан-голубой */
+  --accent-primary: #0ea5e9;
+  --accent-primary-text: #38bdf8;
+  --accent-primary-soft: rgba(14, 165, 233, 0.16);
+  --text-on-accent: #06131f;
 
   --status-success: #34d399;
   --status-success-soft: rgba(52, 211, 153, 0.14);
-  --status-warning: #fbbf24;
-  --status-warning-soft: rgba(251, 191, 36, 0.14);
+  --status-warning: #fb923c;
+  --status-warning-soft: rgba(251, 146, 60, 0.15);
   --status-danger: #f87171;
   --status-danger-soft: rgba(248, 113, 113, 0.14);
-  --status-info: #669df6;
-  --status-info-soft: rgba(102, 157, 246, 0.16);
+  --status-info: #38bdf8;
+  --status-info-soft: rgba(56, 189, 248, 0.16);
 
-  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.28);
-  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.4);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.45);
 }
 
 *,

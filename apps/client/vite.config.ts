@@ -13,20 +13,26 @@ export default defineConfig({
           VitePWA({
             registerType: 'prompt',
             injectRegister: null,
-            includeAssets: ['favicon.svg'],
+            includeAssets: ['logo.png', 'pwa-192x192.png', 'pwa-512x512.png', 'apple-touch-icon.png'],
             manifest: {
               name: 'По полочкам',
               short_name: 'По полочкам',
               description: 'Offline-first голосовые заметки и Second Brain',
-              theme_color: '#1b73e8',
-              background_color: '#f6f8fc',
+              theme_color: '#090C10',
+              background_color: '#090C10',
               display: 'standalone',
               start_url: '/',
               icons: [
                 {
-                  src: '/favicon.svg',
-                  sizes: 'any',
-                  type: 'image/svg+xml',
+                  src: '/pwa-192x192.png',
+                  sizes: '192x192',
+                  type: 'image/png',
+                  purpose: 'any'
+                },
+                {
+                  src: '/pwa-512x512.png',
+                  sizes: '512x512',
+                  type: 'image/png',
                   purpose: 'any maskable'
                 }
               ]
