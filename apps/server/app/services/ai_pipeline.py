@@ -18,12 +18,11 @@ import httpx
 logger = logging.getLogger(__name__)
 
 SBER_OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
-SALUTE_RECOGNIZE_URL = "https://smartspeech.sber.ru/rest/v1/speech:recognize"
+YANDEX_STT_URL = "https://stt.api.cloud.yandex.net/speech/v1/stt:recognize"
 GIGACHAT_CHAT_URL = "https://gigachat.devices.sberbank.ru/api/v1/chat/completions"
 
 DEFAULT_GIGACHAT_MODEL = "GigaChat-2-Max"
 DEFAULT_GIGACHAT_SCOPE = "GIGACHAT_API_PERS"
-DEFAULT_SALUTE_SCOPE = "SALUTE_SPEECH_PERS"
 
 # In-memory OAuth token cache keyed by (auth_key, scope) -> (access_token, expires_at_monotonic)
 _oauth_cache: dict[tuple[str, str], tuple[str, float]] = {}
@@ -308,21 +307,17 @@ def _convert_to_pcm_s16le(audio_bytes: bytes) -> bytes:
     return proc.stdout
 
 
-async def _prepare_salute_audio(
+async def _prepare_yandex_audio(
     audio_bytes: bytes,
     filename: str | None,
     content_type: str | None,
-) -> tuple[bytes, str]:
+) -> tuple[bytes, dict[str, str]]:
     mime = _guess_audio_mime(filename, content_type)
     if mime in {"audio/ogg", "application/ogg"}:
-        return audio_bytes, "audio/ogg;codecs=opus"
-    if mime == "audio/mpeg":
-        return audio_bytes, "audio/mpeg"
-    if mime == "audio/flac":
-        return audio_bytes, "audio/flac"
+        return audio_bytes, {"format": "oggopus"}
 
     pcm_bytes = await asyncio.to_thread(_convert_to_pcm_s16le, audio_bytes)
-    return pcm_bytes, "audio/x-pcm;bit=16;rate=16000"
+    return pcm_bytes, {"format": "lpcm", "sampleRateHertz": "16000"}
 
 
 async def transcribe_audio_with_ai(
@@ -330,62 +325,45 @@ async def transcribe_audio_with_ai(
     filename: str = "note.webm",
     content_type: str | None = None,
 ) -> str:
-    auth_key = (
-        os.getenv("SALUTESPEECH_AUTH_KEY")
-        or os.getenv("SBER_SALUTE_AUTH_KEY")
+    api_key = (
+        os.getenv("YANDEX_SPEECHKIT_API_KEY")
+        or os.getenv("YANDEX_API_KEY")
         or ""
     ).strip()
-    if not auth_key:
+    if not api_key:
         raise RuntimeError(
-            "Не задан ключ SaluteSpeech: установите переменную окружения SALUTESPEECH_AUTH_KEY"
+            "Не задан ключ Yandex SpeechKit: установите переменную окружения YANDEX_SPEECHKIT_API_KEY"
         )
 
-    scope = (os.getenv("SALUTESPEECH_SCOPE") or DEFAULT_SALUTE_SCOPE).strip() or DEFAULT_SALUTE_SCOPE
-    payload_bytes, salute_content_type = await _prepare_salute_audio(
+    payload_bytes, format_params = await _prepare_yandex_audio(
         audio_bytes, filename, content_type
     )
 
-    access_token = await _get_sber_oauth_token(auth_key, scope)
     headers = {
-        "Authorization": f"Bearer {access_token}",
-        "Content-Type": salute_content_type,
+        "Authorization": f"Api-Key {api_key}",
         "Accept": "application/json",
     }
-    params = {
-        "language": os.getenv("SALUTESPEECH_LANGUAGE", "ru-RU").strip() or "ru-RU",
-        "enable_profanity_filter": "false",
+    params: dict[str, str] = {
+        "lang": (os.getenv("YANDEX_SPEECHKIT_LANG") or "ru-RU").strip() or "ru-RU",
+        **format_params,
     }
+    folder_id = (os.getenv("YANDEX_FOLDER_ID") or "").strip()
+    if folder_id:
+        params["folderId"] = folder_id
 
-    async with httpx.AsyncClient(timeout=30.0, verify=_get_sber_ssl_verify()) as client:
+    async with httpx.AsyncClient(timeout=30.0) as client:
         response = await client.post(
-            SALUTE_RECOGNIZE_URL,
+            YANDEX_STT_URL,
             headers=headers,
             params=params,
             content=payload_bytes,
         )
-        if response.status_code == 401:
-            _oauth_cache.pop((auth_key, scope), None)
-            access_token = await _get_sber_oauth_token(auth_key, scope)
-            headers["Authorization"] = f"Bearer {access_token}"
-            response = await client.post(
-                SALUTE_RECOGNIZE_URL,
-                headers=headers,
-                params=params,
-                content=payload_bytes,
-            )
         response.raise_for_status()
         body = response.json()
 
-    raw_result = body.get("result")
-    if isinstance(raw_result, list):
-        transcript = " ".join(str(part).strip() for part in raw_result if str(part).strip()).strip()
-    elif isinstance(raw_result, str):
-        transcript = raw_result.strip()
-    else:
-        transcript = str(body.get("text") or "").strip()
-
+    transcript = str(body.get("result") or "").strip()
     if not transcript:
-        raise ValueError("SaluteSpeech вернул пустую расшифровку")
+        raise ValueError("Yandex SpeechKit вернул пустую расшифровку")
     return transcript
 
 

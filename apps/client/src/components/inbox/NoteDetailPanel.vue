@@ -431,7 +431,7 @@ function downloadMarkdown() {
         v-if="note.audio_url"
         type="button"
         class="pipeline-btn"
-        title="Отправить аудио на расшифровку (SaluteSpeech)"
+        title="Отправить аудио на расшифровку (Yandex SpeechKit)"
         @click="emit('transcribe', note.id)"
       >
         <Mic :size="14" />
