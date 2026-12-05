@@ -19,9 +19,9 @@ logger = logging.getLogger(__name__)
 
 SBER_OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
 YANDEX_STT_URL = "https://stt.api.cloud.yandex.net/speech/v1/stt:recognize"
-GIGACHAT_CHAT_URL = "https://gigachat.devices.sberbank.ru/api/v1/chat/completions"
+GIGACHAT_CHAT_URL = "https://api.giga.chat/v1/chat/completions"
 
-DEFAULT_GIGACHAT_MODEL = "GigaChat-2-Max"
+DEFAULT_GIGACHAT_MODEL = "GigaChat-3-Ultra"
 DEFAULT_GIGACHAT_SCOPE = "GIGACHAT_API_PERS"
 
 # In-memory OAuth token cache keyed by (auth_key, scope) -> (access_token, expires_at_monotonic)
