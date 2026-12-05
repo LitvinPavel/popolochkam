@@ -19,7 +19,7 @@ from ..auth import (
     hash_password,
     verify_password,
 )
-from ..deps import get_db
+from ..deps import ensure_schema_initialized, get_db
 from ..models import User
 
 router = APIRouter()
@@ -53,6 +53,7 @@ def _build_session_payload(user: User) -> dict:
 
 @router.post("/signup")
 async def signup(payload: AuthCredentials, db: AsyncSession = Depends(get_db)):
+    await ensure_schema_initialized()
     email = payload.email.strip().lower()
     existing = await db.execute(select(User).where(User.email == email))
     if existing.scalar_one_or_none():
@@ -74,6 +75,7 @@ async def token(
     grant_type: str = Query("password"),
     db: AsyncSession = Depends(get_db),
 ):
+    await ensure_schema_initialized()
     body = await request.json()
 
     if grant_type == "password":

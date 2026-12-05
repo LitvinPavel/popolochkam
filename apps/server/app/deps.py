@@ -1,8 +1,10 @@
+import asyncio
 from collections.abc import AsyncGenerator
 import errno
 import os
 import socket
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -33,7 +35,11 @@ else:
 # asyncpg uses `ssl=require` rather than libpq's `sslmode=require`, and rejects `channel_binding`
 if "sslmode=" in DATABASE_URL:
     DATABASE_URL = DATABASE_URL.replace("sslmode=", "ssl=")
-DATABASE_URL = DATABASE_URL.replace("&channel_binding=require", "").replace("channel_binding=require&", "").replace("?channel_binding=require", "")
+DATABASE_URL = (
+    DATABASE_URL.replace("&channel_binding=require", "")
+    .replace("channel_binding=require&", "")
+    .replace("?channel_binding=require", "")
+)
 
 connect_args: dict = {}
 if "pooler.supabase.com" in DATABASE_URL or "-pooler." in DATABASE_URL:
@@ -55,6 +61,27 @@ AsyncSessionLocal = async_sessionmaker(
     expire_on_commit=False,
     autoflush=False,
 )
+
+_schema_ready = False
+_schema_lock = asyncio.Lock()
+
+
+async def ensure_schema_initialized(force: bool = False) -> None:
+    global _schema_ready
+    if _schema_ready and not force:
+        return
+    async with _schema_lock:
+        if _schema_ready and not force:
+            return
+        from .models import Base
+
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+            await conn.execute(text("ALTER TABLE notes ADD COLUMN IF NOT EXISTS user_id VARCHAR(64)"))
+            await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_user_id ON notes (user_id)"))
+            await conn.execute(text("ALTER TABLE notes ADD COLUMN IF NOT EXISTS due_at TIMESTAMPTZ"))
+            await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_due_at ON notes (due_at)"))
+        _schema_ready = True
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
