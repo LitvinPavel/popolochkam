@@ -1,4 +1,4 @@
-"""AI pipeline for PoPoLochkam: Sber SaluteSpeech (STT) + Sber GigaChat-2-Max (LLM)."""
+"""AI pipeline for PoPoLochkam: Yandex SpeechKit (STT) + Sber GigaChat-3-Ultra (LLM)."""
 
 import asyncio
 from datetime import datetime, timezone
@@ -23,6 +23,13 @@ GIGACHAT_CHAT_URL = "https://api.giga.chat/v1/chat/completions"
 
 DEFAULT_GIGACHAT_MODEL = "GigaChat-3-Ultra"
 DEFAULT_GIGACHAT_SCOPE = "GIGACHAT_API_PERS"
+
+YANDEX_PCM_SAMPLE_RATE = 16_000
+YANDEX_PCM_BYTES_PER_SEC = YANDEX_PCM_SAMPLE_RATE * 2  # mono, s16le (2 bytes/sample)
+YANDEX_CHUNK_DURATION_SEC = 29
+YANDEX_CHUNK_MAX_BYTES = YANDEX_CHUNK_DURATION_SEC * YANDEX_PCM_BYTES_PER_SEC  # 928 KB < 1 MB
+YANDEX_MIN_TAIL_BYTES = 3_200  # 0.1s
+YANDEX_MAX_CONCURRENT_CHUNKS = 3
 
 # In-memory OAuth token cache keyed by (auth_key, scope) -> (access_token, expires_at_monotonic)
 _oauth_cache: dict[tuple[str, str], tuple[str, float]] = {}
@@ -278,7 +285,7 @@ def _convert_to_pcm_s16le(audio_bytes: bytes) -> bytes:
     ffmpeg_bin = _find_ffmpeg_executable()
     if not ffmpeg_bin:
         raise RuntimeError(
-            "Для конвертации аудио в формат SaluteSpeech (PCM 16kHz) требуется ffmpeg"
+            "Для конвертации аудио в формат PCM 16kHz требуется ffmpeg (imageio-ffmpeg)"
         )
     proc = subprocess.run(
         [
@@ -291,7 +298,7 @@ def _convert_to_pcm_s16le(audio_bytes: bytes) -> bytes:
             "-ac",
             "1",
             "-ar",
-            "16000",
+            str(YANDEX_PCM_SAMPLE_RATE),
             "-f",
             "s16le",
             "-acodec",
@@ -301,7 +308,7 @@ def _convert_to_pcm_s16le(audio_bytes: bytes) -> bytes:
         input=audio_bytes,
         capture_output=True,
         check=False,
-        timeout=30,
+        timeout=60,
     )
     if proc.returncode != 0 or not proc.stdout:
         err = proc.stderr.decode("utf-8", errors="ignore").strip()
@@ -309,17 +316,57 @@ def _convert_to_pcm_s16le(audio_bytes: bytes) -> bytes:
     return proc.stdout
 
 
-async def _prepare_yandex_audio(
+def _split_pcm_chunks(
+    pcm_bytes: bytes,
+    chunk_size: int = YANDEX_CHUNK_MAX_BYTES,
+) -> list[bytes]:
+    if not pcm_bytes:
+        return []
+    aligned_chunk_size = max(2, chunk_size - (chunk_size % 2))
+    chunks = [
+        pcm_bytes[offset : offset + aligned_chunk_size]
+        for offset in range(0, len(pcm_bytes), aligned_chunk_size)
+    ]
+    if len(chunks) > 1 and len(chunks[-1]) < YANDEX_MIN_TAIL_BYTES:
+        chunks.pop()
+    return chunks
+
+
+async def _prepare_yandex_audio_chunks(
     audio_bytes: bytes,
     filename: str | None,
     content_type: str | None,
-) -> tuple[bytes, dict[str, str]]:
+) -> tuple[list[bytes], dict[str, str]]:
     mime = _guess_audio_mime(filename, content_type)
-    if mime in {"audio/ogg", "application/ogg"}:
-        return audio_bytes, {"format": "oggopus"}
+    try:
+        pcm_bytes = await asyncio.to_thread(_convert_to_pcm_s16le, audio_bytes)
+        chunks = _split_pcm_chunks(pcm_bytes)
+        if not chunks:
+            raise ValueError("Аудиофайл не содержит звуковых данных")
+        return chunks, {"format": "lpcm", "sampleRateHertz": str(YANDEX_PCM_SAMPLE_RATE)}
+    except Exception:
+        if mime in {"audio/ogg", "application/ogg"}:
+            return [audio_bytes], {"format": "oggopus"}
+        raise
 
-    pcm_bytes = await asyncio.to_thread(_convert_to_pcm_s16le, audio_bytes)
-    return pcm_bytes, {"format": "lpcm", "sampleRateHertz": "16000"}
+
+async def _recognize_yandex_chunk(
+    client: httpx.AsyncClient,
+    chunk_bytes: bytes,
+    headers: dict[str, str],
+    params: dict[str, str],
+    semaphore: asyncio.Semaphore,
+) -> str:
+    async with semaphore:
+        response = await client.post(
+            YANDEX_STT_URL,
+            headers=headers,
+            params=params,
+            content=chunk_bytes,
+        )
+        response.raise_for_status()
+        body = response.json()
+    return str(body.get("result") or "").strip()
 
 
 async def transcribe_audio_with_ai(
@@ -337,7 +384,7 @@ async def transcribe_audio_with_ai(
             "Не задан ключ Yandex SpeechKit: установите переменную окружения YANDEX_SPEECHKIT_API_KEY"
         )
 
-    payload_bytes, format_params = await _prepare_yandex_audio(
+    chunks, format_params = await _prepare_yandex_audio_chunks(
         audio_bytes, filename, content_type
     )
 
@@ -353,17 +400,26 @@ async def transcribe_audio_with_ai(
     if folder_id:
         params["folderId"] = folder_id
 
+    semaphore = asyncio.Semaphore(YANDEX_MAX_CONCURRENT_CHUNKS)
     async with httpx.AsyncClient(timeout=30.0) as client:
-        response = await client.post(
-            YANDEX_STT_URL,
-            headers=headers,
-            params=params,
-            content=payload_bytes,
-        )
-        response.raise_for_status()
-        body = response.json()
+        if len(chunks) == 1:
+            transcript = await _recognize_yandex_chunk(
+                client, chunks[0], headers, params, semaphore
+            )
+        else:
+            logger.info(
+                "Splitting audio into %d chunks (<= %ds each) for Yandex SpeechKit",
+                len(chunks),
+                YANDEX_CHUNK_DURATION_SEC,
+            )
+            parts = await asyncio.gather(
+                *(
+                    _recognize_yandex_chunk(client, chunk, headers, params, semaphore)
+                    for chunk in chunks
+                )
+            )
+            transcript = " ".join(part for part in parts if part).strip()
 
-    transcript = str(body.get("result") or "").strip()
     if not transcript:
         raise ValueError("Yandex SpeechKit вернул пустую расшифровку")
     return transcript

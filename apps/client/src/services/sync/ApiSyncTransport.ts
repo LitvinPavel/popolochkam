@@ -236,13 +236,13 @@ export class ApiSyncTransport implements SyncTransport {
           method: 'POST',
           body: form
         },
-        35_000
+        60_000
       )
     }
     return this.requestJson<Note>(
       `/notes/${encodeURIComponent(noteId)}/transcribe`,
       { method: 'POST' },
-      35_000
+      60_000
     )
   }
 
