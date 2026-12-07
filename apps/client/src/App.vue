@@ -8,27 +8,30 @@ import { usePwaUpdate } from '@/composables/usePwaUpdate'
 import { useTheme } from '@/composables/useTheme'
 import { useAuthStore } from '@/stores/authStore'
 import { useNotesStore } from '@/stores/notesStore'
+import { useSpacesStore } from '@/stores/spacesStore'
 
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const store = useNotesStore()
+const spacesStore = useSpacesStore()
 const { theme, toggleTheme } = useTheme()
 const { needRefresh, isUpdating, checkForUpdate, applyUpdateAndClearCache } = usePwaUpdate()
 
 onMounted(async () => {
   await authStore.init()
-  await store.init()
+  await Promise.all([store.init(), spacesStore.loadSpaces()])
 })
 
 async function handleSyncOnly() {
-  await store.triggerSyncNow()
+  await Promise.all([store.triggerSyncNow(), spacesStore.loadSpaces(true)])
   void checkForUpdate()
 }
 
 async function handleLogout() {
   await authStore.signOut()
   await store.onAuthSignedOut()
+  spacesStore.reset()
   await router.replace('/login')
 }
 </script>

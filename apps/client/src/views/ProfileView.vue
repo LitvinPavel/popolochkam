@@ -3,15 +3,18 @@ import { computed, onMounted, shallowRef } from 'vue'
 import { useRouter } from 'vue-router'
 import { Check, LogOut, Moon, RefreshCw, Sparkles, Sun, User } from 'lucide-vue-next'
 import SyncBadge from '@/components/common/SyncBadge.vue'
+import SpacesSection from '@/components/profile/SpacesSection.vue'
 import { usePwaUpdate } from '@/composables/usePwaUpdate'
 import { useTheme } from '@/composables/useTheme'
 import { ApiSyncTransport } from '@/services/sync/ApiSyncTransport'
 import { useAuthStore } from '@/stores/authStore'
 import { useNotesStore } from '@/stores/notesStore'
+import { useSpacesStore } from '@/stores/spacesStore'
 
 const router = useRouter()
 const authStore = useAuthStore()
 const notesStore = useNotesStore()
+const spacesStore = useSpacesStore()
 const { theme, setTheme } = useTheme()
 const { isUpdating, applyUpdateAndClearCache } = usePwaUpdate()
 
@@ -127,11 +130,13 @@ async function handleForceRefresh() {
 async function handleLogout() {
   await authStore.signOut()
   await notesStore.onAuthSignedOut()
+  spacesStore.reset()
   await router.replace('/login')
 }
 
 onMounted(() => {
   void loadProfile()
+  void spacesStore.loadSpaces()
 })
 </script>
 
@@ -213,6 +218,8 @@ onMounted(() => {
         </div>
       </div>
     </section>
+
+    <SpacesSection v-if="spacesStore.isSupported && authStore.isAuthenticated" />
 
     <section class="profile-card">
       <header class="card-header card-header--between">

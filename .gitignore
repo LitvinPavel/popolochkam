@@ -25,6 +25,9 @@ media/
 apps/server/media/
 pg_data/
 
+# Generated issue/PR export
+issues_with_prs.json
+
 # IDE and OS
 .DS_Store
 .vscode/

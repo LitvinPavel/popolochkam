@@ -4,20 +4,29 @@ import { useRoute } from 'vue-router'
 import InboxFilters, { type StatusFilter } from '@/components/inbox/InboxFilters.vue'
 import NoteCard from '@/components/inbox/NoteCard.vue'
 import NoteDetailPanel from '@/components/inbox/NoteDetailPanel.vue'
+import type { RecordedAudio } from '@/services/audio/RecorderService'
 import { useNotesStore } from '@/stores/notesStore'
+import { useSpacesStore } from '@/stores/spacesStore'
 import { pluralizeNotes } from '@/utils/formatters'
 
 const route = useRoute()
 const store = useNotesStore()
+const spacesStore = useSpacesStore()
 
 const search = shallowRef('')
 const statusFilter = shallowRef<StatusFilter>('all')
 const tagFilter = shallowRef<string | null>(null)
+const spaceFilter = shallowRef<string>('all')
 const selectedId = shallowRef<string | null>(null)
 const mobileDetailOpen = shallowRef(false)
 
 const hasActiveFilters = computed(() =>
-  Boolean(search.value.trim() || statusFilter.value !== 'all' || tagFilter.value)
+  Boolean(
+    search.value.trim() ||
+      statusFilter.value !== 'all' ||
+      tagFilter.value ||
+      spaceFilter.value !== 'all'
+  )
 )
 
 const failedCount = computed(
@@ -28,11 +37,20 @@ function resetFilters() {
   search.value = ''
   statusFilter.value = 'all'
   tagFilter.value = null
+  spaceFilter.value = 'all'
 }
 
 const filteredNotes = computed(() => {
   const q = search.value.trim().toLowerCase()
   return store.sortedNotes.filter((note) => {
+    if (spaceFilter.value === 'personal' && note.space_id) return false
+    if (
+      spaceFilter.value !== 'all' &&
+      spaceFilter.value !== 'personal' &&
+      note.space_id !== spaceFilter.value
+    ) {
+      return false
+    }
     if (statusFilter.value === 'structured' && note.status !== 'structured') return false
     if (statusFilter.value === 'failed' && note.status !== 'failed') return false
     if (
@@ -89,6 +107,13 @@ function handleDelete(noteId: string) {
     selectedId.value = null
   }
 }
+
+async function handleAppendNote(
+  noteId: string,
+  payload: { text?: string; audio?: RecordedAudio }
+) {
+  await store.appendToNote(noteId, payload)
+}
 </script>
 
 <template>
@@ -106,6 +131,8 @@ function handleDelete(noteId: string) {
       v-model:search="search"
       v-model:status-filter="statusFilter"
       v-model:tag-filter="tagFilter"
+      v-model:space-filter="spaceFilter"
+      :spaces="spacesStore.spaces"
       :available-tags="store.allTags"
       :failed-count="failedCount"
     />
@@ -143,9 +170,14 @@ function handleDelete(noteId: string) {
       <div v-if="selectedNote" class="detail-desktop">
         <NoteDetailPanel
           :note="selectedNote"
+          :spaces="spacesStore.spaces"
           :processing-step="store.processingSteps[selectedNote.id] ?? null"
           :resolve-audio="store.getPlayableAudioUrl"
+          :load-activity="store.fetchNoteActivity"
           @toggle-action="store.toggleActionItem"
+          @add-action="store.addActionItem"
+          @append-note="handleAppendNote"
+          @refresh-note="store.refreshSingleNote"
           @update-note="store.updateNoteFields"
           @transcribe="store.transcribeNote"
           @structure="store.structureNote"
@@ -163,11 +195,16 @@ function handleDelete(noteId: string) {
       <div class="mobile-sheet">
         <NoteDetailPanel
           :note="selectedNote"
+          :spaces="spacesStore.spaces"
           :processing-step="store.processingSteps[selectedNote.id] ?? null"
           :resolve-audio="store.getPlayableAudioUrl"
+          :load-activity="store.fetchNoteActivity"
           show-close
           @close="mobileDetailOpen = false"
           @toggle-action="store.toggleActionItem"
+          @add-action="store.addActionItem"
+          @append-note="handleAppendNote"
+          @refresh-note="store.refreshSingleNote"
           @update-note="store.updateNoteFields"
           @transcribe="store.transcribeNote"
           @structure="store.structureNote"

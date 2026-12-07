@@ -1,26 +1,51 @@
 """Notes router for PoPoLochkam backend.
 
-Provides CRUD endpoints, 2-step STT (SaluteSpeech) -> LLM (GigaChat-2-Max) processing,
-and manual retry endpoints for each step.
+Provides CRUD endpoints, 2-step STT (Yandex SpeechKit) -> LLM (GigaChat-3-Ultra) processing,
+Shared Spaces access control, atomic checklist item mutations, activity log, and voice/text append.
 """
 
 from datetime import datetime, timezone
 import mimetypes
 import os
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import aiofiles
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
-from sqlalchemy import delete, select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import AuthUser, get_current_user
 from ..deps import get_db
-from ..models import Note, NoteStatus
-from ..schemas import NoteCreateText, NoteRead, NoteReprocessRequest, NoteUpdate
-from ..worker import process_note, structure_note, transcribe_note
+from ..models import Note, NoteActivity, NoteStatus
+from ..schemas import (
+    ActionCreateRequest,
+    ActionToggleRequest,
+    NoteActivityRead,
+    NoteCreateText,
+    NoteRead,
+    NoteReprocessRequest,
+    NoteUpdate,
+)
+from ..services.ai_pipeline import structure_text_with_ai, transcribe_audio_with_ai
+from ..services.spaces_service import (
+    enrich_notes_to_schemas,
+    format_user_label,
+    get_accessible_note,
+    get_user_space_ids,
+    record_note_activity,
+    require_space_membership,
+    resolve_user_labels,
+)
+from ..worker import (
+    _load_custom_instructions,
+    _merge_dict_items,
+    _merge_tags,
+    _stamp_action_items,
+    structure_note,
+    transcribe_note,
+)
 
 router = APIRouter()
 
@@ -48,34 +73,21 @@ def _parse_recorded_at(raw: str | None) -> datetime:
     return dt
 
 
-def _user_scoped_note_stmt(note_id: UUID, current_user: AuthUser):
-    stmt = select(Note).where(Note.id == note_id)
-    if current_user.user_id:
-        stmt = stmt.where(Note.user_id == current_user.user_id)
-    return stmt
+def _parse_optional_uuid(raw: str | None) -> UUID | None:
+    if not raw:
+        return None
+    cleaned = raw.strip()
+    if not cleaned or cleaned.lower() in {"null", "none", "personal"}:
+        return None
+    try:
+        return UUID(cleaned)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid space_id UUID") from exc
 
 
-def note_to_schema(note: Note) -> NoteRead:
-    audio_url = f"/api/v1/notes/{note.id}/audio" if note.audio_path else None
-    return NoteRead(
-        id=note.id,
-        client_id=note.client_id,
-        source=note.source or "app",
-        recorded_at=note.recorded_at,
-        duration_sec=note.duration_sec,
-        audio_url=audio_url,
-        raw_transcript=note.raw_transcript,
-        title=note.title or "Новая заметка",
-        summary=note.summary or "",
-        action_items=note.action_items or [],
-        ai_questions=[],
-        tags=note.tags or [],
-        status=note.status,
-        due_at=note.due_at,
-        error_message=note.error_message,
-        created_at=note.created_at,
-        updated_at=note.updated_at,
-    )
+async def _single_note_schema(db: AsyncSession, note: Note) -> NoteRead:
+    schemas = await enrich_notes_to_schemas(db, [note])
+    return schemas[0]
 
 
 @router.post("/audio", response_model=NoteRead, status_code=status.HTTP_201_CREATED)
@@ -87,15 +99,19 @@ async def create_audio_note(
     hint_tag: str | None = Form(None),
     source: str = Form("app"),
     auto_structure: bool = Form(False),
+    space_id: str | None = Form(None),
     db: AsyncSession = Depends(get_db),
     current_user: AuthUser = Depends(get_current_user),
 ):
+    parsed_space_id = _parse_optional_uuid(space_id)
+    if parsed_space_id is not None:
+        await require_space_membership(db, parsed_space_id, current_user.user_id)
+
     result = await db.execute(select(Note).where(Note.client_id == client_id))
     existing = result.scalar_one_or_none()
     if existing:
-        if current_user.user_id and existing.user_id and existing.user_id != current_user.user_id:
-            raise HTTPException(status_code=403, detail="Forbidden client_id")
-        return note_to_schema(existing)
+        await get_accessible_note(db, existing.id, current_user.user_id)
+        return await _single_note_schema(db, existing)
 
     parsed_recorded_at = _parse_recorded_at(recorded_at)
     ext = os.path.splitext(file.filename or "")[1] or ".webm"
@@ -111,6 +127,9 @@ async def create_audio_note(
 
     note = Note(
         user_id=current_user.user_id,
+        space_id=parsed_space_id,
+        created_by=current_user.user_id,
+        updated_by=current_user.user_id,
         client_id=client_id,
         source=source,
         recorded_at=parsed_recorded_at,
@@ -123,13 +142,15 @@ async def create_audio_note(
     )
     db.add(note)
     try:
+        await db.flush()
+        record_note_activity(db, note.id, current_user.user_id, "created", details=title)
         await db.commit()
     except IntegrityError:
         await db.rollback()
         again = await db.execute(select(Note).where(Note.client_id == client_id))
         existing_after_race = again.scalar_one_or_none()
         if existing_after_race:
-            return note_to_schema(existing_after_race)
+            return await _single_note_schema(db, existing_after_race)
         raise
     await db.refresh(note)
 
@@ -137,7 +158,7 @@ async def create_audio_note(
         note = await transcribe_note(db, note, audio_bytes=content, audio_mime=file.content_type)
         if auto_structure and note.status == NoteStatus.transcribed.value:
             note = await structure_note(db, note, allow_merge=True)
-    return note_to_schema(note)
+    return await _single_note_schema(db, note)
 
 
 @router.post("/text", response_model=NoteRead, status_code=status.HTTP_201_CREATED)
@@ -146,12 +167,14 @@ async def create_text_note(
     db: AsyncSession = Depends(get_db),
     current_user: AuthUser = Depends(get_current_user),
 ):
+    if payload.space_id is not None:
+        await require_space_membership(db, payload.space_id, current_user.user_id)
+
     result = await db.execute(select(Note).where(Note.client_id == payload.client_id))
     existing = result.scalar_one_or_none()
     if existing:
-        if current_user.user_id and existing.user_id and existing.user_id != current_user.user_id:
-            raise HTTPException(status_code=403, detail="Forbidden client_id")
-        return note_to_schema(existing)
+        await get_accessible_note(db, existing.id, current_user.user_id)
+        return await _single_note_schema(db, existing)
 
     tags = [payload.hint_tag.strip()] if payload.hint_tag and payload.hint_tag.strip() else []
     text_body = payload.text or ""
@@ -159,6 +182,9 @@ async def create_text_note(
 
     note = Note(
         user_id=current_user.user_id,
+        space_id=payload.space_id,
+        created_by=current_user.user_id,
+        updated_by=current_user.user_id,
         client_id=payload.client_id,
         source=payload.source,
         recorded_at=payload.recorded_at or datetime.now(timezone.utc),
@@ -171,18 +197,20 @@ async def create_text_note(
     )
     db.add(note)
     try:
+        await db.flush()
+        record_note_activity(db, note.id, current_user.user_id, "created", details=title)
         await db.commit()
     except IntegrityError:
         await db.rollback()
         again = await db.execute(select(Note).where(Note.client_id == payload.client_id))
         existing_after_race = again.scalar_one_or_none()
         if existing_after_race:
-            return note_to_schema(existing_after_race)
+            return await _single_note_schema(db, existing_after_race)
         raise
     await db.refresh(note)
     if IS_SYNC_AI:
         note = await structure_note(db, note, allow_merge=True)
-    return note_to_schema(note)
+    return await _single_note_schema(db, note)
 
 
 @router.post("/{note_id}/transcribe", response_model=NoteRead)
@@ -192,10 +220,7 @@ async def transcribe_existing_note(
     db: AsyncSession = Depends(get_db),
     current_user: AuthUser = Depends(get_current_user),
 ):
-    result = await db.execute(_user_scoped_note_stmt(note_id, current_user))
-    note = result.scalar_one_or_none()
-    if not note:
-        raise HTTPException(status_code=404, detail="Note not found")
+    note = await get_accessible_note(db, note_id, current_user.user_id)
 
     audio_bytes: bytes | None = None
     audio_mime: str | None = None
@@ -211,11 +236,12 @@ async def transcribe_existing_note(
 
     note.status = NoteStatus.queued.value
     note.error_message = None
+    note.updated_by = current_user.user_id
     await db.commit()
     await db.refresh(note)
 
     note = await transcribe_note(db, note, audio_bytes=audio_bytes, audio_mime=audio_mime)
-    return note_to_schema(note)
+    return await _single_note_schema(db, note)
 
 
 @router.post("/{note_id}/structure", response_model=NoteRead)
@@ -225,39 +251,227 @@ async def structure_existing_note(
     db: AsyncSession = Depends(get_db),
     current_user: AuthUser = Depends(get_current_user),
 ):
-    result = await db.execute(_user_scoped_note_stmt(note_id, current_user))
-    note = result.scalar_one_or_none()
-    if not note:
-        raise HTTPException(status_code=404, detail="Note not found")
+    note = await get_accessible_note(db, note_id, current_user.user_id)
     if payload and payload.tags is not None:
         note.tags = [t.strip() for t in payload.tags if t.strip()]
     note.error_message = None
+    note.updated_by = current_user.user_id
     await db.commit()
     await db.refresh(note)
 
     note = await structure_note(db, note, allow_merge=True)
-    return note_to_schema(note)
+    return await _single_note_schema(db, note)
+
+
+@router.post("/{note_id}/append", response_model=NoteRead)
+async def append_to_note(
+    note_id: UUID,
+    file: UploadFile | None = File(None),
+    text: str | None = Form(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
+):
+    note = await get_accessible_note(db, note_id, current_user.user_id)
+
+    addition_text = (text or "").strip()
+    if file is not None:
+        audio_bytes = await file.read()
+        addition_text = await transcribe_audio_with_ai(
+            audio_bytes=audio_bytes,
+            filename=file.filename or "append.webm",
+            content_type=file.content_type,
+        )
+
+    if not addition_text:
+        raise HTTPException(status_code=422, detail="Either 'file' or non-empty 'text' is required")
+
+    custom_instructions = await _load_custom_instructions(db, current_user.user_id)
+    ai_result = await structure_text_with_ai(
+        addition_text,
+        note.tags or [],
+        custom_instructions=custom_instructions,
+    )
+
+    note = await get_accessible_note(db, note_id, current_user.user_id, for_update=True)
+    base_transcript = (note.raw_transcript or "").strip()
+    note.raw_transcript = (
+        f"{base_transcript}\n\n{addition_text}" if base_transcript else addition_text
+    )
+
+    addition_summary = str(ai_result.get("summary") or "").strip()
+    if addition_summary:
+        base_summary = (note.summary or "").strip()
+        if not base_summary or base_summary.startswith("Сохранено на сервере"):
+            note.summary = addition_summary
+        elif addition_summary not in base_summary:
+            note.summary = f"{base_summary}\n{addition_summary}"
+
+    stamped_incoming = _stamp_action_items(ai_result.get("action_items"), current_user.user_id)
+    if not stamped_incoming and addition_text:
+        stamped_incoming = _stamp_action_items(
+            [{"id": f"a-{uuid4().hex[:8]}", "text": addition_text[:200], "done": False}],
+            current_user.user_id,
+        )
+    note.action_items = _merge_dict_items(note.action_items, stamped_incoming, limit=25)
+    note.tags = _merge_tags(note.tags, ai_result.get("tags"), limit=8)
+    if not note.due_at and ai_result.get("due_at"):
+        note.due_at = ai_result.get("due_at")
+    note.updated_by = current_user.user_id
+    note.status = NoteStatus.structured.value
+
+    record_note_activity(
+        db,
+        note.id,
+        current_user.user_id,
+        "append",
+        details=addition_text[:200],
+    )
+    await db.commit()
+    await db.refresh(note)
+    return await _single_note_schema(db, note)
+
+
+@router.post("/{note_id}/actions", response_model=NoteRead)
+async def add_note_action(
+    note_id: UUID,
+    payload: ActionCreateRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
+):
+    note = await get_accessible_note(db, note_id, current_user.user_id, for_update=True)
+    clean_text = payload.text.strip()
+    if not clean_text:
+        raise HTTPException(status_code=422, detail="Action text cannot be empty")
+
+    action_id = (payload.id or "").strip() or f"a-{uuid4().hex[:8]}"
+    items = [dict(i) for i in (note.action_items or []) if isinstance(i, dict)]
+    if not any(str(i.get("id")) == action_id for i in items):
+        items.append(
+            {
+                "id": action_id,
+                "text": clean_text,
+                "done": False,
+                "created_by": current_user.user_id,
+                "completed_by": None,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        note.action_items = items
+        note.updated_by = current_user.user_id
+        record_note_activity(db, note.id, current_user.user_id, "action_added", details=clean_text)
+        await db.commit()
+        await db.refresh(note)
+
+    return await _single_note_schema(db, note)
+
+
+@router.post("/{note_id}/actions/{action_id}/toggle", response_model=NoteRead)
+async def toggle_note_action(
+    note_id: UUID,
+    action_id: str,
+    payload: ActionToggleRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
+):
+    note = await get_accessible_note(db, note_id, current_user.user_id, for_update=True)
+    items = [dict(i) for i in (note.action_items or []) if isinstance(i, dict)]
+    found_item: dict | None = None
+    for item in items:
+        if str(item.get("id")) == action_id:
+            item["done"] = payload.done
+            item["completed_by"] = current_user.user_id if payload.done else None
+            item["updated_at"] = datetime.now(timezone.utc).isoformat()
+            found_item = item
+            break
+
+    if found_item is None:
+        raise HTTPException(status_code=404, detail="Action item not found")
+
+    note.action_items = items
+    note.updated_by = current_user.user_id
+    record_note_activity(
+        db,
+        note.id,
+        current_user.user_id,
+        "action_completed" if payload.done else "action_reopened",
+        details=str(found_item.get("text") or ""),
+    )
+    await db.commit()
+    await db.refresh(note)
+    return await _single_note_schema(db, note)
+
+
+@router.get("/{note_id}/activity", response_model=list[NoteActivityRead])
+async def get_note_activity(
+    note_id: UUID,
+    limit: int = Query(50, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
+):
+    await get_accessible_note(db, note_id, current_user.user_id)
+    rows = (
+        await db.execute(
+            select(NoteActivity)
+            .where(NoteActivity.note_id == note_id)
+            .order_by(NoteActivity.created_at.desc())
+            .limit(limit)
+        )
+    ).scalars().all()
+
+    labels = await resolve_user_labels(db, [r.user_id for r in rows])
+    return [
+        NoteActivityRead(
+            id=r.id,
+            note_id=r.note_id,
+            user_id=r.user_id,
+            user_label=labels.get(r.user_id or "", format_user_label(None, r.user_id)),
+            action=r.action,
+            details=r.details or "",
+            created_at=r.created_at,
+        )
+        for r in rows
+    ]
 
 
 @router.get("", response_model=list[NoteRead])
 @router.get("/", response_model=list[NoteRead], include_in_schema=False)
 async def list_notes(
+    space_id: str | None = Query(None),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
     current_user: AuthUser = Depends(get_current_user),
 ):
     stmt = select(Note)
-    if current_user.user_id:
-        stmt = stmt.where(Note.user_id == current_user.user_id)
+    user_id = current_user.user_id
+
+    if space_id == "personal":
+        stmt = stmt.where(Note.space_id.is_(None))
+        if user_id:
+            stmt = stmt.where(or_(Note.created_by == user_id, Note.user_id == user_id))
+    elif space_id and space_id != "all":
+        parsed_sid = _parse_optional_uuid(space_id)
+        if parsed_sid is None:
+            return []
+        await require_space_membership(db, parsed_sid, user_id)
+        stmt = stmt.where(Note.space_id == parsed_sid)
+    elif user_id:
+        user_space_ids = await get_user_space_ids(db, user_id)
+        personal_filter = (Note.space_id.is_(None)) & (
+            or_(Note.created_by == user_id, Note.user_id == user_id)
+        )
+        if user_space_ids:
+            stmt = stmt.where(or_(personal_filter, Note.space_id.in_(user_space_ids)))
+        else:
+            stmt = stmt.where(personal_filter)
+
     stmt = (
         stmt.order_by(Note.recorded_at.desc(), Note.created_at.desc())
         .limit(limit)
         .offset(offset)
     )
-    result = await db.execute(stmt)
-    notes = result.scalars().all()
-    return [note_to_schema(n) for n in notes]
+    notes = list((await db.execute(stmt)).scalars().all())
+    return await enrich_notes_to_schemas(db, notes)
 
 
 @router.get("/{note_id}", response_model=NoteRead)
@@ -266,11 +480,8 @@ async def get_note(
     db: AsyncSession = Depends(get_db),
     current_user: AuthUser = Depends(get_current_user),
 ):
-    result = await db.execute(_user_scoped_note_stmt(note_id, current_user))
-    note = result.scalar_one_or_none()
-    if not note:
-        raise HTTPException(status_code=404, detail="Note not found")
-    return note_to_schema(note)
+    note = await get_accessible_note(db, note_id, current_user.user_id)
+    return await _single_note_schema(db, note)
 
 
 @router.get("/{note_id}/audio")
@@ -279,9 +490,8 @@ async def get_audio(
     db: AsyncSession = Depends(get_db),
     current_user: AuthUser = Depends(get_current_user),
 ):
-    result = await db.execute(_user_scoped_note_stmt(note_id, current_user))
-    note = result.scalar_one_or_none()
-    if not note or not note.audio_path or not os.path.isfile(note.audio_path):
+    note = await get_accessible_note(db, note_id, current_user.user_id)
+    if not note.audio_path or not os.path.isfile(note.audio_path):
         raise HTTPException(status_code=404, detail="Audio not found")
 
     guessed_type, _ = mimetypes.guess_type(note.audio_path)
@@ -299,17 +509,25 @@ async def update_note(
     db: AsyncSession = Depends(get_db),
     current_user: AuthUser = Depends(get_current_user),
 ):
-    result = await db.execute(_user_scoped_note_stmt(note_id, current_user))
-    note = result.scalar_one_or_none()
-    if not note:
-        raise HTTPException(status_code=404, detail="Note not found")
-
+    note = await get_accessible_note(db, note_id, current_user.user_id)
     update_data = payload.model_dump(exclude_unset=True)
+
+    if "space_id" in update_data and update_data["space_id"] is not None:
+        await require_space_membership(db, update_data["space_id"], current_user.user_id)
+
     for field, value in update_data.items():
         setattr(note, field, value)
+    note.updated_by = current_user.user_id
+    record_note_activity(
+        db,
+        note.id,
+        current_user.user_id,
+        "edited",
+        details=", ".join(sorted(update_data.keys())),
+    )
     await db.commit()
     await db.refresh(note)
-    return note_to_schema(note)
+    return await _single_note_schema(db, note)
 
 
 @router.post("/{note_id}/reprocess", response_model=NoteRead)
@@ -319,19 +537,17 @@ async def reprocess_note(
     db: AsyncSession = Depends(get_db),
     current_user: AuthUser = Depends(get_current_user),
 ):
-    result = await db.execute(_user_scoped_note_stmt(note_id, current_user))
-    note = result.scalar_one_or_none()
-    if not note:
-        raise HTTPException(status_code=404, detail="Note not found")
+    note = await get_accessible_note(db, note_id, current_user.user_id)
     if payload and payload.tags is not None:
         note.tags = [t.strip() for t in payload.tags if t.strip()]
     note.status = NoteStatus.queued.value
     note.error_message = None
+    note.updated_by = current_user.user_id
     await db.commit()
     await db.refresh(note)
     if IS_SYNC_AI:
-        note = await process_note(db, note, allow_merge=False)
-    return note_to_schema(note)
+        note = await structure_note(db, note, allow_merge=False)
+    return await _single_note_schema(db, note)
 
 
 @router.delete("/{note_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -340,14 +556,8 @@ async def delete_note(
     db: AsyncSession = Depends(get_db),
     current_user: AuthUser = Depends(get_current_user),
 ):
-    result = await db.execute(_user_scoped_note_stmt(note_id, current_user))
-    note = result.scalar_one_or_none()
-    if not note:
-        raise HTTPException(status_code=404, detail="Note not found")
+    note = await get_accessible_note(db, note_id, current_user.user_id)
     if note.audio_path and os.path.isfile(note.audio_path):
         os.remove(note.audio_path)
-    del_stmt = delete(Note).where(Note.id == note_id)
-    if current_user.user_id:
-        del_stmt = del_stmt.where(Note.user_id == current_user.user_id)
-    await db.execute(del_stmt)
+    await db.delete(note)
     await db.commit()

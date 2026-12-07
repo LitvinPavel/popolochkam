@@ -9,7 +9,23 @@ export interface PendingQueueItem {
   source: NoteSource
   mime_type: string | null
   text: string | null
+  space_id?: string | null
+  created_by?: string | null
   blob?: Blob
+  attempts: number
+  next_retry_at: number
+  last_error: string | null
+  permanent_error: boolean
+  created_at: string
+}
+
+export interface PendingMutationItem {
+  id: string
+  note_id: string
+  kind: 'toggle_action' | 'add_action'
+  action_id: string
+  text?: string
+  done?: boolean
   attempts: number
   next_retry_at: number
   last_error: string | null
@@ -22,6 +38,11 @@ export interface StorageAdapter {
   getQueue(): Promise<PendingQueueItem[]>
   updateQueueItem(item: PendingQueueItem): Promise<void>
   removeQueueItem(clientId: string): Promise<void>
+
+  enqueueMutation?(item: PendingMutationItem): Promise<void>
+  getMutations?(): Promise<PendingMutationItem[]>
+  updateMutation?(item: PendingMutationItem): Promise<void>
+  removeMutation?(mutationId: string): Promise<void>
 
   getCachedNotes(): Promise<Note[]>
   saveCachedNotes(notes: Note[]): Promise<void>

@@ -1,7 +1,7 @@
 from enum import Enum
 import uuid
 
-from sqlalchemy import Boolean, Column, DateTime, Integer, String, Text, func
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import declarative_base
 
@@ -29,6 +29,9 @@ class Note(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid())
     user_id = Column(String(64), nullable=True, index=True)
+    space_id = Column(UUID(as_uuid=True), ForeignKey("spaces.id", ondelete="CASCADE"), nullable=True, index=True)
+    created_by = Column(String(64), nullable=True, index=True)
+    updated_by = Column(String(64), nullable=True)
     client_id = Column(String(64), nullable=False, unique=True, index=True)
     source = Column(String(16), nullable=False, server_default="app")
     recorded_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
@@ -45,6 +48,51 @@ class Note(Base):
     error_message = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class Space(Base):
+    __tablename__ = "spaces"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid())
+    name = Column(String(120), nullable=False)
+    owner_id = Column(String(64), nullable=False, index=True)
+    ai_routing_hint = Column(Text, nullable=False, default="", server_default="")
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class SpaceMember(Base):
+    __tablename__ = "space_members"
+    __table_args__ = (UniqueConstraint("space_id", "user_id", name="uq_space_member"),)
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid())
+    space_id = Column(UUID(as_uuid=True), ForeignKey("spaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(String(64), nullable=False, index=True)
+    role = Column(String(16), nullable=False, server_default="member")
+    joined_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class SpaceInvite(Base):
+    __tablename__ = "space_invites"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid())
+    space_id = Column(UUID(as_uuid=True), ForeignKey("spaces.id", ondelete="CASCADE"), nullable=False, index=True)
+    token = Column(String(96), nullable=False, unique=True, index=True)
+    invited_email = Column(String(255), nullable=True)
+    created_by = Column(String(64), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class NoteActivity(Base):
+    __tablename__ = "note_activity"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid())
+    note_id = Column(UUID(as_uuid=True), ForeignKey("notes.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(String(64), nullable=True, index=True)
+    action = Column(String(48), nullable=False)
+    details = Column(Text, nullable=False, default="", server_default="")
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
 class UserProfile(Base):

@@ -1,17 +1,19 @@
 <script setup lang="ts">
-import { computed, shallowRef } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { AlertCircle, ArrowRight, CheckCircle2, Keyboard, Mic } from 'lucide-vue-next'
+import { AlertCircle, ArrowRight, CheckCircle2, Keyboard, Mic, Users } from 'lucide-vue-next'
 import QuickTagPicker from '@/components/capture/QuickTagPicker.vue'
 import RecordButton from '@/components/capture/RecordButton.vue'
 import QuickTextBox from '@/components/capture/QuickTextBox.vue'
 import { QUICK_TAGS } from '@/data/mockNotes'
 import { useRecorder } from '@/composables/useRecorder'
 import { useNotesStore } from '@/stores/notesStore'
+import { useSpacesStore } from '@/stores/spacesStore'
 import { statusLabel } from '@/utils/formatters'
 
 const router = useRouter()
 const store = useNotesStore()
+const spacesStore = useSpacesStore()
 const recorder = useRecorder()
 
 const CUSTOM_TAGS_KEY = 'popolochkam_custom_tags'
@@ -29,8 +31,18 @@ function loadCustomTags(): string[] {
 
 const customTags = shallowRef<string[]>(loadCustomTags())
 const selectedTag = shallowRef<string | null>(null)
+const selectedSpaceId = shallowRef<string | null>(null)
 const savedBanner = shallowRef<string | null>(null)
 const inputMode = shallowRef<'voice' | 'text'>('voice')
+
+watch(
+  () => spacesStore.spaces,
+  (spaces) => {
+    if (selectedSpaceId.value && !spaces.some((s) => s.id === selectedSpaceId.value)) {
+      selectedSpaceId.value = null
+    }
+  }
+)
 
 const availableTags = computed(() => {
   const set = new Set<string>([...QUICK_TAGS, ...customTags.value, ...store.allTags])
@@ -64,7 +76,7 @@ async function handleToggleRecord() {
   }
   const audio = await recorder.stop()
   if (!audio) return
-  const created = await store.addVoiceNote(audio, selectedTag.value)
+  const created = await store.addVoiceNote(audio, selectedTag.value, selectedSpaceId.value)
   showSavedFeedback(
     store.isOffline
       ? `Сохранено офлайн (${statusLabel(created.status)})`
@@ -73,7 +85,7 @@ async function handleToggleRecord() {
 }
 
 async function handleQuickText(text: string) {
-  const created = await store.addTextNote(text, selectedTag.value)
+  const created = await store.addTextNote(text, selectedTag.value, selectedSpaceId.value)
   showSavedFeedback(
     store.isOffline
       ? `Текст сохранён офлайн (${statusLabel(created.status)})`
@@ -88,6 +100,35 @@ async function handleQuickText(text: string) {
       <div class="capture-heading">
         <h1 class="page-title">Быстрый захват</h1>
         <p class="page-subtitle">Тег по желанию</p>
+      </div>
+
+      <div
+        v-if="spacesStore.isSupported && spacesStore.spaces.length > 0"
+        class="space-picker"
+        role="group"
+        aria-label="Пространство для заметки"
+      >
+        <button
+          type="button"
+          class="space-chip"
+          :class="{ 'space-chip--active': selectedSpaceId === null }"
+          :disabled="recorder.isRecording.value"
+          @click="selectedSpaceId = null"
+        >
+          Личное
+        </button>
+        <button
+          v-for="space in spacesStore.spaces"
+          :key="space.id"
+          type="button"
+          class="space-chip"
+          :class="{ 'space-chip--active': selectedSpaceId === space.id }"
+          :disabled="recorder.isRecording.value"
+          @click="selectedSpaceId = space.id"
+        >
+          <Users :size="13" />
+          <span>{{ space.name }}</span>
+        </button>
       </div>
 
       <QuickTagPicker
@@ -215,6 +256,38 @@ async function handleQuickText(text: string) {
   margin: 4px 0 0;
   font-size: 0.9rem;
   color: var(--text-secondary);
+}
+
+.space-picker {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.space-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.space-chip--active {
+  background: var(--accent-primary-soft);
+  border-color: var(--accent-primary);
+  color: var(--accent-primary-text);
+  font-weight: 600;
+}
+
+.space-chip:disabled {
+  opacity: 0.6;
 }
 
 .saved-toast,

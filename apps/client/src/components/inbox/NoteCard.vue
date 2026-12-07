@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Calendar, CheckSquare, Mic } from 'lucide-vue-next'
+import { Calendar, CheckSquare, Mic, Users } from 'lucide-vue-next'
 import type { Note } from '@/types/note'
 import { formatDuration, formatRecordedAt, sourceLabel, statusLabel } from '@/utils/formatters'
 
@@ -57,6 +57,13 @@ const statusTone = computed(() => {
         <span v-if="note.duration_sec !== null" class="meta-duration">
           <Mic :size="12" />
           {{ formatDuration(note.duration_sec) }}
+        </span>
+        <span v-if="note.space_name" class="space-pill">
+          <Users :size="11" />
+          {{ note.space_name }}
+        </span>
+        <span v-if="note.space_id && note.created_by_label" class="meta-author">
+          · {{ note.created_by_label }}
         </span>
       </div>
 
@@ -134,6 +141,22 @@ const statusTone = computed(() => {
   align-items: center;
   gap: 3px;
   font-family: var(--font-mono);
+}
+
+.space-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: var(--radius-full);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.meta-author {
+  color: var(--text-secondary);
 }
 
 .status-pill {

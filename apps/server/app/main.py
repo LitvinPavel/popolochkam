@@ -11,7 +11,7 @@ from sqlalchemy import text
 
 from .auth import get_current_user
 from .deps import ensure_schema_initialized, get_db
-from .routers import auth_proxy, notes, profile
+from .routers import auth_proxy, notes, profile, spaces
 from .worker import launch_worker
 
 logger = logging.getLogger(__name__)
@@ -51,6 +51,11 @@ app.include_router(
 app.include_router(
     profile.router,
     prefix="/api/v1/profile",
+    dependencies=[Depends(get_current_user)],
+)
+app.include_router(
+    spaces.router,
+    prefix="/api/v1/spaces",
     dependencies=[Depends(get_current_user)],
 )
 

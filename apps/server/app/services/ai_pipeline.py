@@ -51,7 +51,10 @@ SYSTEM_PROMPT = (
     "Правила для поля target_note_id:\n"
     "- Если в блоке [EXISTING_NOTES] есть заметка и пользователь ЯВНО просит дополнить/дописать именно её "
     "(например: «Добавь в заметку про...», «Допиши к списку покупок...»), верни её UUID в target_note_id.\n"
-    "- Во всех остальных случаях или при малейшем сомнении возвращай target_note_id: null."
+    "- Во всех остальных случаях или при малейшем сомнении возвращай target_note_id: null.\n"
+    "Правила для поля target_space_id:\n"
+    "- Если в блоке [AVAILABLE_SPACES] есть общие пространства с подходящей темой или подсказкой ai_routing_hint, "
+    "и заметка явно относится к одному из них, верни его UUID в target_space_id. Иначе верни target_space_id: null."
 )
 
 
@@ -161,8 +164,21 @@ def _normalize_structured_payload(
         "ai_questions": [],
         "tags": _normalize_tags(data.get("tags"), existing_tags=existing_tags),
         "target_note_id": _normalize_target_note_id(data.get("target_note_id")),
+        "target_space_id": _normalize_target_note_id(data.get("target_space_id")),
         "due_at": _normalize_due_at(data.get("due_at")),
     }
+
+
+def _format_available_spaces_block(available_spaces: list[dict[str, Any]] | None) -> str:
+    if not available_spaces:
+        return ""
+    lines = ["[AVAILABLE_SPACES]"]
+    for sp in available_spaces[:15]:
+        sid = str(sp.get("id") or "").strip()
+        name = str(sp.get("name") or "").strip()
+        hint = str(sp.get("ai_routing_hint") or "").strip()
+        lines.append(f'- id="{sid}" | name="{name}" | ai_routing_hint="{hint}"')
+    return "\n".join(lines) + "\n\n"
 
 
 def _format_existing_notes_block(existing_notes: list[dict[str, Any]] | None) -> str:
@@ -182,17 +198,26 @@ def _build_text_prompt(
     transcript: str,
     existing_tags: list[str] | None = None,
     existing_notes: list[dict[str, Any]] | None = None,
+    available_spaces: list[dict[str, Any]] | None = None,
 ) -> str:
     tags_hint = f"Текущие теги пользователя: {', '.join(existing_tags)}.\n" if existing_tags else ""
     existing_block = _format_existing_notes_block(existing_notes)
+    spaces_block = _format_available_spaces_block(available_spaces)
     now_iso = datetime.now(timezone.utc).isoformat()
+    space_field_line = (
+        '- "target_space_id": UUID подходящего общего пространства из [AVAILABLE_SPACES], иначе null\n'
+        if available_spaces
+        else ""
+    )
     return (
         f"[CURRENT_TIME]\n{now_iso}\n\n"
+        f"{spaces_block}"
         f"{existing_block}"
         "[NOTE_INPUT]\n"
         f"{tags_hint}"
         "Проанализируй заметку и верни JSON со следующими полями:\n"
         '- "target_note_id": UUID существующей заметки из [EXISTING_NOTES], если пользователь явно просит дополнить именно её, иначе null\n'
+        f"{space_field_line}"
         '- "title": короткий заголовок до 60 символов от лица автора заметки\n'
         '- "summary": ёмкое резюме сути (1-3 предложения) от лица автора (без «У пользователя...»)\n'
         '- "action_items": массив строк с конкретными следующими шагами/пунктами списка (пустой массив, если нет)\n'
@@ -472,6 +497,7 @@ async def structure_text_with_ai(
     existing_tags: list[str] | None = None,
     custom_instructions: str | None = None,
     existing_notes: list[dict[str, Any]] | None = None,
+    available_spaces: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     auth_key = (
         os.getenv("GIGACHAT_AUTH_KEY")
@@ -487,6 +513,7 @@ async def structure_text_with_ai(
         transcript,
         existing_tags=existing_tags,
         existing_notes=existing_notes,
+        available_spaces=available_spaces,
     )
     raw = await _call_gigachat_json(
         prompt,

@@ -1,5 +1,16 @@
-import type { ActionItem, Note } from '@/types/note'
-import type { PendingQueueItem, StorageAdapter } from '@/services/storage/StorageAdapter'
+import type {
+  ActionItem,
+  Note,
+  NoteActivityItem,
+  Space,
+  SpaceInvite,
+  SpaceMember
+} from '@/types/note'
+import type {
+  PendingMutationItem,
+  PendingQueueItem,
+  StorageAdapter
+} from '@/services/storage/StorageAdapter'
 import { SyncHttpError, type SyncTransport } from './SyncQueueService'
 
 export interface NotePatchPayload {
@@ -8,6 +19,7 @@ export interface NotePatchPayload {
   tags?: string[]
   action_items?: ActionItem[]
   due_at?: string | null
+  space_id?: string | null
 }
 
 export interface UserProfilePayload {
@@ -175,6 +187,9 @@ export class ApiSyncTransport implements SyncTransport {
     if (item.hint_tag) {
       form.append('hint_tag', item.hint_tag)
     }
+    if (item.space_id) {
+      form.append('space_id', item.space_id)
+    }
     form.append('auto_structure', 'false')
 
     return this.requestJson<Note>(
@@ -198,13 +213,86 @@ export class ApiSyncTransport implements SyncTransport {
         text: item.text ?? '',
         recorded_at: item.recorded_at,
         hint_tag: item.hint_tag,
-        source: item.source
+        source: item.source,
+        space_id: item.space_id ?? null
       })
     }, 35_000)
   }
 
-  async listNotes(limit = 100, offset = 0): Promise<Note[]> {
-    return this.requestJson<Note[]>(`/notes?limit=${limit}&offset=${offset}`)
+  async applyMutation(mutation: PendingMutationItem): Promise<Note> {
+    if (mutation.kind === 'toggle_action') {
+      return this.toggleNoteAction(
+        mutation.note_id,
+        mutation.action_id,
+        Boolean(mutation.done)
+      )
+    }
+    return this.addNoteAction(
+      mutation.note_id,
+      mutation.text ?? '',
+      mutation.action_id
+    )
+  }
+
+  async addNoteAction(noteId: string, text: string, id?: string): Promise<Note> {
+    return this.requestJson<Note>(`/notes/${encodeURIComponent(noteId)}/actions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, ...(id ? { id } : {}) })
+    })
+  }
+
+  async toggleNoteAction(noteId: string, actionId: string, done: boolean): Promise<Note> {
+    return this.requestJson<Note>(
+      `/notes/${encodeURIComponent(noteId)}/actions/${encodeURIComponent(actionId)}/toggle`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ done })
+      }
+    )
+  }
+
+  async appendNoteText(noteId: string, text: string): Promise<Note> {
+    const form = new FormData()
+    form.append('text', text)
+    return this.requestJson<Note>(
+      `/notes/${encodeURIComponent(noteId)}/append`,
+      { method: 'POST', body: form },
+      35_000
+    )
+  }
+
+  async appendNoteAudio(
+    noteId: string,
+    blob: Blob,
+    mimeType?: string | null
+  ): Promise<Note> {
+    const form = new FormData()
+    const ext = extFromMime(mimeType ?? blob.type ?? null)
+    form.append('file', blob, `append-${noteId}.${ext}`)
+    return this.requestJson<Note>(
+      `/notes/${encodeURIComponent(noteId)}/append`,
+      { method: 'POST', body: form },
+      60_000
+    )
+  }
+
+  async getNoteActivity(noteId: string): Promise<NoteActivityItem[]> {
+    return this.requestJson<NoteActivityItem[]>(
+      `/notes/${encodeURIComponent(noteId)}/activity`
+    )
+  }
+
+  async listNotes(limit = 100, offset = 0, spaceId?: string | null): Promise<Note[]> {
+    const params = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset)
+    })
+    if (spaceId) {
+      params.set('space_id', spaceId)
+    }
+    return this.requestJson<Note[]>(`/notes?${params.toString()}`)
   }
 
   async getNote(noteId: string): Promise<Note> {
@@ -288,6 +376,72 @@ export class ApiSyncTransport implements SyncTransport {
       },
       body: JSON.stringify(payload)
     })
+  }
+
+  async listSpaces(): Promise<Space[]> {
+    return this.requestJson<Space[]>('/spaces')
+  }
+
+  async createSpace(name: string, aiRoutingHint = ''): Promise<Space> {
+    return this.requestJson<Space>('/spaces', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, ai_routing_hint: aiRoutingHint })
+    })
+  }
+
+  async updateSpace(
+    spaceId: string,
+    patch: { name?: string; ai_routing_hint?: string }
+  ): Promise<Space> {
+    return this.requestJson<Space>(`/spaces/${encodeURIComponent(spaceId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch)
+    })
+  }
+
+  async deleteSpace(spaceId: string): Promise<void> {
+    await this.requestJson<void>(`/spaces/${encodeURIComponent(spaceId)}`, {
+      method: 'DELETE'
+    })
+  }
+
+  async listSpaceMembers(spaceId: string): Promise<SpaceMember[]> {
+    return this.requestJson<SpaceMember[]>(
+      `/spaces/${encodeURIComponent(spaceId)}/members`
+    )
+  }
+
+  async removeSpaceMember(spaceId: string, userId: string): Promise<void> {
+    await this.requestJson<void>(
+      `/spaces/${encodeURIComponent(spaceId)}/members/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' }
+    )
+  }
+
+  async createSpaceInvite(spaceId: string, invitedEmail?: string): Promise<SpaceInvite> {
+    return this.requestJson<SpaceInvite>(
+      `/spaces/${encodeURIComponent(spaceId)}/invites`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(invitedEmail ? { invited_email: invitedEmail } : {})
+      }
+    )
+  }
+
+  async getInviteInfo(token: string): Promise<SpaceInvite> {
+    return this.requestJson<SpaceInvite>(
+      `/spaces/invites/${encodeURIComponent(token)}`
+    )
+  }
+
+  async acceptInvite(token: string): Promise<Space> {
+    return this.requestJson<Space>(
+      `/spaces/invites/${encodeURIComponent(token)}/accept`,
+      { method: 'POST' }
+    )
   }
 
   async fetchAudioBlobUrl(audioUrl: string): Promise<string | null> {

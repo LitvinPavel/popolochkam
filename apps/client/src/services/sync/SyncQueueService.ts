@@ -1,6 +1,10 @@
 // src/services/sync/SyncQueueService.ts
 import type { Note } from '@/types/note'
-import type { PendingQueueItem, StorageAdapter } from '@/services/storage/StorageAdapter'
+import type {
+  PendingMutationItem,
+  PendingQueueItem,
+  StorageAdapter
+} from '@/services/storage/StorageAdapter'
 
 /**
  * Ошибка, полученная от сервера при попытке загрузить элемент очереди.
@@ -35,6 +39,7 @@ export class SyncHttpError extends Error {
 export interface SyncTransport {
   uploadAudio(item: PendingQueueItem): Promise<Note>
   uploadText(item: PendingQueueItem): Promise<Note>
+  applyMutation?(mutation: PendingMutationItem): Promise<Note>
 }
 
 /** Хуки, позволяющие UI реагировать на процесс синхронизации */
@@ -42,6 +47,7 @@ export interface SyncQueueHooks {
   onItemUploading?: (clientId: string) => void
   onItemSynced?: (clientId: string, serverNote: Note) => void
   onItemFailed?: (clientId: string, errorMessage: string, permanent: boolean) => void
+  onMutationSynced?: (mutation: PendingMutationItem, serverNote: Note) => void
   onSyncStateChange?: (syncing: boolean) => void
 }
 
@@ -187,6 +193,47 @@ export class SyncQueueService {
               earliestNextRetry === null
                 ? nextRetryAt
                 : Math.min(earliestNextRetry, nextRetryAt)
+          }
+        }
+      }
+
+      if (this.storage.getMutations && this.transport.applyMutation) {
+        const mutations = await this.storage.getMutations()
+        for (const mut of mutations) {
+          if (mut.permanent_error && !force) continue
+          if (!force && mut.next_retry_at > currentTs) {
+            earliestNextRetry =
+              earliestNextRetry === null
+                ? mut.next_retry_at
+                : Math.min(earliestNextRetry, mut.next_retry_at)
+            continue
+          }
+          try {
+            const serverNote = await this.transport.applyMutation(mut)
+            await this.storage.removeMutation?.(mut.id)
+            this.hooks.onMutationSynced?.(mut, serverNote)
+          } catch (err) {
+            const permanent = err instanceof SyncHttpError && err.isPermanent
+            const message = err instanceof Error ? err.message : 'Ошибка синхронизации действия'
+            const nextAttempts = mut.attempts + 1
+            const delay = permanent
+              ? 0
+              : computeBackoffMs(nextAttempts, this.baseDelayMs, this.maxDelayMs, this.jitterRatio, this.random)
+            const nextRetryAt = permanent ? Number.MAX_SAFE_INTEGER : this.now() + delay
+            const updatedMut: PendingMutationItem = {
+              ...mut,
+              attempts: nextAttempts,
+              next_retry_at: nextRetryAt,
+              last_error: message,
+              permanent_error: permanent
+            }
+            await this.storage.updateMutation?.(updatedMut)
+            if (!permanent) {
+              earliestNextRetry =
+                earliestNextRetry === null
+                  ? nextRetryAt
+                  : Math.min(earliestNextRetry, nextRetryAt)
+            }
           }
         }
       }

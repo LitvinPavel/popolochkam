@@ -1,16 +1,19 @@
 <script setup lang="ts">
 import { shallowRef } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { AlertCircle, CheckCircle2, Lock, Mail } from 'lucide-vue-next'
 import AppLogo from '@/components/common/AppLogo.vue'
 import { useAuthStore } from '@/stores/authStore'
 import { useNotesStore } from '@/stores/notesStore'
+import { useSpacesStore } from '@/stores/spacesStore'
 
 type AuthMode = 'login' | 'register'
 
+const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const notesStore = useNotesStore()
+const spacesStore = useSpacesStore()
 
 const mode = shallowRef<AuthMode>('login')
 const email = shallowRef('')
@@ -33,18 +36,20 @@ async function handleSubmit() {
   }
 
   loading.value = true
+  const rawRedirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
+  const nextPath = rawRedirect.startsWith('/') ? rawRedirect : '/'
   try {
     if (mode.value === 'login') {
       await authStore.signIn(email.value, password.value)
-      await notesStore.onAuthSignedIn()
-      await router.replace('/')
+      await Promise.all([notesStore.onAuthSignedIn(), spacesStore.loadSpaces(true)])
+      await router.replace(nextPath)
     } else {
       const res = await authStore.signUp(email.value, password.value)
       if (res.needsConfirmation) {
         infoText.value = 'Аккаунт создан.'
       } else {
-        await notesStore.onAuthSignedIn()
-        await router.replace('/')
+        await Promise.all([notesStore.onAuthSignedIn(), spacesStore.loadSpaces(true)])
+        await router.replace(nextPath)
       }
     }
   } catch (err) {

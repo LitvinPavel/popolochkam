@@ -8,6 +8,7 @@ import {
   ChevronUp,
   Copy,
   Download,
+  History,
   ListChecks,
   Loader2,
   Mic,
@@ -16,15 +17,21 @@ import {
   Pencil,
   Play,
   Plus,
+  RefreshCw,
   RotateCcw,
+  Send,
   Sparkles,
+  Square,
   Trash2,
+  Users,
   X
 } from 'lucide-vue-next'
+import { useRecorder } from '@/composables/useRecorder'
 import { QUICK_TAGS } from '@/data/mockNotes'
+import type { RecordedAudio } from '@/services/audio/RecorderService'
 import type { NotePatchPayload } from '@/services/sync/ApiSyncTransport'
 import type { NoteProcessingStep } from '@/stores/notesStore'
-import type { ActionItem, Note } from '@/types/note'
+import type { ActionItem, Note, NoteActivityItem, Space } from '@/types/note'
 import {
   downloadNoteIcs,
   formatDuration,
@@ -37,14 +44,19 @@ import {
 
 interface Props {
   note: Note
+  spaces?: Space[]
   showClose?: boolean
   processingStep?: NoteProcessingStep | null
   resolveAudio?: (note: Note) => Promise<string | null>
+  loadActivity?: ((noteId: string) => Promise<NoteActivityItem[]>) | null
 }
 
 interface Emits {
   close: []
   toggleAction: [noteId: string, itemId: string]
+  addAction: [noteId: string, text: string]
+  appendNote: [noteId: string, payload: { text?: string; audio?: RecordedAudio }]
+  refreshNote: [noteId: string]
   updateNote: [noteId: string, patch: NotePatchPayload]
   transcribe: [noteId: string]
   structure: [noteId: string, tags?: string[]]
@@ -53,11 +65,15 @@ interface Emits {
 }
 
 const props = withDefaults(defineProps<Props>(), {
+  spaces: () => [],
   showClose: false,
   processingStep: null,
-  resolveAudio: undefined
+  resolveAudio: undefined,
+  loadActivity: null
 })
 const emit = defineEmits<Emits>()
+
+const appendRecorder = useRecorder()
 
 const showTranscript = shallowRef(
   props.note.status === 'transcribed' || props.note.status === 'failed'
@@ -69,11 +85,22 @@ const copiedMdToast = shallowRef(false)
 const calendarAddedToast = shallowRef(false)
 const menuOpen = shallowRef(false)
 const confirmDelete = shallowRef(false)
+const refreshing = shallowRef(false)
+
+const newActionText = shallowRef('')
+const appendText = shallowRef('')
+const appending = shallowRef(false)
+const appendError = shallowRef('')
+
+const showActivity = shallowRef(false)
+const loadingActivity = shallowRef(false)
+const activityItems = ref<NoteActivityItem[]>([])
 
 const isEditing = shallowRef(false)
 const draftTitle = shallowRef('')
 const draftSummary = shallowRef('')
 const draftTagsInput = shallowRef('')
+const draftSpaceId = shallowRef<string | null>(null)
 const draftActions = ref<ActionItem[]>([])
 
 let audioEl: HTMLAudioElement | null = null
@@ -141,6 +168,14 @@ watch(
     showTranscript.value =
       props.note.status === 'transcribed' || props.note.status === 'failed'
     isEditing.value = false
+    newActionText.value = ''
+    appendText.value = ''
+    appendError.value = ''
+    showActivity.value = false
+    activityItems.value = []
+    if (appendRecorder.isRecording.value) {
+      appendRecorder.cancel()
+    }
   }
 )
 
@@ -156,6 +191,9 @@ watch(
 onUnmounted(() => {
   resetAudioPlayer()
   clearDeleteConfirm()
+  if (appendRecorder.isRecording.value) {
+    appendRecorder.cancel()
+  }
 })
 
 function startEditing() {
@@ -163,6 +201,7 @@ function startEditing() {
   draftTitle.value = props.note.title
   draftSummary.value = props.note.summary
   draftTagsInput.value = props.note.tags.join(', ')
+  draftSpaceId.value = props.note.space_id ?? null
   draftActions.value = props.note.action_items.map((a) => ({ ...a }))
   isEditing.value = true
 }
@@ -207,9 +246,87 @@ function saveEdits() {
     title: draftTitle.value.trim() || props.note.title,
     summary: draftSummary.value.trim(),
     tags: [...new Set(tags)],
-    action_items: actionItems
+    action_items: actionItems,
+    ...(props.spaces.length > 0 ? { space_id: draftSpaceId.value } : {})
   })
   isEditing.value = false
+}
+
+function submitNewAction() {
+  const text = newActionText.value.trim()
+  if (!text) return
+  emit('addAction', props.note.id, text)
+  newActionText.value = ''
+}
+
+async function handleRefreshNote() {
+  if (refreshing.value) return
+  refreshing.value = true
+  try {
+    emit('refreshNote', props.note.id)
+    if (showActivity.value && props.loadActivity) {
+      activityItems.value = await props.loadActivity(props.note.id)
+    }
+  } finally {
+    setTimeout(() => {
+      refreshing.value = false
+    }, 450)
+  }
+}
+
+async function submitAppendText() {
+  const text = appendText.value.trim()
+  if (!text || appending.value) return
+  appending.value = true
+  appendError.value = ''
+  try {
+    emit('appendNote', props.note.id, { text })
+    appendText.value = ''
+  } catch (err) {
+    appendError.value = err instanceof Error ? err.message : 'Не удалось дополнить заметку'
+  } finally {
+    appending.value = false
+  }
+}
+
+async function toggleAppendRecord() {
+  if (!appendRecorder.isRecording.value) {
+    appendError.value = ''
+    await appendRecorder.start()
+    return
+  }
+  const audio = await appendRecorder.stop()
+  if (!audio) return
+  appending.value = true
+  try {
+    emit('appendNote', props.note.id, { audio })
+  } finally {
+    appending.value = false
+  }
+}
+
+async function toggleActivity() {
+  showActivity.value = !showActivity.value
+  if (showActivity.value && props.loadActivity && activityItems.value.length === 0) {
+    loadingActivity.value = true
+    try {
+      activityItems.value = await props.loadActivity(props.note.id)
+    } finally {
+      loadingActivity.value = false
+    }
+  }
+}
+
+function activityActionLabel(action: string): string {
+  const map: Record<string, string> = {
+    created: 'создал(а) заметку',
+    edited: 'изменил(а) заметку',
+    append: 'дополнил(а) заметку',
+    action_added: 'добавил(а) задачу',
+    action_completed: 'выполнил(а) задачу',
+    action_reopened: 'вернул(а) задачу в работу'
+  }
+  return map[action] ?? action
 }
 
 async function copyChecklist() {
@@ -312,6 +429,17 @@ function downloadMarkdown() {
         <span>{{ formatRecordedAt(note.recorded_at) }}</span>
         <span>·</span>
         <span>{{ sourceLabel(note.source) }}</span>
+        <template v-if="note.space_name">
+          <span>·</span>
+          <span class="space-badge">
+            <Users :size="11" />
+            {{ note.space_name }}
+          </span>
+        </template>
+        <template v-if="note.space_id && note.created_by_label">
+          <span>·</span>
+          <span>от {{ note.created_by_label }}</span>
+        </template>
         <span>·</span>
         <span class="status-text" :class="{ 'status-text--busy': isBusy }">
           {{ activeStatusText }}
@@ -319,6 +447,17 @@ function downloadMarkdown() {
       </div>
 
       <div class="detail-actions">
+        <button
+          v-if="!isEditing && !note.id.startsWith('local-')"
+          type="button"
+          class="action-icon-btn"
+          title="Обновить заметку с сервера"
+          aria-label="Обновить заметку"
+          @click="handleRefreshNote"
+        >
+          <RefreshCw :size="15" :class="{ 'spin-icon': refreshing }" />
+        </button>
+
         <button
           v-if="!isEditing"
           type="button"
@@ -448,6 +587,16 @@ function downloadMarkdown() {
           </div>
         </div>
 
+        <label v-if="spaces.length > 0" class="edit-field">
+          <span class="edit-label">Пространство</span>
+          <select v-model="draftSpaceId" class="edit-input">
+            <option :value="null">Личная заметка</option>
+            <option v-for="space in spaces" :key="space.id" :value="space.id">
+              {{ space.name }}
+            </option>
+          </select>
+        </label>
+
         <div class="edit-actions">
           <button type="button" class="btn-primary" @click="saveEdits">Сохранить</button>
           <button type="button" class="btn-secondary" @click="cancelEditing">Отмена</button>
@@ -524,10 +673,11 @@ function downloadMarkdown() {
       <span class="audio-duration">{{ formatDuration(note.duration_sec) }}</span>
     </div>
 
-    <div v-if="!isEditing && note.action_items.length > 0" class="detail-section">
+    <div v-if="!isEditing && (note.action_items.length > 0 || note.space_id)" class="detail-section">
       <div class="section-header-row">
         <h3 class="section-heading">Задачи</h3>
         <button
+          v-if="note.action_items.length > 0"
           type="button"
           class="inline-action-btn"
           title="Скопировать список с чекбоксами"
@@ -539,7 +689,7 @@ function downloadMarkdown() {
         </button>
       </div>
 
-      <ul class="task-list">
+      <ul v-if="note.action_items.length > 0" class="task-list">
         <li v-for="item in note.action_items" :key="item.id" class="task-row">
           <label class="task-label">
             <input
@@ -548,10 +698,71 @@ function downloadMarkdown() {
               :checked="item.done"
               @change="emit('toggleAction', note.id, item.id)"
             />
-            <span :class="{ 'task-done': item.done }">{{ item.text }}</span>
+            <span class="task-text-wrap">
+              <span :class="{ 'task-done': item.done }">{{ item.text }}</span>
+              <span
+                v-if="note.space_id && (item.completed_by_label || item.created_by_label)"
+                class="task-actor"
+              >
+                {{ item.done && item.completed_by_label ? `✓ ${item.completed_by_label}` : item.created_by_label }}
+              </span>
+            </span>
           </label>
         </li>
       </ul>
+
+      <form class="quick-add-task" @submit.prevent="submitNewAction">
+        <input
+          v-model="newActionText"
+          type="text"
+          class="quick-add-input"
+          placeholder="Добавить пункт в список…"
+          maxlength="500"
+        />
+        <button
+          type="submit"
+          class="quick-add-btn"
+          :disabled="!newActionText.trim()"
+          title="Добавить пункт"
+        >
+          <Plus :size="15" />
+        </button>
+      </form>
+    </div>
+
+    <div v-if="!isEditing && !note.id.startsWith('local-')" class="append-box">
+      <form class="append-row" @submit.prevent="submitAppendText">
+        <input
+          v-model="appendText"
+          type="text"
+          class="quick-add-input"
+          placeholder="Дополнить заметку текстом или голосом…"
+          :disabled="appending || appendRecorder.isRecording.value"
+        />
+        <button
+          type="button"
+          class="append-mic-btn"
+          :class="{ 'append-mic-btn--recording': appendRecorder.isRecording.value }"
+          :disabled="appending"
+          :title="appendRecorder.isRecording.value ? 'Остановить и добавить' : 'Надиктовать дополнение'"
+          @click="toggleAppendRecord"
+        >
+          <Square v-if="appendRecorder.isRecording.value" :size="14" />
+          <Mic v-else :size="15" />
+        </button>
+        <button
+          type="submit"
+          class="quick-add-btn"
+          :disabled="appending || appendRecorder.isRecording.value || !appendText.trim()"
+          title="Дополнить"
+        >
+          <Loader2 v-if="appending" :size="14" class="spin-icon" />
+          <Send v-else :size="14" />
+        </button>
+      </form>
+      <p v-if="appendError || appendRecorder.errorMessage.value" class="append-error">
+        {{ appendError || appendRecorder.errorMessage.value }}
+      </p>
     </div>
 
     <div v-if="!isEditing" class="quick-actions-row">
@@ -592,6 +803,34 @@ function downloadMarkdown() {
       <p v-if="showTranscript" class="transcript-body">
         {{ note.raw_transcript }}
       </p>
+    </div>
+
+    <div v-if="loadActivity !== null && !note.id.startsWith('local-')" class="detail-section">
+      <button
+        type="button"
+        class="transcript-toggle"
+        @click="toggleActivity"
+      >
+        <span class="activity-toggle-label">
+          <History :size="15" />
+          <span>История изменений</span>
+        </span>
+        <ChevronUp v-if="showActivity" :size="16" />
+        <ChevronDown v-else :size="16" />
+      </button>
+      <div v-if="showActivity" class="activity-body">
+        <div v-if="loadingActivity" class="activity-empty">Загрузка истории…</div>
+        <div v-else-if="activityItems.length === 0" class="activity-empty">Пока нет записей</div>
+        <ul v-else class="activity-list">
+          <li v-for="act in activityItems" :key="act.id" class="activity-row">
+            <span class="activity-main">
+              <strong>{{ act.user_label }}</strong> {{ activityActionLabel(act.action) }}
+              <span v-if="act.details" class="activity-details">— {{ act.details }}</span>
+            </span>
+            <span class="activity-time">{{ formatRecordedAt(act.created_at) }}</span>
+          </li>
+        </ul>
+      </div>
     </div>
   </section>
 </template>
@@ -1059,5 +1298,137 @@ function downloadMarkdown() {
   font-size: 0.875rem;
   color: var(--text-secondary);
   line-height: 1.55;
+}
+
+.space-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.task-text-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.task-actor {
+  font-size: 0.73rem;
+  color: var(--text-muted);
+}
+
+.quick-add-task,
+.append-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.quick-add-input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 0.86rem;
+}
+
+.quick-add-input:focus {
+  outline: none;
+  border-color: var(--accent-primary);
+}
+
+.quick-add-btn,
+.append-mic-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-muted);
+  color: var(--text-primary);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.quick-add-btn:disabled,
+.append-mic-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.append-mic-btn--recording {
+  border-color: var(--status-danger);
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+}
+
+.append-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.append-error {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--status-danger);
+}
+
+.activity-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.activity-body {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-muted);
+}
+
+.activity-empty {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.activity-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.activity-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.8rem;
+}
+
+.activity-main {
+  color: var(--text-secondary);
+  min-width: 0;
+}
+
+.activity-details {
+  color: var(--text-muted);
+}
+
+.activity-time {
+  flex-shrink: 0;
+  font-size: 0.72rem;
+  color: var(--text-muted);
 }
 </style>

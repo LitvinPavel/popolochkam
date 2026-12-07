@@ -8,7 +8,7 @@ authors = ["User <user@example.com>"]
 python = ">=3.12,<3.13"
 fastapi = "^0.111.0"
 uvicorn = {extras = ["standard"], version = "^0.30.0"}
-sqlalchemy = {version = "^2.0.30", extras = ["asyncpg"]}
+sqlalchemy = {version = "^2.0.30", extras = ["asyncio", "asyncpg"]}
 asyncpg = "^0.29.0"
 alembic = "^1.13.2"
 pydantic = "^2.7.1"
@@ -19,6 +19,11 @@ aiofiles = "^23.2.1"
 pytest = "^8.2.2"
 pytest-asyncio = "^0.23.7"
 httpx = "^0.27.0"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+pythonpath = ["."]
 
 [build-system]
 requires = ["poetry-core"]

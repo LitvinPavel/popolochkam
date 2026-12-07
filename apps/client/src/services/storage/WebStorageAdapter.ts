@@ -1,5 +1,5 @@
 import type { Note } from '@/types/note'
-import type { PendingQueueItem, StorageAdapter } from './StorageAdapter'
+import type { PendingMutationItem, PendingQueueItem, StorageAdapter } from './StorageAdapter'
 
 const DB_VERSION = 1
 const STORE_QUEUE = 'queue'
@@ -34,10 +34,25 @@ function toPlainNote(note: Note): Note {
     raw_transcript: note.raw_transcript,
     title: note.title,
     summary: note.summary,
-    action_items: note.action_items.map((a) => ({ id: a.id, text: a.text, done: a.done })),
+    action_items: note.action_items.map((a) => ({
+      id: a.id,
+      text: a.text,
+      done: a.done,
+      created_by: a.created_by ?? null,
+      created_by_label: a.created_by_label ?? null,
+      completed_by: a.completed_by ?? null,
+      completed_by_label: a.completed_by_label ?? null,
+      updated_at: a.updated_at ?? null
+    })),
     tags: [...note.tags],
     status: note.status,
     due_at: note.due_at ?? null,
+    space_id: note.space_id ?? null,
+    space_name: note.space_name ?? null,
+    created_by: note.created_by ?? null,
+    created_by_label: note.created_by_label ?? null,
+    updated_by: note.updated_by ?? null,
+    updated_by_label: note.updated_by_label ?? null,
     error_message: note.error_message,
     created_at: note.created_at,
     updated_at: note.updated_at
@@ -187,5 +202,40 @@ export class WebStorageAdapter implements StorageAdapter {
     const tx = db.transaction(STORE_META, 'readwrite')
     tx.objectStore(STORE_META).put({ key, value })
     await txDone(tx)
+  }
+
+  async getMutations(): Promise<PendingMutationItem[]> {
+    const list = await this.getMeta<PendingMutationItem[]>('pending_mutations_v1')
+    return Array.isArray(list) ? list : []
+  }
+
+  async enqueueMutation(item: PendingMutationItem): Promise<void> {
+    const list = await this.getMutations()
+    // Для toggle_action заменяем предыдущую неотправленную мутацию того же пункта, чтобы не плодить лишние
+    const filtered =
+      item.kind === 'toggle_action'
+        ? list.filter(
+            (m) =>
+              !(
+                m.kind === 'toggle_action' &&
+                m.note_id === item.note_id &&
+                m.action_id === item.action_id
+              )
+          )
+        : list
+    filtered.push({ ...item })
+    await this.setMeta('pending_mutations_v1', filtered)
+  }
+
+  async updateMutation(item: PendingMutationItem): Promise<void> {
+    const list = await this.getMutations()
+    const next = list.map((m) => (m.id === item.id ? { ...item } : m))
+    await this.setMeta('pending_mutations_v1', next)
+  }
+
+  async removeMutation(mutationId: string): Promise<void> {
+    const list = await this.getMutations()
+    const next = list.filter((m) => m.id !== mutationId)
+    await this.setMeta('pending_mutations_v1', next)
   }
 }

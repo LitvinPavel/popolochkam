@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Search, X } from 'lucide-vue-next'
-import type { NoteStatus } from '@/types/note'
+import { Search, Users, X } from 'lucide-vue-next'
+import type { NoteStatus, Space } from '@/types/note'
 
 export type StatusFilter = 'all' | 'pending' | 'structured' | 'failed'
 
@@ -9,6 +9,8 @@ interface Props {
   search: string
   statusFilter: StatusFilter
   tagFilter: string | null
+  spaceFilter?: string
+  spaces?: Space[]
   availableTags: string[]
   failedCount?: number
 }
@@ -17,9 +19,12 @@ interface Emits {
   'update:search': [value: string]
   'update:statusFilter': [value: StatusFilter]
   'update:tagFilter': [value: string | null]
+  'update:spaceFilter': [value: string]
 }
 
 const props = withDefaults(defineProps<Props>(), {
+  spaceFilter: 'all',
+  spaces: () => [],
   failedCount: 0
 })
 const emit = defineEmits<Emits>()
@@ -56,6 +61,36 @@ const statusOptions = computed(() => {
         @click="emit('update:search', '')"
       >
         <X :size="14" />
+      </button>
+    </div>
+
+    <div v-if="spaces.length > 0" class="chip-row chip-row--spaces" role="group" aria-label="Фильтр по пространствам">
+      <button
+        type="button"
+        class="filter-chip"
+        :class="{ 'filter-chip--active': spaceFilter === 'all' }"
+        @click="emit('update:spaceFilter', 'all')"
+      >
+        Все пространства
+      </button>
+      <button
+        type="button"
+        class="filter-chip"
+        :class="{ 'filter-chip--active': spaceFilter === 'personal' }"
+        @click="emit('update:spaceFilter', 'personal')"
+      >
+        Личные
+      </button>
+      <button
+        v-for="space in spaces"
+        :key="space.id"
+        type="button"
+        class="filter-chip filter-chip--space"
+        :class="{ 'filter-chip--active': spaceFilter === space.id }"
+        @click="emit('update:spaceFilter', space.id)"
+      >
+        <Users :size="12" />
+        <span>{{ space.name }}</span>
       </button>
     </div>
 
@@ -159,6 +194,12 @@ const statusOptions = computed(() => {
 .filter-chip--tag {
   font-size: 0.78rem;
   padding: 4px 10px;
+}
+
+.filter-chip--space {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .filter-chip--active {

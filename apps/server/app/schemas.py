@@ -9,6 +9,20 @@ class ActionItemSchema(BaseModel):
     id: str
     text: str
     done: bool = False
+    created_by: Optional[str] = None
+    created_by_label: Optional[str] = None
+    completed_by: Optional[str] = None
+    completed_by_label: Optional[str] = None
+    updated_at: Optional[datetime] = None
+
+
+class ActionCreateRequest(BaseModel):
+    id: Optional[str] = Field(None, max_length=64)
+    text: str = Field(..., min_length=1, max_length=500)
+
+
+class ActionToggleRequest(BaseModel):
+    done: bool
 
 
 class AiQuestionSchema(BaseModel):
@@ -24,6 +38,7 @@ class NoteCreateText(BaseModel):
     recorded_at: Optional[datetime] = None
     hint_tag: Optional[str] = Field(None, max_length=64)
     source: str = Field("app", max_length=16)
+    space_id: Optional[UUID] = None
 
     @model_validator(mode="after")
     def validate_text_present(self) -> "NoteCreateText":
@@ -51,6 +66,12 @@ class NoteRead(BaseModel):
     tags: list[str] = Field(default_factory=list)
     status: str
     due_at: Optional[datetime] = None
+    space_id: Optional[UUID] = None
+    space_name: Optional[str] = None
+    created_by: Optional[str] = None
+    created_by_label: Optional[str] = None
+    updated_by: Optional[str] = None
+    updated_by_label: Optional[str] = None
     error_message: Optional[str] = None
     created_at: datetime
     updated_at: datetime
@@ -62,10 +83,72 @@ class NoteUpdate(BaseModel):
     action_items: Optional[list[ActionItemSchema]] = None
     tags: Optional[list[str]] = None
     due_at: Optional[datetime] = None
+    space_id: Optional[UUID] = None
 
 
 class NoteReprocessRequest(BaseModel):
     tags: Optional[list[str]] = None
+
+
+class NoteAppendTextRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=8000)
+
+
+class NoteActivityRead(BaseModel):
+    id: UUID
+    note_id: UUID
+    user_id: Optional[str] = None
+    user_label: str
+    action: str
+    details: str
+    created_at: datetime
+
+
+class SpaceCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    ai_routing_hint: str = Field("", max_length=1000)
+
+
+class SpaceUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=120)
+    ai_routing_hint: Optional[str] = Field(None, max_length=1000)
+
+
+class SpaceMemberRead(BaseModel):
+    user_id: str
+    label: str
+    email: Optional[str] = None
+    role: str
+    joined_at: datetime
+
+
+class SpaceRead(BaseModel):
+    id: UUID
+    name: str
+    owner_id: str
+    ai_routing_hint: str = ""
+    role: str
+    member_count: int = 1
+    created_at: datetime
+
+
+class SpaceInviteCreate(BaseModel):
+    invited_email: Optional[str] = Field(None, max_length=255)
+    expires_in_hours: int = Field(168, ge=1, le=720)
+
+
+class SpaceInviteRead(BaseModel):
+    id: UUID
+    space_id: UUID
+    space_name: str
+    token: str
+    invite_path: str
+    invited_email: Optional[str] = None
+    created_by: str
+    created_by_label: str
+    expires_at: datetime
+    used_at: Optional[datetime] = None
+    already_member: bool = False
 
 
 class ProfileRead(BaseModel):

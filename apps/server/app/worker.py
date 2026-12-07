@@ -1,16 +1,18 @@
 import asyncio
+from datetime import datetime, timezone
 import logging
 import os
 from typing import Any
 from uuid import UUID
 
 import aiofiles
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .deps import AsyncSessionLocal
-from .models import Note, NoteStatus, UserProfile
+from .models import Note, NoteStatus, Space, SpaceMember, UserProfile
 from .services.ai_pipeline import structure_text_with_ai, transcribe_audio_with_ai
+from .services.spaces_service import get_user_space_ids, record_note_activity
 
 logger = logging.getLogger(__name__)
 
@@ -30,10 +32,59 @@ async def _load_custom_instructions(session: AsyncSession, user_id: str | None) 
     return None
 
 
+async def _load_available_spaces(
+    session: AsyncSession,
+    user_id: str | None,
+) -> list[dict[str, Any]]:
+    if not user_id:
+        return []
+    try:
+        rows = (
+            await session.execute(
+                select(Space.id, Space.name, Space.ai_routing_hint)
+                .join(SpaceMember, SpaceMember.space_id == Space.id)
+                .where(SpaceMember.user_id == user_id)
+                .order_by(Space.created_at.asc())
+                .limit(15)
+            )
+        ).all()
+    except Exception:
+        logger.warning("Failed to load available spaces for %s", user_id)
+        return []
+
+    return [
+        {
+            "id": str(row.id),
+            "name": row.name,
+            "ai_routing_hint": row.ai_routing_hint or "",
+        }
+        for row in rows
+    ]
+
+
+def _stamp_action_items(
+    items: list[dict[str, Any]] | None,
+    author_id: str | None,
+) -> list[dict[str, Any]]:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    stamped: list[dict[str, Any]] = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        copy = dict(item)
+        if author_id and not copy.get("created_by"):
+            copy["created_by"] = author_id
+        if not copy.get("updated_at"):
+            copy["updated_at"] = now_iso
+        stamped.append(copy)
+    return stamped
+
+
 async def _load_existing_notes_context(
     session: AsyncSession,
     user_id: str | None,
     exclude_note_id: UUID,
+    space_id: UUID | None = None,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
     stmt = (
@@ -41,8 +92,21 @@ async def _load_existing_notes_context(
         .where(Note.id != exclude_note_id)
         .where(Note.status == NoteStatus.structured.value)
     )
-    if user_id:
-        stmt = stmt.where(Note.user_id == user_id)
+    if space_id is not None:
+        stmt = stmt.where(Note.space_id == space_id)
+    elif user_id:
+        space_ids = await get_user_space_ids(session, user_id)
+        if space_ids:
+            stmt = stmt.where(
+                or_(
+                    Note.space_id.in_(space_ids),
+                    (Note.space_id.is_(None)) & (or_(Note.created_by == user_id, Note.user_id == user_id)),
+                )
+            )
+        else:
+            stmt = stmt.where(Note.space_id.is_(None)).where(
+                or_(Note.created_by == user_id, Note.user_id == user_id)
+            )
     stmt = stmt.order_by(Note.recorded_at.desc()).limit(limit)
 
     try:
@@ -111,10 +175,29 @@ async def _find_merge_target(
         return None
 
     stmt = select(Note).where(Note.id == target_uuid)
-    if source_note.user_id:
-        stmt = stmt.where(Note.user_id == source_note.user_id)
     result = await session.execute(stmt)
-    return result.scalar_one_or_none()
+    target = result.scalar_one_or_none()
+    if not target:
+        return None
+
+    actor_id = source_note.created_by or source_note.user_id
+    if target.space_id is not None:
+        if not actor_id:
+            return None
+        member = (
+            await session.execute(
+                select(SpaceMember.id).where(
+                    SpaceMember.space_id == target.space_id,
+                    SpaceMember.user_id == actor_id,
+                )
+            )
+        ).scalar_one_or_none()
+        return target if member else None
+
+    target_owner = target.created_by or target.user_id
+    if actor_id and target_owner and target_owner != actor_id:
+        return None
+    return target
 
 
 async def _merge_into_target_note(
@@ -123,6 +206,7 @@ async def _merge_into_target_note(
     target_note: Note,
     ai_result: dict[str, Any],
 ) -> Note:
+    actor_id = source_note.created_by or source_note.user_id
     addition_transcript = str(ai_result.get("raw_transcript") or source_note.raw_transcript or "").strip()
     if addition_transcript:
         base_transcript = (target_note.raw_transcript or "").strip()
@@ -138,16 +222,25 @@ async def _merge_into_target_note(
         elif addition_summary not in base_summary:
             target_note.summary = f"{base_summary}\n{addition_summary}"
 
+    stamped_incoming = _stamp_action_items(ai_result.get("action_items"), actor_id)
     target_note.action_items = _merge_dict_items(
         target_note.action_items,
-        ai_result.get("action_items"),
+        stamped_incoming,
         limit=12,
     )
     target_note.tags = _merge_tags(target_note.tags, ai_result.get("tags"), limit=8)
     if ai_result.get("due_at") is not None and target_note.due_at is None:
         target_note.due_at = ai_result["due_at"]
+    target_note.updated_by = actor_id
     target_note.status = NoteStatus.structured.value
     target_note.error_message = None
+    record_note_activity(
+        session,
+        target_note.id,
+        actor_id,
+        "append",
+        details=addition_summary or addition_transcript[:160],
+    )
 
     if source_note.audio_path and os.path.isfile(source_note.audio_path):
         try:
@@ -209,10 +302,16 @@ async def structure_note(
         if not (note.raw_transcript or "").strip():
             raise ValueError("Нет текста расшифровки для структурирования")
 
-        custom_instructions = await _load_custom_instructions(session, note.user_id)
+        actor_id = note.created_by or note.user_id
+        custom_instructions = await _load_custom_instructions(session, actor_id)
         existing_notes = (
-            await _load_existing_notes_context(session, note.user_id, note.id)
+            await _load_existing_notes_context(session, actor_id, note.id, space_id=note.space_id)
             if allow_merge
+            else []
+        )
+        available_spaces = (
+            await _load_available_spaces(session, actor_id)
+            if note.space_id is None
             else []
         )
 
@@ -221,6 +320,7 @@ async def structure_note(
             note.tags or [],
             custom_instructions=custom_instructions,
             existing_notes=existing_notes,
+            available_spaces=available_spaces,
         )
 
         if allow_merge:
@@ -232,12 +332,19 @@ async def structure_note(
             if target_note is not None:
                 return await _merge_into_target_note(session, note, target_note, ai_result)
 
+        routed_space_id = ai_result.get("target_space_id")
+        if note.space_id is None and routed_space_id:
+            allowed_space_ids = {sp["id"] for sp in available_spaces}
+            if routed_space_id in allowed_space_ids:
+                note.space_id = UUID(routed_space_id)
+
         note.title = ai_result["title"]
         note.summary = ai_result["summary"]
-        note.action_items = ai_result["action_items"]
+        note.action_items = _stamp_action_items(ai_result["action_items"], actor_id)
         note.ai_questions = []
         note.tags = ai_result["tags"]
         note.due_at = ai_result.get("due_at")
+        note.updated_by = actor_id
         note.status = NoteStatus.structured.value
         note.error_message = None
         await session.commit()
