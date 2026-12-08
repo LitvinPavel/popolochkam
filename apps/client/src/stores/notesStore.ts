@@ -1,5 +1,6 @@
 import { computed, ref, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
+import { useToast } from '@/composables/useToast'
 import { INITIAL_MOCK_NOTES } from '@/data/mockNotes'
 import type { RecordedAudio } from '@/services/audio/RecorderService'
 import type {
@@ -15,7 +16,7 @@ import { useAuthStore } from '@/stores/authStore'
 import { useSpacesStore } from '@/stores/spacesStore'
 import type { Note, NoteActivityItem, SyncHealth } from '@/types/note'
 
-export type NoteProcessingStep = 'transcribing' | 'structuring'
+export type NoteProcessingStep = 'transcribing' | 'structuring' | 'appending'
 
 const DEMO_SEED_META_KEY = 'demo_seeded_v1'
 const POLL_INTERVAL_MS = 2500
@@ -46,6 +47,7 @@ function dedupeNotes(list: Note[]): Note[] {
 export const useNotesStore = defineStore('notes', () => {
   const authStore = useAuthStore()
   const spacesStore = useSpacesStore()
+  const toast = useToast()
   const storage: StorageAdapter = new WebStorageAdapter()
 
   const configuredBaseUrl = (
@@ -65,6 +67,7 @@ export const useNotesStore = defineStore('notes', () => {
   const notes = ref<Note[]>([])
   const processingSteps = ref<Record<string, NoteProcessingStep>>({})
   const initialized = shallowRef(false)
+  const isInitialLoading = shallowRef(false)
   const browserOnline = shallowRef(typeof navigator !== 'undefined' ? navigator.onLine : true)
   const simulatedOffline = shallowRef(false)
   const isSyncing = shallowRef(false)
@@ -90,7 +93,7 @@ export const useNotesStore = defineStore('notes', () => {
       },
       onItemSynced(clientId, serverNote) {
         lastSyncError.value = null
-        // Удаляем временную local-запись (clientId) и обновляем целевую карточку, если сервер её слил
+        const wasMerged = serverNote.client_id !== clientId
         const remaining = notes.value.filter(
           (n) =>
             n.client_id !== clientId &&
@@ -110,15 +113,18 @@ export const useNotesStore = defineStore('notes', () => {
           void storage.deleteLocalAudio(clientId)
         }
 
-        // Шаг 2: сразу после получения расшифровки отправляем на структурирование в GigaChat-3-Ultra
         if (serverNote.status === 'transcribed' && apiTransport && !isOffline.value) {
+          toast.info('Расшифровка готова, обрабатываю…', 2200)
           void structureNote(serverNote.id)
+        } else if (serverNote.status === 'structured') {
+          toast.success(wasMerged ? 'Существующая заметка дополнена' : 'Заметка обработана')
         }
 
         startPollingIfNeeded()
       },
       onItemFailed(clientId, message, permanent) {
         lastSyncError.value = message
+        toast.error(message)
         const target = notes.value.find((n) => n.client_id === clientId)
         if (target) {
           target.status = permanent ? 'failed' : 'pending_sync'
@@ -312,12 +318,15 @@ export const useNotesStore = defineStore('notes', () => {
     notes.value = dedupeNotes(notes.value)
 
     if (apiTransport && !isOffline.value && authStore.isAuthenticated) {
+      isInitialLoading.value = true
       try {
         const serverNotes = await apiTransport.listNotes()
         notes.value = mergeNotesWithQueue(serverNotes, queue)
         await storage.saveCachedNotes(notes.value)
       } catch {
         // Сервер может ещё просыпаться — остаёмся на кэше + очереди
+      } finally {
+        isInitialLoading.value = false
       }
     }
 
@@ -362,6 +371,7 @@ export const useNotesStore = defineStore('notes', () => {
 
   function handleOnline() {
     browserOnline.value = true
+    toast.info('Соединение восстановлено', 2200)
     if (!isOffline.value) {
       void syncQueue.flush(false)
       startPollingIfNeeded()
@@ -370,6 +380,7 @@ export const useNotesStore = defineStore('notes', () => {
 
   function handleOffline() {
     browserOnline.value = false
+    toast.info('Нет сети — работаем локально', 2500)
     syncQueue.clearScheduledRetry()
     stopPolling()
   }
@@ -418,7 +429,10 @@ export const useNotesStore = defineStore('notes', () => {
     await storage.enqueue(queueItem)
 
     if (!isOffline.value) {
+      toast.info('Запись отправлена на расшифровку…', 2500)
       void syncQueue.flush(true)
+    } else {
+      toast.info('Запись сохранена офлайн')
     }
     return note
   }
@@ -456,7 +470,10 @@ export const useNotesStore = defineStore('notes', () => {
     await storage.enqueue(queueItem)
 
     if (!isOffline.value) {
+      toast.info('Заметка отправляется на обработку…', 2200)
       void syncQueue.flush(true)
+    } else {
+      toast.info('Текст сохранён офлайн')
     }
     return note
   }
@@ -532,8 +549,9 @@ export const useNotesStore = defineStore('notes', () => {
         notes.value[idx] = updated
         void storage.upsertCachedNote(updated)
       }
-    } catch {
-      // Локальные изменения уже сохранены в IndexedDB
+      toast.success('Изменения сохранены', 2200)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Не удалось сохранить изменения на сервере')
     }
   }
 
@@ -551,6 +569,7 @@ export const useNotesStore = defineStore('notes', () => {
     item.updated_at = nowIso
     note.updated_at = nowIso
     void storage.upsertCachedNote(note)
+    toast.info(nextDone ? 'Задача выполнена' : 'Задача возвращена в работу', 1800)
 
     if (apiTransport && !note.id.startsWith('local-')) {
       const mutation: PendingMutationItem = {
@@ -594,6 +613,7 @@ export const useNotesStore = defineStore('notes', () => {
     })
     note.updated_at = nowIso
     void storage.upsertCachedNote(note)
+    toast.success('Задача добавлена', 2000)
 
     if (apiTransport && !note.id.startsWith('local-')) {
       const mutation: PendingMutationItem = {
@@ -620,23 +640,38 @@ export const useNotesStore = defineStore('notes', () => {
     noteId: string,
     payload: { text?: string; audio?: RecordedAudio }
   ): Promise<Note | null> {
-    if (!apiTransport || isOffline.value || noteId.startsWith('local-')) return null
-    const updated = payload.audio
-      ? await apiTransport.appendNoteAudio(
-          noteId,
-          payload.audio.blob,
-          payload.audio.mimeType
-        )
-      : await apiTransport.appendNoteText(noteId, (payload.text ?? '').trim())
-
-    const idx = notes.value.findIndex((n) => n.id === noteId)
-    if (idx !== -1) {
-      notes.value[idx] = updated
-    } else {
-      notes.value = dedupeNotes([updated, ...notes.value])
+    if (!apiTransport || isOffline.value || noteId.startsWith('local-')) {
+      toast.error('Дополнение доступно при подключении к серверу')
+      return null
     }
-    await storage.upsertCachedNote(updated)
-    return updated
+    if (processingSteps.value[noteId]) return null
+
+    processingSteps.value[noteId] = 'appending'
+    try {
+      const updated = payload.audio
+        ? await apiTransport.appendNoteAudio(
+            noteId,
+            payload.audio.blob,
+            payload.audio.mimeType
+          )
+        : await apiTransport.appendNoteText(noteId, (payload.text ?? '').trim())
+
+      const idx = notes.value.findIndex((n) => n.id === noteId)
+      if (idx !== -1) {
+        notes.value[idx] = updated
+      } else {
+        notes.value = dedupeNotes([updated, ...notes.value])
+      }
+      await storage.upsertCachedNote(updated)
+      toast.success('Заметка дополнена')
+      return updated
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Не удалось дополнить заметку'
+      toast.error(msg)
+      throw err
+    } finally {
+      delete processingSteps.value[noteId]
+    }
   }
 
   async function refreshSingleNote(noteId: string): Promise<Note | null> {
@@ -713,11 +748,13 @@ export const useNotesStore = defineStore('notes', () => {
       )
       notes.value = dedupeNotes([updated, ...remaining])
       await storage.saveCachedNotes(notes.value)
+      toast.success('Аудио расшифровано')
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Не удалось расшифровать аудио'
       note.status = 'failed'
-      note.error_message =
-        err instanceof Error ? err.message : 'Не удалось расшифровать аудио'
+      note.error_message = msg
       await storage.upsertCachedNote(note)
+      toast.error(msg)
     } finally {
       delete processingSteps.value[noteId]
     }
@@ -764,12 +801,14 @@ export const useNotesStore = defineStore('notes', () => {
       ) {
         void storage.deleteLocalAudio(note.client_id)
       }
+      toast.success('Заметка структурирована')
       startPollingIfNeeded()
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Не удалось обработать заметку'
       note.status = 'failed'
-      note.error_message =
-        err instanceof Error ? err.message : 'Не удалось структурировать через GigaChat'
+      note.error_message = msg
       await storage.upsertCachedNote(note)
+      toast.error(msg)
     } finally {
       delete processingSteps.value[noteId]
     }
@@ -808,12 +847,14 @@ export const useNotesStore = defineStore('notes', () => {
         }
       }
     }
+    toast.info('Заметка удалена', 2200)
   }
 
   return {
     notes,
     sortedNotes,
     processingSteps,
+    isInitialLoading,
     isOffline,
     simulatedOffline,
     isSyncing,

@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
-import { Inbox, LogOut, Mic, Moon, Sun, User } from 'lucide-vue-next'
+import { computed, ref } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { Bell, CheckCheck, Inbox, LogOut, Mic, Moon, Sun, User } from 'lucide-vue-next'
 import AppLogo from '@/components/common/AppLogo.vue'
 import SyncBadge from '@/components/common/SyncBadge.vue'
-import type { SyncHealth } from '@/types/note'
 import type { ThemeMode } from '@/composables/useTheme'
+import { useNotificationsStore } from '@/stores/notificationsStore'
+import { useSpacesStore } from '@/stores/spacesStore'
+import type { SyncHealth } from '@/types/note'
+import { formatRecordedAt } from '@/utils/formatters'
 
 interface Props {
   health: SyncHealth
@@ -26,12 +29,48 @@ const props = defineProps<Props>()
 const emit = defineEmits<Emits>()
 
 const route = useRoute()
+const router = useRouter()
+const notificationsStore = useNotificationsStore()
+const spacesStore = useSpacesStore()
+
+const notifOpen = ref(false)
+
+const showBell = computed(
+  () =>
+    route.path !== '/login' &&
+    (spacesStore.spaces.length > 0 || notificationsStore.items.length > 0)
+)
 
 const navItems = computed(() => [
   { to: '/', label: 'Запись', icon: Mic, badge: 0 },
   { to: '/inbox', label: 'Полочки', icon: Inbox, badge: props.pendingCount },
   { to: '/profile', label: 'Профиль', icon: User, badge: 0 }
 ])
+
+function actionLabel(action: string): string {
+  switch (action) {
+    case 'created':
+      return 'добавил(а) заметку'
+    case 'append':
+      return 'дополнил(а) заметку'
+    case 'edited':
+      return 'изменил(а) заметку'
+    case 'action_added':
+      return 'добавил(а) задачу'
+    case 'action_completed':
+      return 'выполнил(а) задачу'
+    case 'action_reopened':
+      return 'вернул(а) задачу в работу'
+    default:
+      return 'обновил(а) заметку'
+  }
+}
+
+function handleNotificationClick(id: string, noteId: string) {
+  notificationsStore.markRead(id)
+  notifOpen.value = false
+  void router.push({ path: '/inbox', query: { note: noteId } })
+}
 </script>
 
 <template>
@@ -65,6 +104,62 @@ const navItems = computed(() => [
           compact
           @sync-click="emit('syncNow')"
         />
+
+        <div v-if="showBell" class="notif-wrap">
+          <button
+            type="button"
+            class="icon-btn notif-btn"
+            title="Уведомления совместных пространств"
+            aria-label="Уведомления"
+            :aria-expanded="notifOpen"
+            @click="notifOpen = !notifOpen"
+          >
+            <Bell :size="16" />
+            <span v-if="notificationsStore.unreadCount > 0" class="notif-badge">
+              {{ notificationsStore.unreadCount > 9 ? '9+' : notificationsStore.unreadCount }}
+            </span>
+          </button>
+
+          <div v-if="notifOpen" class="notif-popover" role="dialog" aria-label="Уведомления">
+            <div class="notif-header">
+              <span class="notif-title">События в пространствах</span>
+              <button
+                v-if="notificationsStore.unreadCount > 0"
+                type="button"
+                class="notif-read-all"
+                @click="notificationsStore.markAllRead()"
+              >
+                <CheckCheck :size="14" />
+                <span>Прочитать все</span>
+              </button>
+            </div>
+
+            <div v-if="notificationsStore.items.length === 0" class="notif-empty">
+              Пока нет событий от других участников.
+            </div>
+
+            <ul v-else class="notif-list">
+              <li v-for="item in notificationsStore.items" :key="item.id">
+                <button
+                  type="button"
+                  class="notif-item"
+                  :class="{ 'notif-item--unread': notificationsStore.isUnread(item.id) }"
+                  @click="handleNotificationClick(item.id, item.note_id)"
+                >
+                  <div class="notif-item-top">
+                    <span class="notif-space">{{ item.space_name }}</span>
+                    <span class="notif-time">{{ formatRecordedAt(item.created_at) }}</span>
+                  </div>
+                  <div class="notif-item-body">
+                    <strong>{{ item.user_label }}</strong> {{ actionLabel(item.action) }}
+                    «{{ item.note_title }}»
+                  </div>
+                  <div v-if="item.details" class="notif-item-details">{{ item.details }}</div>
+                </button>
+              </li>
+            </ul>
+          </div>
+        </div>
 
         <button
           type="button"
@@ -209,6 +304,138 @@ const navItems = computed(() => [
 .icon-btn:disabled {
   opacity: 0.65;
   cursor: wait;
+}
+
+.notif-wrap {
+  position: relative;
+}
+
+.notif-btn {
+  position: relative;
+}
+
+.notif-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: var(--radius-full);
+  background: var(--accent-record);
+  color: #fff;
+  font-size: 0.65rem;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+}
+
+.notif-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 50;
+  width: min(340px, calc(100vw - 24px));
+  max-height: 420px;
+  overflow-y: auto;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+}
+
+.notif-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.notif-title {
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.notif-read-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: var(--accent-primary-text);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.notif-empty {
+  padding: 20px 14px;
+  text-align: center;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.notif-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.notif-item {
+  width: 100%;
+  text-align: left;
+  padding: 9px 10px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.notif-item:hover {
+  background: var(--bg-surface-hover);
+}
+
+.notif-item--unread {
+  background: var(--accent-primary-soft);
+}
+
+.notif-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.72rem;
+}
+
+.notif-space {
+  font-weight: 600;
+  color: var(--accent-primary-text);
+}
+
+.notif-time {
+  color: var(--text-muted);
+}
+
+.notif-item-body {
+  font-size: 0.83rem;
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+
+.notif-item-details {
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .desktop-only-btn {

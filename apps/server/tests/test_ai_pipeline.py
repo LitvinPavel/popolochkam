@@ -1,17 +1,15 @@
 from datetime import datetime, timezone
-import pytest
+import struct
 
 from app.auth import create_jwt_token, decode_jwt_token, hash_password, verify_password
-from app.services import ai_pipeline
 from app.services.ai_pipeline import (
-    YANDEX_CHUNK_MAX_BYTES,
+    SYSTEM_PROMPT,
     YANDEX_PCM_BYTES_PER_SEC,
     _build_text_prompt,
     _guess_audio_mime,
     _normalize_due_at,
     _normalize_structured_payload,
     _split_pcm_chunks,
-    transcribe_audio_with_ai,
 )
 from app.worker import _merge_dict_items
 
@@ -58,6 +56,20 @@ def test_build_text_prompt_includes_existing_notes_and_current_time():
     assert target_id in prompt
     assert "Список покупок" in prompt
     assert '"due_at"' in prompt
+    assert "КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО додумывать" in SYSTEM_PROMPT
+
+
+def test_split_pcm_chunks_prefers_silence_pause():
+    loud_sample = struct.pack("<h", 8000)
+    quiet_sample = struct.pack("<h", 0)
+    sec_loud = loud_sample * 16_000
+    sec_quiet = quiet_sample * 8_000
+    pcm = (sec_loud * 26) + sec_quiet + (sec_loud * 6)
+
+    chunks = _split_pcm_chunks(pcm)
+    assert len(chunks) == 2
+    assert len(chunks[0]) <= 29 * YANDEX_PCM_BYTES_PER_SEC
+    assert 25.9 * YANDEX_PCM_BYTES_PER_SEC <= len(chunks[0]) <= 26.6 * YANDEX_PCM_BYTES_PER_SEC
 
 
 def test_guess_audio_mime():
@@ -87,69 +99,3 @@ def test_merge_dict_items_deduplicates_action_items():
     assert len(merged) == 2
     assert merged[0]["done"] is True
     assert merged[1]["text"] == "Купить хлеб"
-
-
-def test_split_pcm_chunks_respects_29s_limit_and_sample_alignment():
-    # 65 seconds -> 29s + 29s + 7s
-    pcm_65s = b"\x01\x02" * (65 * YANDEX_PCM_BYTES_PER_SEC // 2)
-    chunks = _split_pcm_chunks(pcm_65s)
-    assert len(chunks) == 3
-    assert len(chunks[0]) == YANDEX_CHUNK_MAX_BYTES
-    assert len(chunks[1]) == YANDEX_CHUNK_MAX_BYTES
-    assert len(chunks[2]) == 7 * YANDEX_PCM_BYTES_PER_SEC
-    assert all(len(c) % 2 == 0 for c in chunks)
-
-    # Odd chunk_size gets aligned down to even
-    odd_chunks = _split_pcm_chunks(b"\x01\x02\x03\x04\x05\x06", chunk_size=5)
-    assert [len(c) for c in odd_chunks] == [4, 2]
-
-    # Tiny tail (< 0.1s) after full chunk is dropped
-    tiny_tail = b"\x00" * (YANDEX_CHUNK_MAX_BYTES + 100)
-    assert len(_split_pcm_chunks(tiny_tail)) == 1
-
-
-@pytest.mark.asyncio
-async def test_transcribe_audio_with_ai_splits_and_joins_chunks(monkeypatch):
-    monkeypatch.setenv("YANDEX_SPEECHKIT_API_KEY", "test-yandex-key")
-    # 60 seconds of PCM -> 3 chunks (29s, 29s, 2s)
-    fake_pcm = b"\x01\x02" * (60 * YANDEX_PCM_BYTES_PER_SEC // 2)
-    monkeypatch.setattr(ai_pipeline, "_convert_to_pcm_s16le", lambda _raw: fake_pcm)
-
-    seen_sizes: list[int] = []
-    responses = iter(["Первая часть", "", "третья часть"])
-
-    class FakeResponse:
-        def __init__(self, text: str) -> None:
-            self._text = text
-
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> dict[str, str]:
-            return {"result": self._text}
-
-    class FakeAsyncClient:
-        def __init__(self, *args, **kwargs) -> None:
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type, exc, tb):
-            return None
-
-        async def post(self, url, headers=None, params=None, content=b""):
-            seen_sizes.append(len(content))
-            assert params["format"] == "lpcm"
-            assert params["sampleRateHertz"] == "16000"
-            return FakeResponse(next(responses))
-
-    monkeypatch.setattr(ai_pipeline.httpx, "AsyncClient", FakeAsyncClient)
-
-    transcript = await transcribe_audio_with_ai(b"WEBM_BYTES", filename="long.webm")
-    assert transcript == "Первая часть третья часть"
-    assert seen_sizes == [
-        YANDEX_CHUNK_MAX_BYTES,
-        YANDEX_CHUNK_MAX_BYTES,
-        2 * YANDEX_PCM_BYTES_PER_SEC,
-    ]

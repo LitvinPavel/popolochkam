@@ -1,18 +1,25 @@
 <script setup lang="ts">
 import { shallowRef } from 'vue'
-import { Send } from 'lucide-vue-next'
+import { Loader2, Send } from 'lucide-vue-next'
+
+interface Props {
+  disabled?: boolean
+}
 
 interface Emits {
   submit: [text: string]
 }
 
+const props = withDefaults(defineProps<Props>(), {
+  disabled: false
+})
 const emit = defineEmits<Emits>()
 
 const draft = shallowRef('')
 
 function handleSend() {
   const value = draft.value.trim()
-  if (!value) return
+  if (!value || props.disabled) return
   emit('submit', value)
   draft.value = ''
 }
@@ -25,6 +32,7 @@ function handleSend() {
         v-model="draft"
         class="text-input"
         rows="5"
+        :disabled="disabled"
         placeholder="Текст заметки, задачи или идеи…"
         autofocus
         @keydown.meta.enter.prevent="handleSend"
@@ -35,10 +43,11 @@ function handleSend() {
         <button
           type="submit"
           class="btn-send"
-          :disabled="!draft.trim()"
+          :disabled="disabled || !draft.trim()"
         >
-          <Send :size="15" />
-          <span>Сохранить</span>
+          <Loader2 v-if="disabled" :size="15" class="spin-icon" />
+          <Send v-else :size="15" />
+          <span>{{ disabled ? 'Сохранение…' : 'Сохранить' }}</span>
         </button>
       </div>
     </form>
@@ -105,5 +114,15 @@ function handleSend() {
   background: var(--bg-surface-muted);
   color: var(--text-muted);
   cursor: not-allowed;
+}
+
+.spin-icon {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 </style>

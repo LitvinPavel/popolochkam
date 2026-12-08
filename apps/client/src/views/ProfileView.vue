@@ -1,11 +1,25 @@
 <script setup lang="ts">
-import { computed, onMounted, shallowRef } from 'vue'
+import { computed, onMounted, ref, shallowRef } from 'vue'
 import { useRouter } from 'vue-router'
-import { Check, LogOut, Moon, RefreshCw, Sparkles, Sun, User } from 'lucide-vue-next'
+import {
+  Check,
+  Copy,
+  Link2,
+  Loader2,
+  LogOut,
+  Moon,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Sun,
+  Trash2,
+  User,
+  Users
+} from 'lucide-vue-next'
 import SyncBadge from '@/components/common/SyncBadge.vue'
-import SpacesSection from '@/components/profile/SpacesSection.vue'
 import { usePwaUpdate } from '@/composables/usePwaUpdate'
 import { useTheme } from '@/composables/useTheme'
+import { useToast } from '@/composables/useToast'
 import { ApiSyncTransport } from '@/services/sync/ApiSyncTransport'
 import { useAuthStore } from '@/stores/authStore'
 import { useNotesStore } from '@/stores/notesStore'
@@ -15,6 +29,7 @@ const router = useRouter()
 const authStore = useAuthStore()
 const notesStore = useNotesStore()
 const spacesStore = useSpacesStore()
+const toast = useToast()
 const { theme, setTheme } = useTheme()
 const { isUpdating, applyUpdateAndClearCache } = usePwaUpdate()
 
@@ -27,6 +42,13 @@ const loadFailed = shallowRef(false)
 const saving = shallowRef(false)
 const savedOk = shallowRef(false)
 const errorText = shallowRef<string | null>(null)
+
+const newSpaceName = shallowRef('')
+const newSpaceHint = shallowRef('')
+const creatingSpace = shallowRef(false)
+const expandedSpaceId = shallowRef<string | null>(null)
+const inviteUrls = ref<Record<string, string>>({})
+const busySpaceAction = ref<Record<string, boolean>>({})
 
 const isDirty = computed(
   () =>
@@ -98,6 +120,7 @@ async function saveProfile() {
     initialInstructions.value = payload.ai_instructions
     initialEnabled.value = payload.ai_instructions_enabled
     savedOk.value = true
+    toast.success('Инструкции сохранены')
     setTimeout(() => {
       savedOk.value = false
     }, 2000)
@@ -112,13 +135,106 @@ async function saveProfile() {
     initialInstructions.value = updated.ai_instructions.trim()
     initialEnabled.value = updated.ai_instructions_enabled
     savedOk.value = true
+    toast.success('Инструкции сохранены')
     setTimeout(() => {
       savedOk.value = false
     }, 2000)
   } catch (err) {
-    errorText.value = err instanceof Error ? err.message : 'Не удалось сохранить инструкции'
+    const msg = err instanceof Error ? err.message : 'Не удалось сохранить инструкции'
+    errorText.value = msg
+    toast.error(msg)
   } finally {
     saving.value = false
+  }
+}
+
+async function handleCreateSpace() {
+  const name = newSpaceName.value.trim()
+  if (!name || creatingSpace.value) return
+  creatingSpace.value = true
+  try {
+    const created = await spacesStore.createSpace(name, newSpaceHint.value.trim())
+    newSpaceName.value = ''
+    newSpaceHint.value = ''
+    if (created) {
+      expandedSpaceId.value = created.id
+      await spacesStore.loadMembers(created.id)
+      toast.success(`Пространство «${created.name}» создано`)
+    }
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Не удалось создать пространство')
+  } finally {
+    creatingSpace.value = false
+  }
+}
+
+async function toggleSpaceDetails(spaceId: string) {
+  if (expandedSpaceId.value === spaceId) {
+    expandedSpaceId.value = null
+    return
+  }
+  expandedSpaceId.value = spaceId
+  if (!spacesStore.membersBySpace[spaceId]) {
+    busySpaceAction.value = { ...busySpaceAction.value, [spaceId]: true }
+    try {
+      await spacesStore.loadMembers(spaceId)
+    } catch {
+      toast.error('Не удалось загрузить участников')
+    } finally {
+      busySpaceAction.value = { ...busySpaceAction.value, [spaceId]: false }
+    }
+  }
+}
+
+async function handleGenerateInvite(spaceId: string) {
+  busySpaceAction.value = { ...busySpaceAction.value, [spaceId]: true }
+  try {
+    const invite = await spacesStore.createInvite(spaceId)
+    if (invite) {
+      const origin = typeof window !== 'undefined' ? window.location.origin : ''
+      const fullUrl = `${origin}${invite.invite_path}`
+      inviteUrls.value = { ...inviteUrls.value, [spaceId]: fullUrl }
+      await navigator.clipboard?.writeText(fullUrl)
+      toast.success('Ссылка-приглашение скопирована')
+    }
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Не удалось создать приглашение')
+  } finally {
+    busySpaceAction.value = { ...busySpaceAction.value, [spaceId]: false }
+  }
+}
+
+async function handleCopyInvite(spaceId: string) {
+  const url = inviteUrls.value[spaceId]
+  if (!url) return
+  await navigator.clipboard?.writeText(url)
+  toast.success('Ссылка скопирована')
+}
+
+async function handleRemoveMember(spaceId: string, userId: string) {
+  busySpaceAction.value = { ...busySpaceAction.value, [spaceId]: true }
+  try {
+    await spacesStore.removeMember(spaceId, userId)
+    toast.info('Участник удалён из пространства')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Не удалось удалить участника')
+  } finally {
+    busySpaceAction.value = { ...busySpaceAction.value, [spaceId]: false }
+  }
+}
+
+async function handleDeleteSpace(spaceId: string, name: string) {
+  busySpaceAction.value = { ...busySpaceAction.value, [spaceId]: true }
+  try {
+    await spacesStore.deleteSpace(spaceId)
+    if (expandedSpaceId.value === spaceId) {
+      expandedSpaceId.value = null
+    }
+    toast.info(`Пространство «${name}» удалено`)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Не удалось удалить пространство')
+  } finally {
+    busySpaceAction.value = { ...busySpaceAction.value, [spaceId]: false }
   }
 }
 
@@ -136,7 +252,9 @@ async function handleLogout() {
 
 onMounted(() => {
   void loadProfile()
-  void spacesStore.loadSpaces()
+  if (spacesStore.isSupported && authStore.isAuthenticated) {
+    void spacesStore.loadSpaces()
+  }
 })
 </script>
 
@@ -219,7 +337,148 @@ onMounted(() => {
       </div>
     </section>
 
-    <SpacesSection v-if="spacesStore.isSupported && authStore.isAuthenticated" />
+    <section v-if="spacesStore.isSupported && authStore.isAuthenticated" class="profile-card">
+      <header class="card-header">
+        <div class="card-title-row">
+          <Users :size="18" class="accent-icon" />
+          <div>
+            <h2 class="card-title">Общие пространства</h2>
+            <p class="card-subtitle">
+              Совместные списки и заметки с семьёй или командой по ссылке-приглашению
+            </p>
+          </div>
+        </div>
+      </header>
+
+      <form class="space-create-form" @submit.prevent="handleCreateSpace">
+        <input
+          v-model="newSpaceName"
+          type="text"
+          class="space-input"
+          maxlength="120"
+          placeholder="Название пространства (например: Семья)"
+          required
+        />
+        <input
+          v-model="newSpaceHint"
+          type="text"
+          class="space-input"
+          maxlength="300"
+          placeholder="Подсказка для AI (по желанию: покупки, дом, дети)"
+        />
+        <button
+          type="submit"
+          class="btn-primary space-create-btn"
+          :disabled="creatingSpace || !newSpaceName.trim()"
+        >
+          <Loader2 v-if="creatingSpace" :size="15" class="spin-icon" />
+          <Plus v-else :size="15" />
+          <span>{{ creatingSpace ? 'Создание…' : 'Создать пространство' }}</span>
+        </button>
+      </form>
+
+      <div v-if="spacesStore.loading" class="spaces-loading">
+        <Loader2 :size="16" class="spin-icon" />
+        <span>Загружаем пространства…</span>
+      </div>
+
+      <div v-else-if="spacesStore.spaces.length === 0" class="spaces-empty">
+        Пока нет общих пространств — создайте первое или перейдите по ссылке-приглашению.
+      </div>
+
+      <div v-else class="spaces-list">
+        <article v-for="space in spacesStore.spaces" :key="space.id" class="space-item">
+          <div class="space-item-top">
+            <div>
+              <h3 class="space-name">{{ space.name }}</h3>
+              <p class="space-meta">
+                Участников: {{ space.member_count }} ·
+                {{ space.role === 'owner' ? 'Владелец' : 'Участник' }}
+                <template v-if="space.ai_routing_hint">
+                  · {{ space.ai_routing_hint }}
+                </template>
+              </p>
+            </div>
+            <button
+              type="button"
+              class="btn-outline"
+              @click="toggleSpaceDetails(space.id)"
+            >
+              {{ expandedSpaceId === space.id ? 'Скрыть' : 'Управление' }}
+            </button>
+          </div>
+
+          <div v-if="expandedSpaceId === space.id" class="space-details">
+            <div v-if="space.role === 'owner'" class="space-invite-row">
+              <button
+                type="button"
+                class="btn-outline"
+                :disabled="busySpaceAction[space.id]"
+                @click="handleGenerateInvite(space.id)"
+              >
+                <Loader2 v-if="busySpaceAction[space.id]" :size="14" class="spin-icon" />
+                <Link2 v-else :size="14" />
+                <span>Создать и скопировать приглашение</span>
+              </button>
+
+              <div v-if="inviteUrls[space.id]" class="invite-url-box">
+                <input
+                  :value="inviteUrls[space.id]"
+                  type="text"
+                  readonly
+                  class="invite-url-input"
+                />
+                <button
+                  type="button"
+                  class="btn-outline"
+                  @click="handleCopyInvite(space.id)"
+                >
+                  <Copy :size="14" />
+                </button>
+              </div>
+            </div>
+
+            <div class="members-block">
+              <span class="account-label">Участники</span>
+              <ul class="members-list">
+                <li
+                  v-for="m in spacesStore.membersBySpace[space.id] ?? []"
+                  :key="m.user_id"
+                  class="member-row"
+                >
+                  <span>
+                    <strong>{{ m.label }}</strong>
+                    <span v-if="m.email" class="member-email"> ({{ m.email }})</span>
+                    · {{ m.role === 'owner' ? 'Владелец' : 'Участник' }}
+                  </span>
+                  <button
+                    v-if="m.role !== 'owner' && (space.role === 'owner' || m.user_id === authStore.userId)"
+                    type="button"
+                    class="btn-outline btn-outline--danger"
+                    :disabled="busySpaceAction[space.id]"
+                    @click="handleRemoveMember(space.id, m.user_id)"
+                  >
+                    {{ m.user_id === authStore.userId ? 'Выйти' : 'Удалить' }}
+                  </button>
+                </li>
+              </ul>
+            </div>
+
+            <div v-if="space.role === 'owner'" class="space-danger-row">
+              <button
+                type="button"
+                class="btn-outline btn-outline--danger"
+                :disabled="busySpaceAction[space.id]"
+                @click="handleDeleteSpace(space.id, space.name)"
+              >
+                <Trash2 :size="14" />
+                <span>Удалить пространство</span>
+              </button>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
 
     <section class="profile-card">
       <header class="card-header card-header--between">
@@ -381,6 +640,134 @@ onMounted(() => {
 .account-email {
   font-size: 0.95rem;
   font-weight: 500;
+}
+
+.space-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.space-input {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  font-size: 0.9rem;
+}
+
+.space-create-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  align-self: flex-start;
+}
+
+.spaces-loading,
+.spaces-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.86rem;
+  color: var(--text-muted);
+}
+
+.spaces-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.space-item {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.space-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.space-name {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 600;
+}
+
+.space-meta {
+  margin: 2px 0 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.space-details {
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.space-invite-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.invite-url-box {
+  display: flex;
+  gap: 6px;
+}
+
+.invite-url-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 0.82rem;
+}
+
+.members-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.members-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.member-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.85rem;
+}
+
+.member-email {
+  color: var(--text-muted);
+}
+
+.space-danger-row {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .btn-outline {

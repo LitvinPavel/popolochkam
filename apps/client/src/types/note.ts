@@ -88,4 +88,17 @@ export interface NoteActivityItem {
   created_at: string
 }
 
+export interface SpaceNotification {
+  id: string
+  note_id: string
+  note_title: string
+  space_id: string
+  space_name: string
+  user_id?: string | null
+  user_label: string
+  action: string
+  details: string
+  created_at: string
+}
+
 export type SyncHealth = 'synced' | 'syncing' | 'offline' | 'pending' | 'error'

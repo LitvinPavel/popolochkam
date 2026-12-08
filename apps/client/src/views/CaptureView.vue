@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, shallowRef, watch } from 'vue'
+import { computed, shallowRef } from 'vue'
 import { useRouter } from 'vue-router'
 import { AlertCircle, ArrowRight, CheckCircle2, Keyboard, Mic, Users } from 'lucide-vue-next'
 import QuickTagPicker from '@/components/capture/QuickTagPicker.vue'
@@ -33,16 +33,8 @@ const customTags = shallowRef<string[]>(loadCustomTags())
 const selectedTag = shallowRef<string | null>(null)
 const selectedSpaceId = shallowRef<string | null>(null)
 const savedBanner = shallowRef<string | null>(null)
+const isSubmitting = shallowRef(false)
 const inputMode = shallowRef<'voice' | 'text'>('voice')
-
-watch(
-  () => spacesStore.spaces,
-  (spaces) => {
-    if (selectedSpaceId.value && !spaces.some((s) => s.id === selectedSpaceId.value)) {
-      selectedSpaceId.value = null
-    }
-  }
-)
 
 const availableTags = computed(() => {
   const set = new Set<string>([...QUICK_TAGS, ...customTags.value, ...store.allTags])
@@ -76,21 +68,31 @@ async function handleToggleRecord() {
   }
   const audio = await recorder.stop()
   if (!audio) return
-  const created = await store.addVoiceNote(audio, selectedTag.value, selectedSpaceId.value)
-  showSavedFeedback(
-    store.isOffline
-      ? `Сохранено офлайн (${statusLabel(created.status)})`
-      : 'Запись сохранена и отправляется…'
-  )
+  isSubmitting.value = true
+  try {
+    const created = await store.addVoiceNote(audio, selectedTag.value, selectedSpaceId.value)
+    showSavedFeedback(
+      store.isOffline
+        ? `Сохранено офлайн (${statusLabel(created.status)})`
+        : 'Запись сохранена и отправляется…'
+    )
+  } finally {
+    isSubmitting.value = false
+  }
 }
 
 async function handleQuickText(text: string) {
-  const created = await store.addTextNote(text, selectedTag.value, selectedSpaceId.value)
-  showSavedFeedback(
-    store.isOffline
-      ? `Текст сохранён офлайн (${statusLabel(created.status)})`
-      : 'Заметка сохранена и отправляется…'
-  )
+  isSubmitting.value = true
+  try {
+    const created = await store.addTextNote(text, selectedTag.value, selectedSpaceId.value)
+    showSavedFeedback(
+      store.isOffline
+        ? `Текст сохранён офлайн (${statusLabel(created.status)})`
+        : 'Заметка сохранена и отправляется…'
+    )
+  } finally {
+    isSubmitting.value = false
+  }
 }
 </script>
 
@@ -102,8 +104,16 @@ async function handleQuickText(text: string) {
         <p class="page-subtitle">Тег по желанию</p>
       </div>
 
+      <QuickTagPicker
+        :tags="availableTags"
+        :selected-tag="selectedTag"
+        :disabled="recorder.isRecording.value || isSubmitting"
+        @select="selectedTag = $event"
+        @add-tag="handleAddCustomTag"
+      />
+
       <div
-        v-if="spacesStore.isSupported && spacesStore.spaces.length > 0"
+        v-if="spacesStore.spaces.length > 0"
         class="space-picker"
         role="group"
         aria-label="Пространство для заметки"
@@ -112,7 +122,6 @@ async function handleQuickText(text: string) {
           type="button"
           class="space-chip"
           :class="{ 'space-chip--active': selectedSpaceId === null }"
-          :disabled="recorder.isRecording.value"
           @click="selectedSpaceId = null"
         >
           Личное
@@ -123,21 +132,12 @@ async function handleQuickText(text: string) {
           type="button"
           class="space-chip"
           :class="{ 'space-chip--active': selectedSpaceId === space.id }"
-          :disabled="recorder.isRecording.value"
           @click="selectedSpaceId = space.id"
         >
-          <Users :size="13" />
+          <Users :size="12" />
           <span>{{ space.name }}</span>
         </button>
       </div>
-
-      <QuickTagPicker
-        :tags="availableTags"
-        :selected-tag="selectedTag"
-        :disabled="recorder.isRecording.value"
-        @select="selectedTag = $event"
-        @add-tag="handleAddCustomTag"
-      />
 
       <div v-if="recorder.errorMessage.value" class="error-toast" role="alert">
         <AlertCircle :size="16" />
@@ -190,7 +190,7 @@ async function handleQuickText(text: string) {
         @cancel="recorder.cancel()"
       />
 
-      <QuickTextBox v-else @submit="handleQuickText" />
+      <QuickTextBox v-else :disabled="isSubmitting" @submit="handleQuickText" />
     </section>
 
     <section v-if="recentNotes.length > 0 && !recorder.isRecording.value" class="recent-strip">
@@ -238,7 +238,7 @@ async function handleQuickText(text: string) {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
 }
 
 .capture-heading {
@@ -259,35 +259,38 @@ async function handleQuickText(text: string) {
 }
 
 .space-picker {
+  width: 100%;
   display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
+  align-items: center;
   gap: 6px;
-  max-width: 100%;
+  overflow-x: auto;
+  padding: 2px 4px;
+  scrollbar-width: none;
+}
+
+.space-picker::-webkit-scrollbar {
+  display: none;
 }
 
 .space-chip {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 5px 12px;
+  padding: 4px 10px;
   border-radius: var(--radius-full);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-secondary);
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   font-weight: 500;
 }
 
 .space-chip--active {
-  background: var(--accent-primary-soft);
   border-color: var(--accent-primary);
+  background: var(--accent-primary-soft);
   color: var(--accent-primary-text);
   font-weight: 600;
-}
-
-.space-chip:disabled {
-  opacity: 0.6;
 }
 
 .saved-toast,

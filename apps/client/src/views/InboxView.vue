@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { Loader2, Users } from 'lucide-vue-next'
 import InboxFilters, { type StatusFilter } from '@/components/inbox/InboxFilters.vue'
 import NoteCard from '@/components/inbox/NoteCard.vue'
 import NoteDetailPanel from '@/components/inbox/NoteDetailPanel.vue'
-import type { RecordedAudio } from '@/services/audio/RecorderService'
 import { useNotesStore } from '@/stores/notesStore'
 import { useSpacesStore } from '@/stores/spacesStore'
 import { pluralizeNotes } from '@/utils/formatters'
@@ -16,7 +16,7 @@ const spacesStore = useSpacesStore()
 const search = shallowRef('')
 const statusFilter = shallowRef<StatusFilter>('all')
 const tagFilter = shallowRef<string | null>(null)
-const spaceFilter = shallowRef<string>('all')
+const spaceFilter = shallowRef<'all' | 'personal' | string>('all')
 const selectedId = shallowRef<string | null>(null)
 const mobileDetailOpen = shallowRef(false)
 
@@ -51,6 +51,7 @@ const filteredNotes = computed(() => {
     ) {
       return false
     }
+
     if (statusFilter.value === 'structured' && note.status !== 'structured') return false
     if (statusFilter.value === 'failed' && note.status !== 'failed') return false
     if (
@@ -66,6 +67,7 @@ const filteredNotes = computed(() => {
         note.title,
         note.summary,
         note.raw_transcript ?? '',
+        note.space_name ?? '',
         ...note.tags
       ]
         .join(' ')
@@ -107,13 +109,6 @@ function handleDelete(noteId: string) {
     selectedId.value = null
   }
 }
-
-async function handleAppendNote(
-  noteId: string,
-  payload: { text?: string; audio?: RecordedAudio }
-) {
-  await store.appendToNote(noteId, payload)
-}
 </script>
 
 <template>
@@ -125,19 +120,61 @@ async function handleAppendNote(
           {{ filteredNotes.length }} {{ pluralizeNotes(filteredNotes.length) }}
         </p>
       </div>
+      <span v-if="store.isInitialLoading" class="loading-pill">
+        <Loader2 :size="14" class="spin-icon" />
+        <span>Загрузка…</span>
+      </span>
+    </div>
+
+    <div
+      v-if="spacesStore.spaces.length > 0"
+      class="space-tabs"
+      role="tablist"
+      aria-label="Фильтр по пространствам"
+    >
+      <button
+        type="button"
+        class="space-tab"
+        :class="{ 'space-tab--active': spaceFilter === 'all' }"
+        @click="spaceFilter = 'all'"
+      >
+        Все
+      </button>
+      <button
+        type="button"
+        class="space-tab"
+        :class="{ 'space-tab--active': spaceFilter === 'personal' }"
+        @click="spaceFilter = 'personal'"
+      >
+        Личное
+      </button>
+      <button
+        v-for="space in spacesStore.spaces"
+        :key="space.id"
+        type="button"
+        class="space-tab"
+        :class="{ 'space-tab--active': spaceFilter === space.id }"
+        @click="spaceFilter = space.id"
+      >
+        <Users :size="13" />
+        <span>{{ space.name }}</span>
+      </button>
     </div>
 
     <InboxFilters
       v-model:search="search"
       v-model:status-filter="statusFilter"
       v-model:tag-filter="tagFilter"
-      v-model:space-filter="spaceFilter"
-      :spaces="spacesStore.spaces"
       :available-tags="store.allTags"
       :failed-count="failedCount"
     />
 
-    <div v-if="filteredNotes.length === 0" class="empty-state">
+    <div v-if="store.isInitialLoading && filteredNotes.length === 0" class="empty-state">
+      <Loader2 :size="22" class="spin-icon" />
+      <p class="empty-title">Загружаем заметки…</p>
+    </div>
+
+    <div v-else-if="filteredNotes.length === 0" class="empty-state">
       <p class="empty-title">Ничего не найдено</p>
       <p class="empty-subtitle">
         {{
@@ -170,14 +207,11 @@ async function handleAppendNote(
       <div v-if="selectedNote" class="detail-desktop">
         <NoteDetailPanel
           :note="selectedNote"
-          :spaces="spacesStore.spaces"
           :processing-step="store.processingSteps[selectedNote.id] ?? null"
           :resolve-audio="store.getPlayableAudioUrl"
-          :load-activity="store.fetchNoteActivity"
           @toggle-action="store.toggleActionItem"
           @add-action="store.addActionItem"
-          @append-note="handleAppendNote"
-          @refresh-note="store.refreshSingleNote"
+          @append="store.appendToNote"
           @update-note="store.updateNoteFields"
           @transcribe="store.transcribeNote"
           @structure="store.structureNote"
@@ -195,16 +229,13 @@ async function handleAppendNote(
       <div class="mobile-sheet">
         <NoteDetailPanel
           :note="selectedNote"
-          :spaces="spacesStore.spaces"
           :processing-step="store.processingSteps[selectedNote.id] ?? null"
           :resolve-audio="store.getPlayableAudioUrl"
-          :load-activity="store.fetchNoteActivity"
           show-close
           @close="mobileDetailOpen = false"
           @toggle-action="store.toggleActionItem"
           @add-action="store.addActionItem"
-          @append-note="handleAppendNote"
-          @refresh-note="store.refreshSingleNote"
+          @append="store.appendToNote"
           @update-note="store.updateNoteFields"
           @transcribe="store.transcribeNote"
           @structure="store.structureNote"
@@ -223,13 +254,14 @@ async function handleAppendNote(
   padding: 20px 16px 32px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
 .inbox-header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
+  gap: 12px;
 }
 
 .page-title {
@@ -243,6 +275,51 @@ async function handleAppendNote(
   margin: 2px 0 0;
   font-size: 0.875rem;
   color: var(--text-muted);
+}
+
+.loading-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+  background: var(--bg-surface-muted);
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+}
+
+.space-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+
+.space-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.space-tab {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+  font-weight: 500;
+}
+
+.space-tab--active {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+  font-weight: 600;
 }
 
 .inbox-split {
@@ -314,6 +391,16 @@ async function handleAppendNote(
   max-height: 86dvh;
   overflow-y: auto;
   border-radius: var(--radius-lg);
+}
+
+.spin-icon {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 @media (min-width: 960px) {

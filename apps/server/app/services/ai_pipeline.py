@@ -39,13 +39,18 @@ SYSTEM_PROMPT = (
     "Ты — ассистент приложения «По полочкам», который превращает голосовые и текстовые заметки "
     "в структурированные карточки Second Brain на русском языке.\n"
     "Отвечай строго валидным JSON без markdown-обёрток.\n"
+    "СТРОГИЕ ПРАВИЛА ТОЧНОСТИ (АНТИ-ГАЛЛЮЦИНАЦИИ):\n"
+    "- Опирайся ТОЛЬКО на факты, имена, даты и действия, которые явно присутствуют в тексте заметки.\n"
+    "- КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО додумывать, дописывать или выдумывать дополнительные задачи, детали, имена или сроки, которых автор не озвучивал.\n"
+    "- Блок [USER_PROFILE_INSTRUCTIONS] используй ТОЛЬКО для понимания терминов, сокращений и выбора тегов; НИКОГДА не копируй примеры или задачи из профиля в результат.\n"
+    "- В массив action_items добавляй только те конкретные действия/поручения, которые прямо сформулированы в тексте заметки (иначе возвращай []).\n"
     "Правила для title и summary:\n"
     "- Пиши от первого лица (от лица автора заметки) или в лаконичной форме собственных мыслей/задач автора.\n"
     "- ЗАПРЕЩЕНО писать от третьего лица («У пользователя...», «Пользователь хочет...», «Автор отмечает...»).\n"
-    "- Сохраняй живой смысл и намерение автора, делая формулировки грамотными и структурированными.\n"
+    "- Сохраняй живой смысл и намерение автора, делая формулировки точными и без искажений.\n"
     "- Если исходный текст короткий (меньше ~20 слов) или представляет собой только список задач/напоминание без дополнительного контекста, НЕ пиши «воду» и не пересказывай заголовок другими словами — верни summary: \"\".\n"
     "Правила для поля due_at:\n"
-    "- Если в заметке упоминается конкретная дата или время для встречи, события или напоминания "
+    "- Если в заметке явно упоминается дата или время для встречи, события или напоминания "
     "(например: «завтра в 15:00», «в пятницу утром», «25 декабря в 10:30»), верни ISO 8601 timestamp "
     "с часовым поясом (ориентируйся на [CURRENT_TIME]). Иначе верни null.\n"
     "Правила для поля target_note_id:\n"
@@ -341,6 +346,40 @@ def _convert_to_pcm_s16le(audio_bytes: bytes) -> bytes:
     return proc.stdout
 
 
+def _find_silence_split_offset(
+    pcm_bytes: bytes,
+    start: int,
+    max_end: int,
+    min_end: int,
+) -> int:
+    """Find the quietest 20ms frame inside [min_end, max_end] to avoid cutting mid-word."""
+    frame_bytes = 640  # 20ms at 16kHz mono s16le (320 samples * 2 bytes)
+    search_start = max(start + frame_bytes, min_end)
+    search_start -= search_start % 2
+    search_end = min(len(pcm_bytes), max_end)
+    search_end -= search_end % 2
+    if search_end - search_start < frame_bytes:
+        return search_end
+
+    best_pos = search_end
+    best_energy: float | None = None
+    samples = memoryview(pcm_bytes).cast("h")
+    sample_step = frame_bytes // 2
+
+    pos = search_start
+    while pos + frame_bytes <= search_end:
+        s_idx = pos // 2
+        frame = samples[s_idx : s_idx + sample_step]
+        energy = sum(abs(v) for v in frame) / sample_step
+        if best_energy is None or energy < best_energy:
+            best_energy = energy
+            best_pos = pos + (frame_bytes // 2)
+        pos += frame_bytes
+
+    best_pos -= best_pos % 2
+    return max(search_start, min(search_end, best_pos))
+
+
 def _split_pcm_chunks(
     pcm_bytes: bytes,
     chunk_size: int = YANDEX_CHUNK_MAX_BYTES,
@@ -348,12 +387,34 @@ def _split_pcm_chunks(
     if not pcm_bytes:
         return []
     aligned_chunk_size = max(2, chunk_size - (chunk_size % 2))
-    chunks = [
-        pcm_bytes[offset : offset + aligned_chunk_size]
-        for offset in range(0, len(pcm_bytes), aligned_chunk_size)
-    ]
-    if len(chunks) > 1 and len(chunks[-1]) < YANDEX_MIN_TAIL_BYTES:
-        chunks.pop()
+    # Search for a quiet pause in the last 5 seconds of each <=29s window
+    min_window_bytes = max(
+        aligned_chunk_size // 2,
+        aligned_chunk_size - 5 * YANDEX_PCM_BYTES_PER_SEC,
+    )
+    chunks: list[bytes] = []
+    offset = 0
+    total = len(pcm_bytes)
+
+    while offset < total:
+        remaining = total - offset
+        if remaining <= aligned_chunk_size:
+            tail = pcm_bytes[offset:]
+            if not chunks or len(tail) >= YANDEX_MIN_TAIL_BYTES:
+                chunks.append(tail)
+            break
+
+        split_at = _find_silence_split_offset(
+            pcm_bytes,
+            start=offset,
+            max_end=offset + aligned_chunk_size,
+            min_end=offset + min_window_bytes,
+        )
+        if split_at <= offset:
+            split_at = offset + aligned_chunk_size
+        chunks.append(pcm_bytes[offset:split_at])
+        offset = split_at
+
     return chunks
 
 
@@ -466,7 +527,7 @@ async def _call_gigachat_json(
     }
     payload = {
         "model": model,
-        "temperature": 0.2,
+        "temperature": 0.05,
         "messages": [
             {"role": "system", "content": _build_system_prompt(custom_instructions)},
             {"role": "user", "content": prompt},

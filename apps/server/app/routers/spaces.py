@@ -4,23 +4,25 @@ from datetime import datetime, timedelta, timezone
 import secrets
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import AuthUser, get_current_user
 from ..deps import get_db
-from ..models import Space, SpaceInvite, SpaceMember, User
+from ..models import Note, NoteActivity, Space, SpaceInvite, SpaceMember, User
 from ..schemas import (
     SpaceCreate,
     SpaceInviteCreate,
     SpaceInviteRead,
     SpaceMemberRead,
+    SpaceNotificationRead,
     SpaceRead,
     SpaceUpdate,
 )
 from ..services.spaces_service import (
     format_user_label,
+    get_user_space_ids,
     require_space_membership,
     resolve_user_labels,
 )
@@ -99,6 +101,53 @@ async def list_spaces(
             created_at=space.created_at,
         )
         for space, role in rows
+    ]
+
+
+@router.get("/notifications", response_model=list[SpaceNotificationRead])
+async def list_space_notifications(
+    limit: int = Query(30, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
+):
+    if not current_user.user_id:
+        return []
+
+    space_ids = await get_user_space_ids(db, current_user.user_id)
+    if not space_ids:
+        return []
+
+    stmt = (
+        select(NoteActivity, Note.title, Note.space_id, Space.name)
+        .join(Note, Note.id == NoteActivity.note_id)
+        .join(Space, Space.id == Note.space_id)
+        .where(Note.space_id.in_(space_ids))
+        .where(
+            (NoteActivity.user_id.is_(None))
+            | (NoteActivity.user_id != current_user.user_id)
+        )
+        .order_by(NoteActivity.created_at.desc())
+        .limit(limit)
+    )
+    rows = (await db.execute(stmt)).all()
+    if not rows:
+        return []
+
+    labels = await resolve_user_labels(db, [act.user_id for act, _, _, _ in rows])
+    return [
+        SpaceNotificationRead(
+            id=act.id,
+            note_id=act.note_id,
+            note_title=note_title or "Заметка",
+            space_id=space_id,
+            space_name=space_name or "Общее пространство",
+            user_id=act.user_id,
+            user_label=labels.get(act.user_id or "", format_user_label(None, act.user_id)),
+            action=act.action,
+            details=act.details or "",
+            created_at=act.created_at,
+        )
+        for act, note_title, space_id, space_name in rows
     ]
 
 

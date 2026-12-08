@@ -151,6 +151,19 @@ class SpaceInviteRead(BaseModel):
     already_member: bool = False
 
 
+class SpaceNotificationRead(BaseModel):
+    id: UUID
+    note_id: UUID
+    note_title: str
+    space_id: UUID
+    space_name: str
+    user_id: Optional[str] = None
+    user_label: str
+    action: str
+    details: str
+    created_at: datetime
+
+
 class ProfileRead(BaseModel):
     ai_instructions: str = ""
     ai_instructions_enabled: bool = True

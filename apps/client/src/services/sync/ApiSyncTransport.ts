@@ -4,7 +4,8 @@ import type {
   NoteActivityItem,
   Space,
   SpaceInvite,
-  SpaceMember
+  SpaceMember,
+  SpaceNotification
 } from '@/types/note'
 import type {
   PendingMutationItem,
@@ -442,6 +443,10 @@ export class ApiSyncTransport implements SyncTransport {
       `/spaces/invites/${encodeURIComponent(token)}/accept`,
       { method: 'POST' }
     )
+  }
+
+  async listSpaceNotifications(limit = 30): Promise<SpaceNotification[]> {
+    return this.requestJson<SpaceNotification[]>(`/spaces/notifications?limit=${limit}`)
   }
 
   async fetchAudioBlobUrl(audioUrl: string): Promise<string | null> {

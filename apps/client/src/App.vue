@@ -2,12 +2,15 @@
 import { onMounted } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { RefreshCw } from 'lucide-vue-next'
+import ToastContainer from '@/components/common/ToastContainer.vue'
 import AppHeader from '@/components/layout/AppHeader.vue'
 import MobileNav from '@/components/layout/MobileNav.vue'
 import { usePwaUpdate } from '@/composables/usePwaUpdate'
 import { useTheme } from '@/composables/useTheme'
+import { useToast } from '@/composables/useToast'
 import { useAuthStore } from '@/stores/authStore'
 import { useNotesStore } from '@/stores/notesStore'
+import { useNotificationsStore } from '@/stores/notificationsStore'
 import { useSpacesStore } from '@/stores/spacesStore'
 
 const route = useRoute()
@@ -15,16 +18,34 @@ const router = useRouter()
 const authStore = useAuthStore()
 const store = useNotesStore()
 const spacesStore = useSpacesStore()
+const notificationsStore = useNotificationsStore()
+const toast = useToast()
 const { theme, toggleTheme } = useTheme()
 const { needRefresh, isUpdating, checkForUpdate, applyUpdateAndClearCache } = usePwaUpdate()
 
 onMounted(async () => {
   await authStore.init()
-  await Promise.all([store.init(), spacesStore.loadSpaces()])
+  await Promise.all([
+    store.init(),
+    spacesStore.loadSpaces(),
+    notificationsStore.loadNotifications()
+  ])
+  if (authStore.isAuthenticated) {
+    notificationsStore.startPolling()
+  }
 })
 
 async function handleSyncOnly() {
-  await Promise.all([store.triggerSyncNow(), spacesStore.loadSpaces(true)])
+  await Promise.all([
+    store.triggerSyncNow(),
+    spacesStore.loadSpaces(true),
+    notificationsStore.loadNotifications()
+  ])
+  if (store.lastSyncError) {
+    toast.error(`Ошибка синхронизации: ${store.lastSyncError}`)
+  } else {
+    toast.success('Заметки синхронизированы')
+  }
   void checkForUpdate()
 }
 
@@ -32,6 +53,7 @@ async function handleLogout() {
   await authStore.signOut()
   await store.onAuthSignedOut()
   spacesStore.reset()
+  notificationsStore.reset()
   await router.replace('/login')
 }
 </script>
@@ -66,6 +88,8 @@ async function handleLogout() {
     <div class="app-content">
       <RouterView />
     </div>
+
+    <ToastContainer />
 
     <MobileNav
       v-if="route.path !== '/login' && authStore.isAuthenticated"

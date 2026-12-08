@@ -54,16 +54,16 @@ const statusTone = computed(() => {
         <span class="meta-time">{{ formatRecordedAt(note.recorded_at) }}</span>
         <span class="meta-dot" aria-hidden="true">·</span>
         <span class="meta-source">{{ sourceLabel(note.source) }}</span>
-        <span v-if="note.duration_sec !== null" class="meta-duration">
-          <Mic :size="12" />
-          {{ formatDuration(note.duration_sec) }}
-        </span>
         <span v-if="note.space_name" class="space-pill">
           <Users :size="11" />
           {{ note.space_name }}
         </span>
         <span v-if="note.space_id && note.created_by_label" class="meta-author">
           · {{ note.created_by_label }}
+        </span>
+        <span v-if="note.duration_sec !== null" class="meta-duration">
+          <Mic :size="12" />
+          {{ formatDuration(note.duration_sec) }}
         </span>
       </div>
 
@@ -136,13 +136,6 @@ const statusTone = computed(() => {
   color: var(--text-muted);
 }
 
-.meta-duration {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  font-family: var(--font-mono);
-}
-
 .space-pill {
   display: inline-flex;
   align-items: center;
@@ -157,6 +150,13 @@ const statusTone = computed(() => {
 
 .meta-author {
   color: var(--text-secondary);
+}
+
+.meta-duration {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: var(--font-mono);
 }
 
 .status-pill {
