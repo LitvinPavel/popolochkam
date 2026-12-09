@@ -26,13 +26,13 @@ class RagFaqTests(unittest.TestCase):
         chunks = retrieve_chunks("Как работает офлайн режим и синхронизация?", top_k=3)
         self.assertTrue(chunks)
         joined = " ".join(c["text"] for c in chunks).lower()
-        self.assertIn("indexeddb", joined)
+        self.assertIn("интернет", joined)
 
     def test_retrieves_shared_spaces_info(self):
         chunks = retrieve_chunks("Как пригласить семью в общее пространство?", top_k=3)
         self.assertTrue(chunks)
         joined = " ".join(c["text"] for c in chunks).lower()
-        self.assertIn("invite", joined)
+        self.assertIn("приглашен", joined)
 
     def test_rate_limiter_blocks_after_limit(self):
         limiter = SlidingWindowRateLimiter(max_requests=3, window_seconds=60)

@@ -1,29 +1,29 @@
 <script setup lang="ts">
 import { RouterLink } from 'vue-router'
-import { ArrowRight, Mic, Sparkles, Users, WifiOff } from 'lucide-vue-next'
+import { ArrowRight, ListChecks, Mic, Users, WifiOff } from 'lucide-vue-next'
 import AppLogo from '@/components/common/AppLogo.vue'
 import FaqAssistant from '@/components/common/FaqAssistant.vue'
 
 const FEATURES = [
   {
     icon: Mic,
-    title: 'Голос и текст в одно касание',
-    text: 'Надиктуйте мысль на ходу — даже длинные записи аккуратно нарежутся по паузам и превратятся в чёткую карточку.'
+    title: 'Свободная речь вместо скучных форм',
+    text: 'Говорите как думаете — хоть длинным потоком мыслей. Не нужно выбирать папки и заполнять поля вручную: запись сама превратится в понятную карточку с заголовком, списком дел и датой.'
   },
   {
     icon: WifiOff,
-    title: 'Работает без интернета',
-    text: 'Заметки сохраняются локально в браузере и автоматически улетают на сервер, как только возвращается связь.'
+    title: 'Не теряет мысли даже без интернета',
+    text: 'Записывайте в метро, в самолёте или за городом. Всё надёжно сохранится на вашем устройстве и автоматически отправится, как только появится связь.'
   },
   {
-    icon: Sparkles,
-    title: 'AI без лишних выдумок',
-    text: 'Yandex SpeechKit + GigaChat-3-Ultra выделяют суть, задачи, теги и сроки, опираясь только на ваши слова.'
+    icon: ListChecks,
+    title: 'Помнит за вас и дополняет старое',
+    text: 'Скажите «добавь молоко в список покупок» — и новый пункт попадёт прямо в нужную заметку, а не потеряется среди десятков новых записей.'
   },
   {
     icon: Users,
-    title: 'Общие пространства',
-    text: 'Делитесь списками покупок и задачами с семьёй или командой по ссылке-приглашению с историей действий.'
+    title: 'Общие списки с семьёй и близкими',
+    text: 'Создайте общее пространство для дома, поездок или работы и отправьте ссылку близким. Каждый сможет отмечать выполненные дела и видеть обновления.'
   }
 ]
 </script>
@@ -33,13 +33,13 @@ const FEATURES = [
     <section class="hero-card">
       <div class="hero-badge">
         <AppLogo :size="36" />
-        <span class="hero-badge-text">Second Brain · Голос и заметки</span>
+        <span class="hero-badge-text">По полочкам · Умные заметки</span>
       </div>
 
-      <h1 class="hero-title">Говорите свободно — AI разложит мысли по полочкам</h1>
+      <h1 class="hero-title">Надиктуйте мысль на бегу — получите готовый список дел</h1>
       <p class="hero-subtitle">
-        Фиксируйте идеи, поручения и списки голосом или текстом. Приложение расшифрует запись,
-        выделит задачи, подберёт теги и сохранит всё даже в офлайне.
+        Не нужно ничего раскладывать вручную. Просто запишите голос или пару строк текста, а
+        приложение само расшифрует речь, выделит главное, соберёт задачи и напомнит о важном.
       </p>
 
       <div class="hero-actions">
@@ -63,18 +63,8 @@ const FEATURES = [
       </article>
     </section>
 
-    <section class="faq-section">
-      <header class="faq-section-head">
-        <Sparkles :size="18" class="faq-head-icon" />
-        <div>
-          <h2 class="faq-section-title">Спросите помощника о «По полочкам»</h2>
-          <p class="faq-section-subtitle">
-            Отвечает на основе базы знаний приложения: о возможностях, офлайне, AI и общих пространствах
-          </p>
-        </div>
-      </header>
-
-      <FaqAssistant />
+    <section class="faq-section" aria-label="Вопросы и ответы">
+      <FaqAssistant variant="embedded" />
     </section>
   </main>
 </template>
@@ -213,38 +203,8 @@ const FEATURES = [
 }
 
 .faq-section {
-  padding: 20px;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  box-shadow: var(--shadow-sm);
   display: flex;
   flex-direction: column;
-  gap: 14px;
-}
-
-.faq-section-head {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-}
-
-.faq-head-icon {
-  color: var(--accent-primary);
-  margin-top: 2px;
-  flex-shrink: 0;
-}
-
-.faq-section-title {
-  margin: 0;
-  font-size: 1.08rem;
-  font-weight: 700;
-}
-
-.faq-section-subtitle {
-  margin: 2px 0 0;
-  font-size: 0.84rem;
-  color: var(--text-secondary);
 }
 
 @media (max-width: 520px) {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { Inbox, Mic, Settings } from 'lucide-vue-next'
+import { useSettingsDrawer } from '@/composables/useSettingsDrawer'
 
 interface Props {
   pendingCount: number
@@ -9,29 +9,45 @@ interface Props {
 
 const props = defineProps<Props>()
 const route = useRoute()
-
-const tabs = computed(() => [
-  { to: '/', label: 'Запись', icon: Mic, badge: 0 },
-  { to: '/inbox', label: 'Полочки', icon: Inbox, badge: props.pendingCount },
-  { to: '/settings', label: 'Настройки', icon: Settings, badge: 0 }
-])
+const { open: openSettingsDrawer } = useSettingsDrawer()
 </script>
 
 <template>
   <nav class="mobile-nav" aria-label="Нижняя навигация">
     <RouterLink
-      v-for="tab in tabs"
-      :key="tab.to"
-      :to="tab.to"
+      to="/"
       class="mobile-tab"
-      :class="{ 'mobile-tab--active': route.path === tab.to }"
+      :class="{ 'mobile-tab--active': route.path === '/' }"
     >
       <span class="tab-icon-wrap">
-        <component :is="tab.icon" :size="20" />
-        <span v-if="tab.badge > 0" class="tab-badge">{{ tab.badge }}</span>
+        <Mic :size="20" />
       </span>
-      <span class="tab-label">{{ tab.label }}</span>
+      <span class="tab-label">Запись</span>
     </RouterLink>
+
+    <RouterLink
+      to="/inbox"
+      class="mobile-tab"
+      :class="{ 'mobile-tab--active': route.path === '/inbox' }"
+    >
+      <span class="tab-icon-wrap">
+        <Inbox :size="20" />
+        <span v-if="props.pendingCount > 0" class="tab-badge">{{ props.pendingCount }}</span>
+      </span>
+      <span class="tab-label">Полочки</span>
+    </RouterLink>
+
+    <button
+      type="button"
+      class="mobile-tab mobile-tab-btn"
+      :class="{ 'mobile-tab--active': route.path.startsWith('/settings') }"
+      @click="openSettingsDrawer()"
+    >
+      <span class="tab-icon-wrap">
+        <Settings :size="20" />
+      </span>
+      <span class="tab-label">Настройки</span>
+    </button>
   </nav>
 </template>
 
@@ -63,6 +79,11 @@ const tabs = computed(() => [
   font-size: 0.72rem;
   font-weight: 500;
   border-radius: var(--radius-md);
+}
+
+.mobile-tab-btn {
+  border: none;
+  background: transparent;
 }
 
 .mobile-tab--active {

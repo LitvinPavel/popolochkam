@@ -4,6 +4,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { Bell, CheckCheck, Inbox, LogOut, Mic, Moon, Settings, Sun } from 'lucide-vue-next'
 import AppLogo from '@/components/common/AppLogo.vue'
 import SyncBadge from '@/components/common/SyncBadge.vue'
+import { useSettingsDrawer } from '@/composables/useSettingsDrawer'
 import type { ThemeMode } from '@/composables/useTheme'
 import { useNotificationsStore } from '@/stores/notificationsStore'
 import { useSpacesStore } from '@/stores/spacesStore'
@@ -32,6 +33,7 @@ const route = useRoute()
 const router = useRouter()
 const notificationsStore = useNotificationsStore()
 const spacesStore = useSpacesStore()
+const { open: openSettingsDrawer } = useSettingsDrawer()
 
 const notifOpen = ref(false)
 
@@ -45,10 +47,9 @@ const showBell = computed(
     (spacesStore.spaces.length > 0 || notificationsStore.items.length > 0)
 )
 
-const navItems = computed(() => [
+const navLinks = computed(() => [
   { to: '/', label: 'Запись', icon: Mic, badge: 0 },
-  { to: '/inbox', label: 'Полочки', icon: Inbox, badge: props.pendingCount },
-  { to: '/settings', label: 'Настройки', icon: Settings, badge: 0 }
+  { to: '/inbox', label: 'Полочки', icon: Inbox, badge: props.pendingCount }
 ])
 
 function actionLabel(action: string): string {
@@ -87,7 +88,7 @@ function handleNotificationClick(id: string, noteId: string) {
 
       <nav v-if="!isPublicRoute" class="desktop-nav" aria-label="Основная навигация">
         <RouterLink
-          v-for="item in navItems"
+          v-for="item in navLinks"
           :key="item.to"
           :to="item.to"
           class="nav-pill"
@@ -97,6 +98,16 @@ function handleNotificationClick(id: string, noteId: string) {
           <span>{{ item.label }}</span>
           <span v-if="item.badge > 0" class="nav-count">{{ item.badge }}</span>
         </RouterLink>
+
+        <button
+          type="button"
+          class="nav-pill nav-pill-btn"
+          :class="{ 'nav-pill--active': route.path.startsWith('/settings') }"
+          @click="openSettingsDrawer()"
+        >
+          <Settings :size="16" />
+          <span>Настройки</span>
+        </button>
       </nav>
 
       <div class="header-actions">
@@ -265,6 +276,12 @@ function handleNotificationClick(id: string, noteId: string) {
   font-size: 0.875rem;
   font-weight: 500;
   transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.nav-pill-btn {
+  border: none;
+  background: transparent;
+  cursor: pointer;
 }
 
 .nav-pill--active {

@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ref, shallowRef } from 'vue'
-import { AlertCircle, BookOpen, Loader2, Send, Sparkles } from 'lucide-vue-next'
+import { nextTick, ref, shallowRef } from 'vue'
+import { AlertCircle, ArrowUp, BookOpen, Loader2, Sparkles } from 'lucide-vue-next'
 import { ApiSyncTransport } from '@/services/sync/ApiSyncTransport'
 
 interface Props {
-  compact?: boolean
+  /** 'page' stretches as full chat workspace with sticky bottom bar; 'embedded' fits inside a card */
+  variant?: 'page' | 'embedded'
 }
 
 interface FaqSource {
@@ -13,46 +14,61 @@ interface FaqSource {
   source: string
 }
 
+interface ChatMessage {
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  sources?: FaqSource[]
+  isError?: boolean
+}
+
 const props = withDefaults(defineProps<Props>(), {
-  compact: false
+  variant: 'page'
 })
 
-const QUICK_QUESTIONS = [
-  'Как работает офлайн-режим?',
-  'Что происходит с длинными аудиозаписями?',
-  'Как пригласить семью в общее пространство?',
-  'Где настроить инструкции для AI?'
+const SUGGESTED_QUESTIONS = [
+  'Как работает приложение, если нет интернета?',
+  'Как пригласить близких в общее пространство?',
+  'Можно ли дополнять уже существующую заметку?',
+  'Для чего нужны мои инструкции для AI?'
 ]
 
 const question = shallowRef('')
 const loading = shallowRef(false)
-const answer = shallowRef<string | null>(null)
-const sources = ref<FaqSource[]>([])
-const errorText = shallowRef<string | null>(null)
+const messages = ref<ChatMessage[]>([])
+const scrollContainer = ref<HTMLElement | null>(null)
 
 function getBaseUrl(): string {
   return (import.meta.env.VITE_API_BASE_URL || (import.meta.env.PROD ? '/api' : '')).trim()
 }
 
+async function scrollToBottom() {
+  await nextTick()
+  if (scrollContainer.value) {
+    scrollContainer.value.scrollTop = scrollContainer.value.scrollHeight
+  }
+}
+
 async function submitQuestion(textOverride?: string) {
   const query = (textOverride ?? question.value).trim()
-  if (query.length < 3 || loading.value) {
-    if (query.length > 0 && query.length < 3) {
-      errorText.value = 'Введите минимум 3 символа'
-    }
-    return
-  }
+  if (query.length < 3 || loading.value) return
 
-  if (textOverride) {
-    question.value = textOverride
-  }
+  question.value = ''
+  messages.value.push({
+    id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    role: 'user',
+    text: query
+  })
+  await scrollToBottom()
 
-  errorText.value = null
   const baseUrl = getBaseUrl()
   if (!baseUrl) {
-    answer.value =
-      'Локальный режим без подключения к серверу: ответы AI-помощника доступны при подключённом API.'
-    sources.value = []
+    messages.value.push({
+      id: `a-${Date.now()}`,
+      role: 'assistant',
+      text: 'Сейчас приложение работает в автономном режиме без сервера. Подключите API, чтобы общаться с помощником.'
+    })
+    await scrollToBottom()
     return
   }
 
@@ -60,222 +76,362 @@ async function submitQuestion(textOverride?: string) {
   try {
     const transport = new ApiSyncTransport({ baseUrl })
     const res = await transport.askFaq(query)
-    answer.value = res.answer
-    sources.value = res.sources
+    messages.value.push({
+      id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      role: 'assistant',
+      text: res.answer,
+      sources: res.sources
+    })
   } catch (err) {
-    errorText.value =
-      err instanceof Error ? err.message : 'Не удалось получить ответ от помощника'
+    messages.value.push({
+      id: `e-${Date.now()}`,
+      role: 'assistant',
+      text: err instanceof Error ? err.message : 'Не удалось получить ответ. Попробуйте ещё раз.',
+      isError: true
+    })
   } finally {
     loading.value = false
+    await scrollToBottom()
   }
 }
 </script>
 
 <template>
-  <div class="faq-box" :class="{ 'faq-box--compact': props.compact }">
-    <div class="faq-chips" aria-label="Примеры вопросов">
-      <button
-        v-for="item in QUICK_QUESTIONS"
-        :key="item"
-        type="button"
-        class="faq-chip"
-        :disabled="loading"
-        @click="submitQuestion(item)"
-      >
-        {{ item }}
-      </button>
+  <div class="chat-shell" :class="`chat-shell--${props.variant}`">
+    <div ref="scrollContainer" class="chat-messages">
+      <div v-if="messages.length === 0" class="chat-empty">
+        <div class="chat-empty-badge">
+          <Sparkles :size="22" />
+        </div>
+        <h2 class="chat-empty-title">Чем помочь по «По полочкам»?</h2>
+        <p class="chat-empty-subtitle">
+          Спросите про голосовые заметки, работу без интернета, общие списки или настройки — отвечу по делу.
+        </p>
+
+        <div class="chat-suggestions" aria-label="Примеры вопросов">
+          <button
+            v-for="item in SUGGESTED_QUESTIONS"
+            :key="item"
+            type="button"
+            class="suggestion-card"
+            :disabled="loading"
+            @click="submitQuestion(item)"
+          >
+            {{ item }}
+          </button>
+        </div>
+      </div>
+
+      <div v-else class="chat-thread">
+        <div
+          v-for="msg in messages"
+          :key="msg.id"
+          class="chat-msg"
+          :class="[`chat-msg--${msg.role}`, { 'chat-msg--error': msg.isError }]"
+        >
+          <div v-if="msg.role === 'assistant'" class="msg-avatar" aria-hidden="true">
+            <AlertCircle v-if="msg.isError" :size="15" />
+            <Sparkles v-else :size="15" />
+          </div>
+
+          <div class="msg-bubble">
+            <p class="msg-text">{{ msg.text }}</p>
+            <div v-if="msg.sources && msg.sources.length > 0" class="msg-sources">
+              <BookOpen :size="12" class="msg-sources-icon" />
+              <span
+                v-for="src in msg.sources"
+                :key="`${msg.id}-${src.source}-${src.section}`"
+                class="msg-source-pill"
+              >
+                {{ src.section }}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="loading" class="chat-msg chat-msg--assistant">
+          <div class="msg-avatar" aria-hidden="true">
+            <Loader2 :size="15" class="spin-icon" />
+          </div>
+          <div class="msg-bubble msg-bubble--thinking">
+            <span>Подбираю ответ…</span>
+          </div>
+        </div>
+      </div>
     </div>
 
-    <form class="faq-form" @submit.prevent="submitQuestion()">
-      <input
-        v-model="question"
-        type="text"
-        maxlength="400"
-        class="faq-input"
-        placeholder="Спросите о возможностях, офлайне, AI или пространствах…"
-        :disabled="loading"
-      />
-      <button
-        type="submit"
-        class="faq-submit"
-        :disabled="loading || question.trim().length < 3"
-        aria-label="Задать вопрос"
-      >
-        <Loader2 v-if="loading" :size="16" class="spin-icon" />
-        <Send v-else :size="16" />
-        <span>Спросить</span>
-      </button>
-    </form>
-
-    <div v-if="errorText" class="faq-error" role="alert">
-      <AlertCircle :size="15" />
-      <span>{{ errorText }}</span>
-    </div>
-
-    <div v-if="answer" class="faq-answer-card" role="status">
-      <div class="faq-answer-head">
-        <Sparkles :size="15" class="faq-answer-icon" />
-        <span>Ответ помощника</span>
-      </div>
-      <p class="faq-answer-text">{{ answer }}</p>
-      <div v-if="sources.length > 0" class="faq-sources">
-        <span class="faq-sources-label">
-          <BookOpen :size="13" />
-          <span>Разделы справки:</span>
-        </span>
-        <span v-for="src in sources" :key="`${src.source}-${src.section}`" class="faq-source-pill">
-          {{ src.section }}
-        </span>
-      </div>
+    <div class="chat-composer-wrap">
+      <form class="chat-composer" @submit.prevent="submitQuestion()">
+        <input
+          v-model="question"
+          type="text"
+          maxlength="400"
+          class="chat-input"
+          placeholder="Задайте вопрос о приложении…"
+          :disabled="loading"
+        />
+        <button
+          type="submit"
+          class="chat-send-btn"
+          :disabled="loading || question.trim().length < 3"
+          aria-label="Отправить вопрос"
+        >
+          <Loader2 v-if="loading" :size="17" class="spin-icon" />
+          <ArrowUp v-else :size="18" />
+        </button>
+      </form>
     </div>
   </div>
 </template>
 
 <style scoped>
-.faq-box {
+.chat-shell {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  min-height: 0;
 }
 
-.faq-chips {
+.chat-shell--page {
+  flex: 1;
+  height: calc(100dvh - 140px - var(--safe-bottom));
+  min-height: 440px;
+}
+
+.chat-shell--embedded {
+  height: 430px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.chat-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px 16px 16px;
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  flex-direction: column;
 }
 
-.faq-chip {
-  padding: 6px 11px;
+.chat-empty {
+  margin: auto;
+  max-width: 580px;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 12px 0;
+}
+
+.chat-empty-badge {
+  width: 44px;
+  height: 44px;
   border-radius: var(--radius-full);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+  display: grid;
+  place-items: center;
+}
+
+.chat-empty-title {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 700;
+}
+
+.chat-empty-subtitle {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  max-width: 460px;
+}
+
+.chat-suggestions {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.suggestion-card {
+  padding: 11px 13px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   background: var(--bg-canvas);
-  color: var(--text-secondary);
-  font-size: 0.78rem;
-  font-weight: 500;
+  color: var(--text-primary);
+  font-size: 0.83rem;
+  line-height: 1.4;
   text-align: left;
-  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
-.faq-chip:hover:not(:disabled) {
+.suggestion-card:hover:not(:disabled) {
   border-color: var(--accent-primary);
-  color: var(--text-primary);
   background: var(--accent-primary-soft);
 }
 
-.faq-chip:disabled {
-  opacity: 0.6;
-  cursor: wait;
-}
-
-.faq-form {
-  display: flex;
-  gap: 8px;
-}
-
-.faq-input {
-  flex: 1;
-  min-width: 0;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-strong);
-  background: var(--bg-canvas);
-  color: var(--text-primary);
-  font-size: 0.92rem;
-}
-
-.faq-input:focus {
-  outline: none;
-  border-color: var(--accent-primary);
-}
-
-.faq-submit {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 10px 15px;
-  border: none;
-  border-radius: var(--radius-md);
-  background: var(--accent-primary);
-  color: var(--text-on-accent);
-  font-size: 0.88rem;
-  font-weight: 600;
-  flex-shrink: 0;
-}
-
-.faq-submit:disabled {
-  background: var(--bg-surface-muted);
-  color: var(--text-muted);
-  cursor: not-allowed;
-}
-
-.faq-error {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 9px 12px;
-  border-radius: var(--radius-md);
-  background: var(--status-danger-soft);
-  color: var(--status-danger);
-  font-size: 0.84rem;
-}
-
-.faq-answer-card {
-  padding: 14px;
-  border-radius: var(--radius-md);
-  border: 1px solid color-mix(in srgb, var(--accent-primary) 28%, var(--border-subtle));
-  background: color-mix(in srgb, var(--accent-primary-soft) 55%, var(--bg-surface));
+.chat-thread {
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 14px;
 }
 
-.faq-answer-head {
+.chat-msg {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.78rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.chat-msg--user {
+  justify-content: flex-end;
+}
+
+.chat-msg--assistant {
+  justify-content: flex-start;
+}
+
+.msg-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-full);
+  background: var(--accent-primary-soft);
   color: var(--accent-primary-text);
-}
-
-.faq-answer-icon {
+  display: grid;
+  place-items: center;
   flex-shrink: 0;
+  margin-top: 2px;
 }
 
-.faq-answer-text {
-  margin: 0;
+.chat-msg--error .msg-avatar {
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+}
+
+.msg-bubble {
+  max-width: min(600px, 85%);
+  padding: 11px 14px;
+  border-radius: var(--radius-lg);
   font-size: 0.92rem;
   line-height: 1.55;
+}
+
+.chat-msg--user .msg-bubble {
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  border-bottom-right-radius: 4px;
+}
+
+.chat-msg--assistant .msg-bubble {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
   color: var(--text-primary);
+  border-top-left-radius: 4px;
+}
+
+.chat-msg--error .msg-bubble {
+  background: var(--status-danger-soft);
+  border-color: color-mix(in srgb, var(--status-danger) 35%, transparent);
+  color: var(--status-danger);
+}
+
+.msg-bubble--thinking {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.msg-text {
+  margin: 0;
   white-space: pre-line;
 }
 
-.faq-sources {
+.msg-sources {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  padding-top: 4px;
+  gap: 5px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
 }
 
-.faq-sources-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 0.75rem;
+.msg-sources-icon {
   color: var(--text-muted);
 }
 
-.faq-source-pill {
+.msg-source-pill {
   padding: 2px 8px;
   border-radius: var(--radius-full);
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  font-size: 0.73rem;
+  font-size: 0.72rem;
   color: var(--text-secondary);
+}
+
+.chat-composer-wrap {
+  position: sticky;
+  bottom: 0;
+  padding: 10px 16px calc(12px + var(--safe-bottom));
+  background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.chat-shell--embedded .chat-composer-wrap {
+  padding: 10px 12px;
+}
+
+.chat-composer {
+  max-width: 720px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 14px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  box-shadow: var(--shadow-sm);
+}
+
+.chat-composer:focus-within {
+  border-color: var(--accent-primary);
+}
+
+.chat-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 0.94rem;
+  padding: 6px 0;
+}
+
+.chat-send-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-full);
+  border: none;
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.chat-send-btn:disabled {
+  background: var(--bg-surface-muted);
+  color: var(--text-muted);
+  cursor: not-allowed;
 }
 
 .spin-icon {
@@ -288,13 +444,9 @@ async function submitQuestion(textOverride?: string) {
   }
 }
 
-@media (max-width: 520px) {
-  .faq-form {
-    flex-direction: column;
-  }
-
-  .faq-submit {
-    width: 100%;
+@media (min-width: 820px) {
+  .chat-shell--page {
+    height: calc(100dvh - 110px);
   }
 }
 </style>

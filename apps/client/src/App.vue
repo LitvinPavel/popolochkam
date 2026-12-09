@@ -5,6 +5,7 @@ import { RefreshCw } from 'lucide-vue-next'
 import ToastContainer from '@/components/common/ToastContainer.vue'
 import AppHeader from '@/components/layout/AppHeader.vue'
 import MobileNav from '@/components/layout/MobileNav.vue'
+import SettingsDrawer from '@/components/layout/SettingsDrawer.vue'
 import { usePwaUpdate } from '@/composables/usePwaUpdate'
 import { useTheme } from '@/composables/useTheme'
 import { useToast } from '@/composables/useToast'
@@ -95,6 +96,8 @@ async function handleLogout() {
       v-if="route.path !== '/login' && route.path !== '/welcome' && authStore.isAuthenticated"
       :pending-count="store.pendingCount"
     />
+
+    <SettingsDrawer />
   </div>
 </template>
 

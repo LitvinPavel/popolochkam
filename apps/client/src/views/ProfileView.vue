@@ -1,24 +1,27 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import {
   Check,
   Copy,
+  HelpCircle,
   Link2,
   Loader2,
   LogOut,
+  Menu,
   Moon,
   Plus,
   RefreshCw,
-  Settings,
   Sparkles,
   Sun,
   Trash2,
+  User,
   Users
 } from 'lucide-vue-next'
 import FaqAssistant from '@/components/common/FaqAssistant.vue'
 import SyncBadge from '@/components/common/SyncBadge.vue'
 import { usePwaUpdate } from '@/composables/usePwaUpdate'
+import { useSettingsDrawer } from '@/composables/useSettingsDrawer'
 import { useTheme } from '@/composables/useTheme'
 import { useToast } from '@/composables/useToast'
 import { ApiSyncTransport } from '@/services/sync/ApiSyncTransport'
@@ -26,6 +29,9 @@ import { useAuthStore } from '@/stores/authStore'
 import { useNotesStore } from '@/stores/notesStore'
 import { useSpacesStore } from '@/stores/spacesStore'
 
+type SettingsSection = 'profile' | 'spaces' | 'ai' | 'faq'
+
+const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const notesStore = useNotesStore()
@@ -33,6 +39,28 @@ const spacesStore = useSpacesStore()
 const toast = useToast()
 const { theme, setTheme } = useTheme()
 const { isUpdating, applyUpdateAndClearCache } = usePwaUpdate()
+const { open: openSettingsDrawer } = useSettingsDrawer()
+
+const activeSection = computed<SettingsSection>(() => {
+  const raw = String(route.params.section || 'profile')
+  if (raw === 'spaces' || raw === 'ai' || raw === 'faq') {
+    return raw
+  }
+  return 'profile'
+})
+
+const sectionMeta = computed(() => {
+  switch (activeSection.value) {
+    case 'spaces':
+      return { title: 'Общие пространства', icon: Users }
+    case 'ai':
+      return { title: 'Мои инструкции для AI', icon: Sparkles }
+    case 'faq':
+      return { title: 'Помощь и FAQ', icon: HelpCircle }
+    default:
+      return { title: 'Профиль пользователя', icon: User }
+  }
+})
 
 const instructions = shallowRef('')
 const enabled = shallowRef(true)
@@ -260,16 +288,20 @@ onMounted(() => {
 </script>
 
 <template>
-  <main class="profile-page">
-    <section class="profile-card">
-      <header class="card-header">
-        <div class="card-title-row">
-          <Settings :size="18" />
-          <h1 class="card-title">Настройки</h1>
-        </div>
-      </header>
+  <main class="settings-page" :class="{ 'settings-page--faq': activeSection === 'faq' }">
+    <div class="settings-topbar">
+      <div class="settings-topbar-title">
+        <component :is="sectionMeta.icon" :size="19" class="accent-icon" />
+        <h1 class="page-title">{{ sectionMeta.title }}</h1>
+      </div>
+      <button type="button" class="btn-outline" @click="openSettingsDrawer()">
+        <Menu :size="15" />
+        <span>Разделы</span>
+      </button>
+    </div>
 
-      <div class="account-block">
+    <section v-if="activeSection === 'profile'" class="profile-card">
+      <div class="account-block account-block--first">
         <span class="account-label">Аккаунт</span>
         <div class="account-line">
           <span class="account-email">
@@ -338,159 +370,159 @@ onMounted(() => {
       </div>
     </section>
 
-    <section v-if="spacesStore.isSupported && authStore.isAuthenticated" class="profile-card">
+    <section v-else-if="activeSection === 'spaces'" class="profile-card">
       <header class="card-header">
-        <div class="card-title-row">
-          <Users :size="18" class="accent-icon" />
-          <div>
-            <h2 class="card-title">Общие пространства</h2>
-            <p class="card-subtitle">
-              Совместные списки и заметки с семьёй или командой по ссылке-приглашению
-            </p>
-          </div>
+        <div>
+          <h2 class="card-title">Совместные списки и заметки</h2>
+          <p class="card-subtitle">
+            Создавайте общие пространства для семьи или команды и делитесь ссылкой-приглашением
+          </p>
         </div>
       </header>
 
-      <form class="space-create-form" @submit.prevent="handleCreateSpace">
-        <input
-          v-model="newSpaceName"
-          type="text"
-          class="space-input"
-          maxlength="120"
-          placeholder="Название пространства (например: Семья)"
-          required
-        />
-        <input
-          v-model="newSpaceHint"
-          type="text"
-          class="space-input"
-          maxlength="300"
-          placeholder="Подсказка для AI (по желанию: покупки, дом, дети)"
-        />
-        <button
-          type="submit"
-          class="btn-primary space-create-btn"
-          :disabled="creatingSpace || !newSpaceName.trim()"
-        >
-          <Loader2 v-if="creatingSpace" :size="15" class="spin-icon" />
-          <Plus v-else :size="15" />
-          <span>{{ creatingSpace ? 'Создание…' : 'Создать пространство' }}</span>
-        </button>
-      </form>
-
-      <div v-if="spacesStore.loading" class="spaces-loading">
-        <Loader2 :size="16" class="spin-icon" />
-        <span>Загружаем пространства…</span>
+      <div v-if="!spacesStore.isSupported || !authStore.isAuthenticated" class="spaces-empty">
+        Войдите в аккаунт, чтобы создавать общие пространства и приглашать участников.
       </div>
 
-      <div v-else-if="spacesStore.spaces.length === 0" class="spaces-empty">
-        Пока нет общих пространств — создайте первое или перейдите по ссылке-приглашению.
-      </div>
+      <template v-else>
+        <form class="space-create-form" @submit.prevent="handleCreateSpace">
+          <input
+            v-model="newSpaceName"
+            type="text"
+            class="space-input"
+            maxlength="120"
+            placeholder="Название пространства (например: Семья)"
+            required
+          />
+          <input
+            v-model="newSpaceHint"
+            type="text"
+            class="space-input"
+            maxlength="300"
+            placeholder="Подсказка по темам (по желанию: покупки, дом, дети)"
+          />
+          <button
+            type="submit"
+            class="btn-primary space-create-btn"
+            :disabled="creatingSpace || !newSpaceName.trim()"
+          >
+            <Loader2 v-if="creatingSpace" :size="15" class="spin-icon" />
+            <Plus v-else :size="15" />
+            <span>{{ creatingSpace ? 'Создание…' : 'Создать пространство' }}</span>
+          </button>
+        </form>
 
-      <div v-else class="spaces-list">
-        <article v-for="space in spacesStore.spaces" :key="space.id" class="space-item">
-          <div class="space-item-top">
-            <div>
-              <h3 class="space-name">{{ space.name }}</h3>
-              <p class="space-meta">
-                Участников: {{ space.member_count }} ·
-                {{ space.role === 'owner' ? 'Владелец' : 'Участник' }}
-                <template v-if="space.ai_routing_hint">
-                  · {{ space.ai_routing_hint }}
-                </template>
-              </p>
-            </div>
-            <button
-              type="button"
-              class="btn-outline"
-              @click="toggleSpaceDetails(space.id)"
-            >
-              {{ expandedSpaceId === space.id ? 'Скрыть' : 'Управление' }}
-            </button>
-          </div>
+        <div v-if="spacesStore.loading" class="spaces-loading">
+          <Loader2 :size="16" class="spin-icon" />
+          <span>Загружаем пространства…</span>
+        </div>
 
-          <div v-if="expandedSpaceId === space.id" class="space-details">
-            <div v-if="space.role === 'owner'" class="space-invite-row">
+        <div v-else-if="spacesStore.spaces.length === 0" class="spaces-empty">
+          Пока нет общих пространств — создайте первое или перейдите по ссылке-приглашению.
+        </div>
+
+        <div v-else class="spaces-list">
+          <article v-for="space in spacesStore.spaces" :key="space.id" class="space-item">
+            <div class="space-item-top">
+              <div>
+                <h3 class="space-name">{{ space.name }}</h3>
+                <p class="space-meta">
+                  Участников: {{ space.member_count }} ·
+                  {{ space.role === 'owner' ? 'Владелец' : 'Участник' }}
+                  <template v-if="space.ai_routing_hint">
+                    · {{ space.ai_routing_hint }}
+                  </template>
+                </p>
+              </div>
               <button
                 type="button"
                 class="btn-outline"
-                :disabled="busySpaceAction[space.id]"
-                @click="handleGenerateInvite(space.id)"
+                @click="toggleSpaceDetails(space.id)"
               >
-                <Loader2 v-if="busySpaceAction[space.id]" :size="14" class="spin-icon" />
-                <Link2 v-else :size="14" />
-                <span>Создать и скопировать приглашение</span>
+                {{ expandedSpaceId === space.id ? 'Скрыть' : 'Управление' }}
               </button>
+            </div>
 
-              <div v-if="inviteUrls[space.id]" class="invite-url-box">
-                <input
-                  :value="inviteUrls[space.id]"
-                  type="text"
-                  readonly
-                  class="invite-url-input"
-                />
+            <div v-if="expandedSpaceId === space.id" class="space-details">
+              <div v-if="space.role === 'owner'" class="space-invite-row">
                 <button
                   type="button"
                   class="btn-outline"
-                  @click="handleCopyInvite(space.id)"
+                  :disabled="busySpaceAction[space.id]"
+                  @click="handleGenerateInvite(space.id)"
                 >
-                  <Copy :size="14" />
+                  <Loader2 v-if="busySpaceAction[space.id]" :size="14" class="spin-icon" />
+                  <Link2 v-else :size="14" />
+                  <span>Создать и скопировать приглашение</span>
+                </button>
+
+                <div v-if="inviteUrls[space.id]" class="invite-url-box">
+                  <input
+                    :value="inviteUrls[space.id]"
+                    type="text"
+                    readonly
+                    class="invite-url-input"
+                  />
+                  <button
+                    type="button"
+                    class="btn-outline"
+                    @click="handleCopyInvite(space.id)"
+                  >
+                    <Copy :size="14" />
+                  </button>
+                </div>
+              </div>
+
+              <div class="members-block">
+                <span class="account-label">Участники</span>
+                <ul class="members-list">
+                  <li
+                    v-for="m in spacesStore.membersBySpace[space.id] ?? []"
+                    :key="m.user_id"
+                    class="member-row"
+                  >
+                    <span>
+                      <strong>{{ m.label }}</strong>
+                      <span v-if="m.email" class="member-email"> ({{ m.email }})</span>
+                      · {{ m.role === 'owner' ? 'Владелец' : 'Участник' }}
+                    </span>
+                    <button
+                      v-if="m.role !== 'owner' && (space.role === 'owner' || m.user_id === authStore.userId)"
+                      type="button"
+                      class="btn-outline btn-outline--danger"
+                      :disabled="busySpaceAction[space.id]"
+                      @click="handleRemoveMember(space.id, m.user_id)"
+                    >
+                      {{ m.user_id === authStore.userId ? 'Выйти' : 'Удалить' }}
+                    </button>
+                  </li>
+                </ul>
+              </div>
+
+              <div v-if="space.role === 'owner'" class="space-danger-row">
+                <button
+                  type="button"
+                  class="btn-outline btn-outline--danger"
+                  :disabled="busySpaceAction[space.id]"
+                  @click="handleDeleteSpace(space.id, space.name)"
+                >
+                  <Trash2 :size="14" />
+                  <span>Удалить пространство</span>
                 </button>
               </div>
             </div>
-
-            <div class="members-block">
-              <span class="account-label">Участники</span>
-              <ul class="members-list">
-                <li
-                  v-for="m in spacesStore.membersBySpace[space.id] ?? []"
-                  :key="m.user_id"
-                  class="member-row"
-                >
-                  <span>
-                    <strong>{{ m.label }}</strong>
-                    <span v-if="m.email" class="member-email"> ({{ m.email }})</span>
-                    · {{ m.role === 'owner' ? 'Владелец' : 'Участник' }}
-                  </span>
-                  <button
-                    v-if="m.role !== 'owner' && (space.role === 'owner' || m.user_id === authStore.userId)"
-                    type="button"
-                    class="btn-outline btn-outline--danger"
-                    :disabled="busySpaceAction[space.id]"
-                    @click="handleRemoveMember(space.id, m.user_id)"
-                  >
-                    {{ m.user_id === authStore.userId ? 'Выйти' : 'Удалить' }}
-                  </button>
-                </li>
-              </ul>
-            </div>
-
-            <div v-if="space.role === 'owner'" class="space-danger-row">
-              <button
-                type="button"
-                class="btn-outline btn-outline--danger"
-                :disabled="busySpaceAction[space.id]"
-                @click="handleDeleteSpace(space.id, space.name)"
-              >
-                <Trash2 :size="14" />
-                <span>Удалить пространство</span>
-              </button>
-            </div>
-          </div>
-        </article>
-      </div>
+          </article>
+        </div>
+      </template>
     </section>
 
-    <section class="profile-card">
+    <section v-else-if="activeSection === 'ai'" class="profile-card">
       <header class="card-header card-header--between">
-        <div class="card-title-row">
-          <Sparkles :size="18" class="accent-icon" />
-          <div>
-            <h2 class="card-title">Мои инструкции для AI</h2>
-            <p class="card-subtitle">
-              Свободный контекст о сфере деятельности, проектах и правилах разбора заметок
-            </p>
-          </div>
+        <div>
+          <h2 class="card-title">Персональные правила</h2>
+          <p class="card-subtitle">
+            Расскажите о своей работе, проектах и привычных тегах, чтобы заметки разбирались точнее
+          </p>
         </div>
 
         <label class="toggle-switch" :title="enabled ? 'Инструкции включены' : 'Инструкции выключены'">
@@ -506,7 +538,7 @@ onMounted(() => {
         maxlength="4000"
         class="instructions-textarea"
         :disabled="loading || loadFailed"
-        placeholder="Например: Сфера — дизайн и разработка интерфейсов. В заметках часто встречаются рабочие термины и названия проектов. Задачи формулировать кратко, в инфинитиве. Предпочтительные теги: работа, проект, дом, покупки, идеи."
+        placeholder="Например: Сфера — дизайн и разработка интерфейсов. В заметках часто встречаются рабочие термины и названия проектов. Задачи формулировать кратко. Предпочтительные теги: работа, проект, дом, покупки, идеи."
       />
 
       <div class="instructions-footer">
@@ -541,32 +573,57 @@ onMounted(() => {
         </div>
       </div>
     </section>
-    <section class="profile-card">
-      <header class="card-header">
-        <div class="card-title-row">
-          <Sparkles :size="18" class="accent-icon" />
-          <div>
-            <h2 class="card-title">Помощь и FAQ</h2>
-            <p class="card-subtitle">
-              AI-помощник отвечает на вопросы о возможностях приложения по базе знаний
-            </p>
-          </div>
-        </div>
-      </header>
 
-      <FaqAssistant compact />
+    <section v-else class="faq-workspace" aria-label="Чат помощи и FAQ">
+      <FaqAssistant variant="page" />
     </section>
   </main>
 </template>
 
 <style scoped>
-.profile-page {
+.settings-page {
   max-width: 760px;
   margin: 0 auto;
   padding: 20px 16px 32px;
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.settings-page--faq {
+  max-width: 860px;
+  padding: 12px 16px 0;
+  gap: 8px;
+}
+
+.settings-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.settings-topbar-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.page-title {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 700;
+}
+
+.faq-workspace {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  overflow: hidden;
 }
 
 .profile-card {
@@ -590,12 +647,6 @@ onMounted(() => {
   justify-content: space-between;
 }
 
-.card-title-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
 .accent-icon {
   color: var(--accent-primary);
   flex-shrink: 0;
@@ -603,7 +654,7 @@ onMounted(() => {
 
 .card-title {
   margin: 0;
-  font-size: 1.1rem;
+  font-size: 1.05rem;
   font-weight: 700;
 }
 
@@ -619,6 +670,11 @@ onMounted(() => {
   gap: 6px;
   padding-top: 12px;
   border-top: 1px solid var(--border-subtle);
+}
+
+.account-block--first {
+  padding-top: 0;
+  border-top: none;
 }
 
 .account-line {
