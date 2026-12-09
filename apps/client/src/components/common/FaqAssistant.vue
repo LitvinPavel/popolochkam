@@ -193,8 +193,9 @@ async function submitQuestion(textOverride?: string) {
 
 .chat-shell--page {
   flex: 1;
-  height: calc(100dvh - 140px - var(--safe-bottom));
-  min-height: 440px;
+  min-height: 0;
+  height: 100%;
+  background: var(--bg-canvas);
 }
 
 .chat-shell--embedded {
@@ -441,12 +442,6 @@ async function submitQuestion(textOverride?: string) {
 @keyframes spin {
   to {
     transform: rotate(360deg);
-  }
-}
-
-@media (min-width: 820px) {
-  .chat-shell--page {
-    height: calc(100dvh - 110px);
   }
 }
 </style>

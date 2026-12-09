@@ -60,7 +60,7 @@ async function handleLogout() {
 </script>
 
 <template>
-  <div class="app-shell">
+  <div class="app-shell" :class="{ 'app-shell--chat-lock': route.path === '/settings/faq' }">
     <AppHeader
       :health="store.syncHealth"
       :pending-count="store.pendingCount"
@@ -108,6 +108,11 @@ async function handleLogout() {
   flex-direction: column;
 }
 
+.app-shell--chat-lock {
+  height: 100dvh;
+  overflow: hidden;
+}
+
 .pwa-update-banner {
   display: flex;
   align-items: center;
@@ -147,9 +152,20 @@ async function handleLogout() {
   padding-bottom: calc(var(--nav-height) + var(--safe-bottom));
 }
 
+.app-shell--chat-lock .app-content {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
 @media (min-width: 820px) {
   .app-content {
     padding-bottom: 16px;
+  }
+
+  .app-shell--chat-lock .app-content {
+    padding-bottom: 0;
   }
 }
 </style>

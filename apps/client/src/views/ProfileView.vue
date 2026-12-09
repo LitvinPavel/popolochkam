@@ -289,7 +289,7 @@ onMounted(() => {
 
 <template>
   <main class="settings-page" :class="{ 'settings-page--faq': activeSection === 'faq' }">
-    <div class="settings-topbar">
+    <div class="settings-topbar" :class="{ 'settings-topbar--faq': activeSection === 'faq' }">
       <div class="settings-topbar-title">
         <component :is="sectionMeta.icon" :size="19" class="accent-icon" />
         <h1 class="page-title">{{ sectionMeta.title }}</h1>
@@ -591,9 +591,14 @@ onMounted(() => {
 }
 
 .settings-page--faq {
-  max-width: 860px;
-  padding: 12px 16px 0;
-  gap: 8px;
+  width: 100%;
+  max-width: none;
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
 }
 
 .settings-topbar {
@@ -601,6 +606,20 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-shrink: 0;
+}
+
+.settings-topbar--faq {
+  width: 100%;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+@media (min-width: 820px) {
+  .settings-topbar--faq {
+    padding: 12px 24px;
+  }
 }
 
 .settings-topbar-title {
@@ -620,10 +639,8 @@ onMounted(() => {
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
   overflow: hidden;
+  background: var(--bg-canvas);
 }
 
 .profile-card {
