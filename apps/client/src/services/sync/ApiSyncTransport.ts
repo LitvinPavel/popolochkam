@@ -500,4 +500,31 @@ export class ApiSyncTransport implements SyncTransport {
       mode: string
     }
   }
+
+  async listUserContext(): Promise<
+    Array<{
+      id: string
+      category: string
+      title: string
+      summary: string
+      keywords: string[]
+      source_note_id: string | null
+      created_at: string
+      updated_at: string
+    }>
+  > {
+    return this.requestJson('/profile/context')
+  }
+
+  async deleteUserContextItem(itemId: string): Promise<void> {
+    await this.requestJson<void>(`/profile/context/${encodeURIComponent(itemId)}`, {
+      method: 'DELETE'
+    })
+  }
+
+  async clearUserContext(): Promise<{ deleted_count: number }> {
+    return this.requestJson('/profile/context', {
+      method: 'DELETE'
+    })
+  }
 }

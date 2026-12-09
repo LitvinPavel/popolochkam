@@ -199,15 +199,34 @@ def _format_existing_notes_block(existing_notes: list[dict[str, Any]] | None) ->
     return "\n".join(lines) + "\n\n"
 
 
+def _format_dynamic_context_block(dynamic_context: list[dict[str, Any]] | None) -> str:
+    if not dynamic_context:
+        return ""
+    lines = ["[DYNAMIC_USER_CONTEXT]"]
+    lines.append(
+        "Релевантные факты из прошлых заметок (используй для понимания проектов, людей, терминов и тегов; "
+        "не добавляй отсюда старые дела в action_items новой заметки):"
+    )
+    for item in dynamic_context[:6]:
+        cat = str(item.get("category") or "topic").strip()
+        title = str(item.get("title") or "").strip()
+        summary = str(item.get("summary") or "").strip()
+        if title and summary:
+            lines.append(f"- [{cat}] {title}: {summary}")
+    return "\n".join(lines) + "\n\n"
+
+
 def _build_text_prompt(
     transcript: str,
     existing_tags: list[str] | None = None,
     existing_notes: list[dict[str, Any]] | None = None,
     available_spaces: list[dict[str, Any]] | None = None,
+    dynamic_context: list[dict[str, Any]] | None = None,
 ) -> str:
     tags_hint = f"Текущие теги пользователя: {', '.join(existing_tags)}.\n" if existing_tags else ""
     existing_block = _format_existing_notes_block(existing_notes)
     spaces_block = _format_available_spaces_block(available_spaces)
+    dynamic_block = _format_dynamic_context_block(dynamic_context)
     now_iso = datetime.now(timezone.utc).isoformat()
     space_field_line = (
         '- "target_space_id": UUID подходящего общего пространства из [AVAILABLE_SPACES], иначе null\n'
@@ -216,6 +235,7 @@ def _build_text_prompt(
     )
     return (
         f"[CURRENT_TIME]\n{now_iso}\n\n"
+        f"{dynamic_block}"
         f"{spaces_block}"
         f"{existing_block}"
         "[NOTE_INPUT]\n"
@@ -614,6 +634,7 @@ async def structure_text_with_ai(
     custom_instructions: str | None = None,
     existing_notes: list[dict[str, Any]] | None = None,
     available_spaces: list[dict[str, Any]] | None = None,
+    dynamic_context: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     auth_key = (
         os.getenv("GIGACHAT_AUTH_KEY")
@@ -630,6 +651,7 @@ async def structure_text_with_ai(
         existing_tags=existing_tags,
         existing_notes=existing_notes,
         available_spaces=available_spaces,
+        dynamic_context=dynamic_context,
     )
     raw = await _call_gigachat_json(
         prompt,

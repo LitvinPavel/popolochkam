@@ -102,3 +102,18 @@ class UserProfile(Base):
     ai_instructions = Column(Text, nullable=False, default="", server_default="")
     ai_instructions_enabled = Column(Boolean, nullable=False, default=True, server_default="true")
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class UserContextItem(Base):
+    __tablename__ = "user_context_items"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid())
+    user_id = Column(String(64), nullable=True, index=True)
+    space_id = Column(UUID(as_uuid=True), ForeignKey("spaces.id", ondelete="CASCADE"), nullable=True, index=True)
+    category = Column(String(32), nullable=False, server_default="topic")
+    title = Column(String(120), nullable=False)
+    summary = Column(Text, nullable=False, default="", server_default="")
+    keywords = Column(JSONB, nullable=False, default=list, server_default="[]")
+    source_note_id = Column(UUID(as_uuid=True), ForeignKey("notes.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)

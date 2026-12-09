@@ -172,3 +172,20 @@ class ProfileRead(BaseModel):
 class ProfileUpdate(BaseModel):
     ai_instructions: str = Field("", max_length=4000)
     ai_instructions_enabled: bool = True
+
+
+class UserContextItemRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    category: str
+    title: str
+    summary: str
+    keywords: list[str] = Field(default_factory=list)
+    source_note_id: Optional[UUID] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class UserContextClearResponse(BaseModel):
+    deleted_count: int

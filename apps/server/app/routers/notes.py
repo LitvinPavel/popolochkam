@@ -29,6 +29,10 @@ from ..schemas import (
     NoteUpdate,
 )
 from ..services.ai_pipeline import structure_text_with_ai, transcribe_audio_with_ai
+from ..services.user_context_service import (
+    extract_and_update_user_context,
+    retrieve_relevant_user_context,
+)
 from ..services.spaces_service import (
     enrich_notes_to_schemas,
     format_user_label,
@@ -286,10 +290,18 @@ async def append_to_note(
         raise HTTPException(status_code=422, detail="Either 'file' or non-empty 'text' is required")
 
     custom_instructions = await _load_custom_instructions(db, current_user.user_id)
+    dynamic_context = await retrieve_relevant_user_context(
+        db,
+        addition_text,
+        current_user.user_id,
+        space_id=note.space_id,
+        top_k=5,
+    )
     ai_result = await structure_text_with_ai(
         addition_text,
         note.tags or [],
         custom_instructions=custom_instructions,
+        dynamic_context=dynamic_context,
     )
 
     note = await get_accessible_note(db, note_id, current_user.user_id, for_update=True)
@@ -328,6 +340,7 @@ async def append_to_note(
     )
     await db.commit()
     await db.refresh(note)
+    await extract_and_update_user_context(db, note, current_user.user_id)
     return await _single_note_schema(db, note)
 
 
@@ -527,6 +540,8 @@ async def update_note(
     )
     await db.commit()
     await db.refresh(note)
+    if "title" in update_data or "summary" in update_data:
+        await extract_and_update_user_context(db, note, current_user.user_id)
     return await _single_note_schema(db, note)
 
 

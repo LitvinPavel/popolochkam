@@ -13,6 +13,10 @@ from .deps import AsyncSessionLocal
 from .models import Note, NoteStatus, Space, SpaceMember, UserProfile
 from .services.ai_pipeline import structure_text_with_ai, transcribe_audio_with_ai
 from .services.spaces_service import get_user_space_ids, record_note_activity
+from .services.user_context_service import (
+    extract_and_update_user_context,
+    retrieve_relevant_user_context,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -297,7 +301,7 @@ async def structure_note(
     note: Note,
     allow_merge: bool = True,
 ) -> Note:
-    """Step 2: Structure note.raw_transcript via Sber GigaChat-2-Max."""
+    """Step 2: Structure note.raw_transcript via Sber GigaChat-3-Ultra."""
     try:
         if not (note.raw_transcript or "").strip():
             raise ValueError("Нет текста расшифровки для структурирования")
@@ -314,6 +318,13 @@ async def structure_note(
             if note.space_id is None
             else []
         )
+        dynamic_context = await retrieve_relevant_user_context(
+            session,
+            note.raw_transcript or "",
+            actor_id,
+            space_id=note.space_id,
+            top_k=5,
+        )
 
         ai_result = await structure_text_with_ai(
             note.raw_transcript or "",
@@ -321,6 +332,7 @@ async def structure_note(
             custom_instructions=custom_instructions,
             existing_notes=existing_notes,
             available_spaces=available_spaces,
+            dynamic_context=dynamic_context,
         )
 
         if allow_merge:
@@ -330,7 +342,9 @@ async def structure_note(
                 ai_result.get("target_note_id"),
             )
             if target_note is not None:
-                return await _merge_into_target_note(session, note, target_note, ai_result)
+                merged_note = await _merge_into_target_note(session, note, target_note, ai_result)
+                await extract_and_update_user_context(session, merged_note, actor_id)
+                return merged_note
 
         routed_space_id = ai_result.get("target_space_id")
         if note.space_id is None and routed_space_id:
@@ -349,6 +363,7 @@ async def structure_note(
         note.error_message = None
         await session.commit()
         await session.refresh(note)
+        await extract_and_update_user_context(session, note, actor_id)
         return note
     except Exception as exc:
         await session.rollback()

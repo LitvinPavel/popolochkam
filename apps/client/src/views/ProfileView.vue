@@ -79,6 +79,77 @@ const expandedSpaceId = shallowRef<string | null>(null)
 const inviteUrls = ref<Record<string, string>>({})
 const busySpaceAction = ref<Record<string, boolean>>({})
 
+interface UserContextItemDto {
+  id: string
+  category: string
+  title: string
+  summary: string
+  keywords: string[]
+  updated_at: string
+}
+
+const contextItems = ref<UserContextItemDto[]>([])
+const contextLoading = shallowRef(false)
+const contextBusy = shallowRef(false)
+
+function contextCategoryLabel(category: string): string {
+  switch (category) {
+    case 'project':
+      return 'Проект'
+    case 'person':
+      return 'Человек'
+    case 'term':
+      return 'Термин'
+    case 'preference':
+      return 'Предпочтение'
+    default:
+      return 'Тема'
+  }
+}
+
+async function loadUserContext() {
+  const transport = createTransport()
+  if (!transport) return
+  contextLoading.value = true
+  try {
+    contextItems.value = await transport.listUserContext()
+  } catch {
+    // non-fatal
+  } finally {
+    contextLoading.value = false
+  }
+}
+
+async function handleDeleteContextItem(itemId: string) {
+  const transport = createTransport()
+  if (!transport || contextBusy.value) return
+  contextBusy.value = true
+  try {
+    await transport.deleteUserContextItem(itemId)
+    contextItems.value = contextItems.value.filter((item) => item.id !== itemId)
+    toast.info('Запись удалена из памяти')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Не удалось удалить запись')
+  } finally {
+    contextBusy.value = false
+  }
+}
+
+async function handleClearContext() {
+  const transport = createTransport()
+  if (!transport || contextBusy.value || contextItems.value.length === 0) return
+  contextBusy.value = true
+  try {
+    await transport.clearUserContext()
+    contextItems.value = []
+    toast.info('Накопленный контекст очищен')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Не удалось очистить контекст')
+  } finally {
+    contextBusy.value = false
+  }
+}
+
 const isDirty = computed(
   () =>
     instructions.value.trim() !== initialInstructions.value ||
@@ -281,6 +352,7 @@ async function handleLogout() {
 
 onMounted(() => {
   void loadProfile()
+  void loadUserContext()
   if (spacesStore.isSupported && authStore.isAuthenticated) {
     void spacesStore.loadSpaces()
   }
@@ -300,75 +372,130 @@ onMounted(() => {
       </button>
     </div>
 
-    <section v-if="activeSection === 'profile'" class="profile-card">
-      <div class="account-block account-block--first">
-        <span class="account-label">Аккаунт</span>
-        <div class="account-line">
-          <span class="account-email">
-            {{ authStore.userEmail || 'Локальный режим' }}
-          </span>
-          <button
-            v-if="authStore.isAuthEnabled && authStore.isAuthenticated"
-            type="button"
-            class="btn-outline btn-outline--danger"
-            @click="handleLogout"
-          >
-            <LogOut :size="15" />
-            <span>Выйти</span>
-          </button>
-        </div>
-      </div>
-
-      <div class="prefs-row">
-        <div class="pref-item">
-          <span class="account-label">Синхронизация</span>
-          <SyncBadge
-            :health="notesStore.syncHealth"
-            :pending-count="notesStore.pendingCount"
-            :error-message="notesStore.lastSyncError"
-            @sync-click="notesStore.triggerSyncNow()"
-          />
-        </div>
-
-        <div class="pref-item">
-          <span class="account-label">Приложение</span>
-          <button
-            type="button"
-            class="btn-outline"
-            :disabled="isUpdating"
-            title="Синхронизировать, очистить кэш и загрузить свежую версию"
-            @click="handleForceRefresh"
-          >
-            <RefreshCw :size="14" :class="{ 'spin-icon': isUpdating }" />
-            <span>{{ isUpdating ? 'Обновление…' : 'Обновить и сбросить кэш' }}</span>
-          </button>
-        </div>
-
-        <div class="pref-item">
-          <span class="account-label">Тема оформления</span>
-          <div class="theme-segmented" role="group" aria-label="Тема оформления">
+    <template v-if="activeSection === 'profile'">
+      <section class="profile-card">
+        <div class="account-block account-block--first">
+          <span class="account-label">Аккаунт</span>
+          <div class="account-line">
+            <span class="account-email">
+              {{ authStore.userEmail || 'Локальный режим' }}
+            </span>
             <button
+              v-if="authStore.isAuthEnabled && authStore.isAuthenticated"
               type="button"
-              class="theme-seg-btn"
-              :class="{ 'theme-seg-btn--active': theme === 'light' }"
-              @click="setTheme('light')"
+              class="btn-outline btn-outline--danger"
+              @click="handleLogout"
             >
-              <Sun :size="14" />
-              <span>Светлая</span>
-            </button>
-            <button
-              type="button"
-              class="theme-seg-btn"
-              :class="{ 'theme-seg-btn--active': theme === 'dark' }"
-              @click="setTheme('dark')"
-            >
-              <Moon :size="14" />
-              <span>Тёмная</span>
+              <LogOut :size="15" />
+              <span>Выйти</span>
             </button>
           </div>
         </div>
-      </div>
-    </section>
+
+        <div class="prefs-row">
+          <div class="pref-item">
+            <span class="account-label">Синхронизация</span>
+            <SyncBadge
+              :health="notesStore.syncHealth"
+              :pending-count="notesStore.pendingCount"
+              :error-message="notesStore.lastSyncError"
+              @sync-click="notesStore.triggerSyncNow()"
+            />
+          </div>
+
+          <div class="pref-item">
+            <span class="account-label">Приложение</span>
+            <button
+              type="button"
+              class="btn-outline"
+              :disabled="isUpdating"
+              title="Синхронизировать, очистить кэш и загрузить свежую версию"
+              @click="handleForceRefresh"
+            >
+              <RefreshCw :size="14" :class="{ 'spin-icon': isUpdating }" />
+              <span>{{ isUpdating ? 'Обновление…' : 'Обновить и сбросить кэш' }}</span>
+            </button>
+          </div>
+
+          <div class="pref-item">
+            <span class="account-label">Тема оформления</span>
+            <div class="theme-segmented" role="group" aria-label="Тема оформления">
+              <button
+                type="button"
+                class="theme-seg-btn"
+                :class="{ 'theme-seg-btn--active': theme === 'light' }"
+                @click="setTheme('light')"
+              >
+                <Sun :size="14" />
+                <span>Светлая</span>
+              </button>
+              <button
+                type="button"
+                class="theme-seg-btn"
+                :class="{ 'theme-seg-btn--active': theme === 'dark' }"
+                @click="setTheme('dark')"
+              >
+                <Moon :size="14" />
+                <span>Тёмная</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="profile-card">
+        <header class="card-header card-header--between">
+          <div>
+            <h2 class="card-title">Память о вас</h2>
+            <p class="card-subtitle">
+              Проекты, люди и термины, которые система запомнила из ваших личных заметок
+            </p>
+          </div>
+
+          <button
+            v-if="contextItems.length > 0"
+            type="button"
+            class="btn-outline btn-outline--danger"
+            :disabled="contextBusy"
+            @click="handleClearContext"
+          >
+            <Trash2 :size="14" />
+            <span>Очистить всё</span>
+          </button>
+        </header>
+
+        <div v-if="contextLoading" class="spaces-loading">
+          <Loader2 :size="16" class="spin-icon" />
+          <span>Загружаем накопленный контекст…</span>
+        </div>
+
+        <div v-else-if="contextItems.length === 0" class="spaces-empty">
+          Пока нет накопленных фактов — они появятся автоматически после создания или редактирования заметок.
+        </div>
+
+        <ul v-else class="context-list">
+          <li v-for="item in contextItems" :key="item.id" class="context-item">
+            <div class="context-item-body">
+              <div class="context-item-head">
+                <span class="context-badge">{{ contextCategoryLabel(item.category) }}</span>
+                <strong class="context-title">{{ item.title }}</strong>
+              </div>
+              <p class="context-summary">{{ item.summary }}</p>
+            </div>
+            <button
+              type="button"
+              class="btn-outline btn-outline--danger context-del-btn"
+              :disabled="contextBusy"
+              title="Удалить запись"
+              aria-label="Удалить запись"
+              @click="handleDeleteContextItem(item.id)"
+            >
+              <Trash2 :size="14" />
+            </button>
+          </li>
+        </ul>
+      </section>
+    </template>
 
     <section v-else-if="activeSection === 'spaces'" class="profile-card">
       <header class="card-header">
@@ -1038,6 +1165,67 @@ onMounted(() => {
   background: var(--bg-surface-muted);
   color: var(--text-muted);
   cursor: not-allowed;
+}
+
+.context-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.context-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+
+.context-item-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.context-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.context-badge {
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.context-title {
+  font-size: 0.94rem;
+  font-weight: 600;
+}
+
+.context-summary {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.context-del-btn {
+  flex-shrink: 0;
+  padding: 6px 8px;
 }
 
 .spin-icon {
