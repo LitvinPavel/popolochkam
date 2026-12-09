@@ -10,12 +10,13 @@ import {
   Moon,
   Plus,
   RefreshCw,
+  Settings,
   Sparkles,
   Sun,
   Trash2,
-  User,
   Users
 } from 'lucide-vue-next'
+import FaqAssistant from '@/components/common/FaqAssistant.vue'
 import SyncBadge from '@/components/common/SyncBadge.vue'
 import { usePwaUpdate } from '@/composables/usePwaUpdate'
 import { useTheme } from '@/composables/useTheme'
@@ -263,8 +264,8 @@ onMounted(() => {
     <section class="profile-card">
       <header class="card-header">
         <div class="card-title-row">
-          <User :size="18" />
-          <h1 class="card-title">Профиль и настройки</h1>
+          <Settings :size="18" />
+          <h1 class="card-title">Настройки</h1>
         </div>
       </header>
 
@@ -539,6 +540,21 @@ onMounted(() => {
           </button>
         </div>
       </div>
+    </section>
+    <section class="profile-card">
+      <header class="card-header">
+        <div class="card-title-row">
+          <Sparkles :size="18" class="accent-icon" />
+          <div>
+            <h2 class="card-title">Помощь и FAQ</h2>
+            <p class="card-subtitle">
+              AI-помощник отвечает на вопросы о возможностях приложения по базе знаний
+            </p>
+          </div>
+        </div>
+      </header>
+
+      <FaqAssistant compact />
     </section>
   </main>
 </template>

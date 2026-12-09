@@ -92,7 +92,7 @@ async function handleLogout() {
     <ToastContainer />
 
     <MobileNav
-      v-if="route.path !== '/login' && authStore.isAuthenticated"
+      v-if="route.path !== '/login' && route.path !== '/welcome' && authStore.isAuthenticated"
       :pending-count="store.pendingCount"
     />
   </div>

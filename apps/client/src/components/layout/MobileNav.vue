@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { Inbox, Mic, User } from 'lucide-vue-next'
+import { Inbox, Mic, Settings } from 'lucide-vue-next'
 
 interface Props {
   pendingCount: number
@@ -13,7 +13,7 @@ const route = useRoute()
 const tabs = computed(() => [
   { to: '/', label: 'Запись', icon: Mic, badge: 0 },
   { to: '/inbox', label: 'Полочки', icon: Inbox, badge: props.pendingCount },
-  { to: '/profile', label: 'Профиль', icon: User, badge: 0 }
+  { to: '/settings', label: 'Настройки', icon: Settings, badge: 0 }
 ])
 </script>
 

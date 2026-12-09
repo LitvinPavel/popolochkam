@@ -5,6 +5,7 @@
     "dev": "pnpm --filter @popolochkam/client dev",
     "build": "pnpm --filter @popolochkam/client build",
     "typecheck": "pnpm --filter @popolochkam/client typecheck",
-    "test": "pnpm --filter @popolochkam/client test"
+    "test": "pnpm --filter @popolochkam/client test",
+    "rag:build": "python3 scripts/build_rag_index.py"
   }
 }

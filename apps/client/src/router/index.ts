@@ -4,30 +4,38 @@ import InboxView from '@/views/InboxView.vue'
 import ProfileView from '@/views/ProfileView.vue'
 import AuthView from '@/views/AuthView.vue'
 import InviteView from '@/views/InviteView.vue'
+import PreviewView from '@/views/PreviewView.vue'
 import { useAuthStore } from '@/stores/authStore'
 
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
+    { path: '/welcome', name: 'preview', component: PreviewView },
     { path: '/login', name: 'login', component: AuthView },
     { path: '/invite/:token', name: 'invite', component: InviteView },
     { path: '/', name: 'capture', component: CaptureView },
     { path: '/inbox', name: 'inbox', component: InboxView },
-    { path: '/profile', name: 'profile', component: ProfileView }
+    { path: '/settings', name: 'settings', component: ProfileView },
+    { path: '/profile', redirect: '/settings' }
   ]
 })
+
+const PUBLIC_PATHS = new Set(['/welcome', '/login'])
 
 router.beforeEach(async (to) => {
   const authStore = useAuthStore()
   await authStore.init()
 
-  if (authStore.isAuthEnabled && !authStore.isAuthenticated && to.path !== '/login') {
+  if (authStore.isAuthEnabled && !authStore.isAuthenticated && !PUBLIC_PATHS.has(to.path)) {
+    if (to.path === '/') {
+      return { path: '/welcome' }
+    }
     return {
       path: '/login',
       query: to.fullPath && to.fullPath !== '/' ? { redirect: to.fullPath } : undefined
     }
   }
-  if (to.path === '/login' && authStore.isAuthenticated) {
+  if (PUBLIC_PATHS.has(to.path) && authStore.isAuthenticated) {
     const redirect = typeof to.query.redirect === 'string' ? to.query.redirect : '/'
     return redirect.startsWith('/') ? redirect : '/'
   }

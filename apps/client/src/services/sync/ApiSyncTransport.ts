@@ -462,4 +462,42 @@ export class ApiSyncTransport implements SyncTransport {
     const blob = await response.blob()
     return URL.createObjectURL(blob)
   }
+
+  async askFaq(question: string): Promise<{
+    answer: string
+    sources: Array<{ title: string; section: string; source: string }>
+    mode: string
+  }> {
+    const url = `${this.originBase}/api/public/faq`
+    const response = await this.fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question })
+      },
+      25_000
+    )
+
+    if (!response.ok) {
+      let message = `HTTP ${response.status}`
+      try {
+        const body = (await response.json()) as { detail?: unknown; message?: unknown }
+        if (typeof body.detail === 'string' && body.detail) {
+          message = body.detail
+        } else if (typeof body.message === 'string' && body.message) {
+          message = body.message
+        }
+      } catch {
+        // ignore non-JSON body
+      }
+      throw new SyncHttpError(response.status, message)
+    }
+
+    return (await response.json()) as {
+      answer: string
+      sources: Array<{ title: string; section: string; source: string }>
+      mode: string
+    }
+  }
 }

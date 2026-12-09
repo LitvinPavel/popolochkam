@@ -15,7 +15,7 @@ const authStore = useAuthStore()
 const notesStore = useNotesStore()
 const spacesStore = useSpacesStore()
 
-const mode = shallowRef<AuthMode>('login')
+const mode = shallowRef<AuthMode>(route.query.mode === 'register' ? 'register' : 'login')
 const email = shallowRef('')
 const password = shallowRef('')
 const loading = shallowRef(false)
@@ -143,6 +143,10 @@ async function handleSubmit() {
           </span>
         </button>
       </form>
+
+      <RouterLink to="/welcome" class="auth-back-link">
+        ← О приложении и ответы на вопросы
+      </RouterLink>
     </section>
   </main>
 </template>
@@ -291,5 +295,17 @@ async function handleSubmit() {
 .auth-submit:disabled {
   opacity: 0.65;
   cursor: wait;
+}
+
+.auth-back-link {
+  text-align: center;
+  font-size: 0.84rem;
+  color: var(--accent-primary-text);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.auth-back-link:hover {
+  text-decoration: underline;
 }
 </style>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { Bell, CheckCheck, Inbox, LogOut, Mic, Moon, Sun, User } from 'lucide-vue-next'
+import { Bell, CheckCheck, Inbox, LogOut, Mic, Moon, Settings, Sun } from 'lucide-vue-next'
 import AppLogo from '@/components/common/AppLogo.vue'
 import SyncBadge from '@/components/common/SyncBadge.vue'
 import type { ThemeMode } from '@/composables/useTheme'
@@ -35,16 +35,20 @@ const spacesStore = useSpacesStore()
 
 const notifOpen = ref(false)
 
+const isPublicRoute = computed(
+  () => route.path === '/login' || route.path === '/welcome'
+)
+
 const showBell = computed(
   () =>
-    route.path !== '/login' &&
+    !isPublicRoute.value &&
     (spacesStore.spaces.length > 0 || notificationsStore.items.length > 0)
 )
 
 const navItems = computed(() => [
   { to: '/', label: 'Запись', icon: Mic, badge: 0 },
   { to: '/inbox', label: 'Полочки', icon: Inbox, badge: props.pendingCount },
-  { to: '/profile', label: 'Профиль', icon: User, badge: 0 }
+  { to: '/settings', label: 'Настройки', icon: Settings, badge: 0 }
 ])
 
 function actionLabel(action: string): string {
@@ -81,7 +85,7 @@ function handleNotificationClick(id: string, noteId: string) {
         <span class="brand-title">По полочкам</span>
       </RouterLink>
 
-      <nav v-if="route.path !== '/login'" class="desktop-nav" aria-label="Основная навигация">
+      <nav v-if="!isPublicRoute" class="desktop-nav" aria-label="Основная навигация">
         <RouterLink
           v-for="item in navItems"
           :key="item.to"
@@ -97,7 +101,7 @@ function handleNotificationClick(id: string, noteId: string) {
 
       <div class="header-actions">
         <SyncBadge
-          v-if="route.path !== '/login'"
+          v-if="!isPublicRoute"
           :health="health"
           :pending-count="pendingCount"
           :error-message="lastSyncError"
@@ -170,6 +174,10 @@ function handleNotificationClick(id: string, noteId: string) {
           <Sun v-if="theme === 'dark'" :size="17" />
           <Moon v-else :size="17" />
         </button>
+
+        <RouterLink v-if="route.path === '/welcome'" to="/login" class="header-login-link">
+          Войти
+        </RouterLink>
 
         <button
           v-if="showLogout"
@@ -440,6 +448,16 @@ function handleNotificationClick(id: string, noteId: string) {
 
 .desktop-only-btn {
   display: none;
+}
+
+.header-login-link {
+  padding: 6px 14px;
+  border-radius: var(--radius-full);
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  text-decoration: none;
+  font-size: 0.84rem;
+  font-weight: 600;
 }
 
 @media (min-width: 820px) {

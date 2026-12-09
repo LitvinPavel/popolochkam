@@ -553,6 +553,61 @@ async def _call_gigachat_json(
     return _extract_json_object(raw_text)
 
 
+async def call_gigachat_text(
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float = 0.1,
+    max_tokens: int = 450,
+) -> str:
+    """Call GigaChat-3-Ultra for grounded free-text responses (e.g. FAQ assistant)."""
+    auth_key = (
+        os.getenv("GIGACHAT_AUTH_KEY")
+        or os.getenv("SBER_GIGACHAT_AUTH_KEY")
+        or ""
+    ).strip()
+    if not auth_key:
+        raise RuntimeError(
+            "Не задан ключ GigaChat: установите переменную окружения GIGACHAT_AUTH_KEY"
+        )
+
+    scope = (os.getenv("GIGACHAT_SCOPE") or DEFAULT_GIGACHAT_SCOPE).strip() or DEFAULT_GIGACHAT_SCOPE
+    model = (os.getenv("GIGACHAT_MODEL") or DEFAULT_GIGACHAT_MODEL).strip() or DEFAULT_GIGACHAT_MODEL
+
+    access_token = await _get_sber_oauth_token(auth_key, scope)
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    payload = {
+        "model": model,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+
+    async with httpx.AsyncClient(timeout=25.0, verify=_get_sber_ssl_verify()) as client:
+        response = await client.post(GIGACHAT_CHAT_URL, headers=headers, json=payload)
+        if response.status_code == 401:
+            _oauth_cache.pop((auth_key, scope), None)
+            access_token = await _get_sber_oauth_token(auth_key, scope)
+            headers["Authorization"] = f"Bearer {access_token}"
+            response = await client.post(GIGACHAT_CHAT_URL, headers=headers, json=payload)
+        response.raise_for_status()
+        body = response.json()
+
+    choices = body.get("choices") or []
+    if not choices:
+        raise ValueError(f"GigaChat returned no choices: {body}")
+    raw_text = str((choices[0].get("message") or {}).get("content") or "").strip()
+    if not raw_text:
+        raise ValueError("GigaChat returned empty message content")
+    return raw_text
+
+
 async def structure_text_with_ai(
     transcript: str,
     existing_tags: list[str] | None = None,

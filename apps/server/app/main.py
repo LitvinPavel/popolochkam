@@ -11,7 +11,7 @@ from sqlalchemy import text
 
 from .auth import get_current_user
 from .deps import ensure_schema_initialized, get_db
-from .routers import auth_proxy, notes, profile, spaces
+from .routers import auth_proxy, faq, notes, profile, spaces
 from .worker import launch_worker
 
 logger = logging.getLogger(__name__)
@@ -40,6 +40,12 @@ if cors_origins:
 app.include_router(
     auth_proxy.router,
     prefix="/api/auth",
+)
+
+# Public FAQ assistant (no auth required)
+app.include_router(
+    faq.router,
+    prefix="/api/public/faq",
 )
 
 # Protected routers
