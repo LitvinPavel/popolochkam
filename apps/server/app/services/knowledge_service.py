@@ -295,3 +295,152 @@ async def find_related_notes(
             }
         )
     return results
+
+
+WEEKLY_DIGEST_SYSTEM_PROMPT = (
+    "Ты — персональный ассистент «По полочкам», составляющий краткий еженедельный обзор заметок.\n"
+    "Напиши 2–3 предложения об итогах недели и 2–3 конкретные рекомендации, какие идеи из [WEEK_NOTES] стоит развить.\n"
+    "Опирайся ТОЛЬКО на факты из [WEEK_NOTES], ссылайся на заметки в квадратных скобках, например [1], [2].\n"
+    "Пиши живо, по-деловому, без воды."
+)
+
+
+async def build_weekly_digest(
+    db: AsyncSession,
+    user_id: str | None,
+    space_id: UUID | None = None,
+    *,
+    days: int = 7,
+    personal_only: bool = False,
+) -> dict[str, Any]:
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=days)
+
+    notes = await load_user_notes_scope(db, user_id, space_id=space_id, limit=250)
+    if personal_only:
+        notes = [n for n in notes if n.space_id is None]
+
+    period_notes: list[Note] = []
+    for note in notes:
+        dt = note.recorded_at or note.created_at
+        if dt is None:
+            continue
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        if dt >= cutoff:
+            period_notes.append(note)
+
+    tag_counter: Counter[str] = Counter()
+    open_tasks: list[dict[str, Any]] = []
+    completed_tasks_count = 0
+    ideas_count = 0
+
+    for note in period_notes:
+        tags = [str(t).strip() for t in (note.tags or []) if str(t).strip()]
+        for tag in tags:
+            tag_counter[tag] += 1
+        lower_tags = {t.lower() for t in tags}
+        if "идея" in lower_tags or "проект" in lower_tags or "мысль" in lower_tags:
+            ideas_count += 1
+
+        for item in (note.action_items or []):
+            if not isinstance(item, dict) or not item.get("text"):
+                continue
+            if item.get("done"):
+                completed_tasks_count += 1
+            else:
+                open_tasks.append(
+                    {
+                        "note_id": note.id,
+                        "note_title": note.title or "Заметка",
+                        "text": str(item.get("text")),
+                        "recorded_at": note.recorded_at or note.created_at or now,
+                    }
+                )
+
+    if ideas_count == 0 and period_notes:
+        ideas_count = sum(
+            1
+            for n in period_notes
+            if not (n.action_items or [])
+        )
+
+    top_topics = [
+        {"tag": tag, "count": count}
+        for tag, count in tag_counter.most_common(5)
+    ]
+
+    highlight_notes = [
+        {
+            "id": note.id,
+            "title": note.title or "Заметка",
+            "recorded_at": note.recorded_at or note.created_at or now,
+            "snippet": _build_note_snippet(note),
+            "tags": [str(t) for t in (note.tags or [])[:4]],
+        }
+        for note in period_notes[:6]
+    ]
+
+    if not period_notes:
+        return {
+            "period_days": days,
+            "period_start": cutoff,
+            "period_end": now,
+            "total_notes": 0,
+            "ideas_count": 0,
+            "open_tasks_count": 0,
+            "completed_tasks_count": 0,
+            "top_topics": [],
+            "open_tasks": [],
+            "highlight_notes": [],
+            "ai_summary": f"За последние {days} дн. новых заметок пока не было.",
+            "mode": "empty",
+        }
+
+    context_blocks: list[str] = []
+    for idx, note in enumerate(period_notes[:12], start=1):
+        date_str = note.recorded_at.date().isoformat() if note.recorded_at else ""
+        tags_str = ", ".join(f"#{t}" for t in (note.tags or []))
+        body = (note.summary or note.raw_transcript or "")[:320]
+        context_blocks.append(f"[{idx}] {note.title or 'Заметка'} ({date_str}) {tags_str}\n{body}".strip())
+
+    user_prompt = (
+        f"[STATS]\nЗаметок: {len(period_notes)}, идей: {ideas_count}, "
+        f"открытых задач: {len(open_tasks)}, выполнено: {completed_tasks_count}.\n\n"
+        "[WEEK_NOTES]\n" + "\n\n---\n\n".join(context_blocks)
+    )
+
+    ai_summary = ""
+    mode = "gigachat"
+    try:
+        ai_summary = await call_gigachat_text(
+            system_prompt=WEEKLY_DIGEST_SYSTEM_PROMPT,
+            user_prompt=user_prompt,
+            temperature=0.2,
+            max_tokens=420,
+        )
+    except Exception as exc:
+        logger.warning("Weekly digest GigaChat failed, using fallback: %s", exc)
+        mode = "heuristic_fallback"
+        topics_str = ", ".join(f"#{t['tag']}" for t in top_topics[:3])
+        parts = [f"За последние {days} дн. добавлено заметок: {len(period_notes)} (идей: {ideas_count})."]
+        if topics_str:
+            parts.append(f"Чаще всего встречались темы: {topics_str}.")
+        if open_tasks:
+            parts.append(f"Осталось незавершённых задач: {len(open_tasks)} — стоит начать с «{open_tasks[0]['text']}».")
+        ai_summary = " ".join(parts)
+
+    return {
+        "period_days": days,
+        "period_start": cutoff,
+        "period_end": now,
+        "total_notes": len(period_notes),
+        "ideas_count": ideas_count,
+        "open_tasks_count": len(open_tasks),
+        "completed_tasks_count": completed_tasks_count,
+        "top_topics": top_topics,
+        "open_tasks": open_tasks[:12],
+        "highlight_notes": highlight_notes,
+        "ai_summary": ai_summary,
+        "mode": mode,
+    }

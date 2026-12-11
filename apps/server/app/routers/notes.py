@@ -33,10 +33,12 @@ from ..schemas import (
     NoteSourceRef,
     NoteUpdate,
     RelatedNoteRef,
+    WeeklyDigestResponse,
 )
 from ..services.ai_pipeline import structure_text_with_ai, transcribe_audio_with_ai
 from ..services.knowledge_service import (
     ask_notes_knowledge_base,
+    build_weekly_digest,
     find_related_notes,
     load_user_notes_scope,
     rank_notes_by_query,
@@ -604,6 +606,31 @@ async def ask_notes(
         sources=[NoteSourceRef(**src) for src in result["sources"]],
         mode=result["mode"],
     )
+
+
+@router.get("/digest", response_model=WeeklyDigestResponse)
+async def get_weekly_digest(
+    request: Request,
+    days: int = Query(7, ge=1, le=30),
+    space_id: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
+):
+    _enforce_ai_rate_limit(request, current_user)
+    parsed_sid: UUID | None = None
+    if space_id and space_id not in {"all", "personal"}:
+        parsed_sid = _parse_optional_uuid(space_id)
+        if parsed_sid is not None:
+            await require_space_membership(db, parsed_sid, current_user.user_id)
+
+    data = await build_weekly_digest(
+        db,
+        current_user.user_id,
+        space_id=parsed_sid,
+        days=days,
+        personal_only=(space_id == "personal"),
+    )
+    return WeeklyDigestResponse(**data)
 
 
 @router.get("/{note_id}", response_model=NoteRead)

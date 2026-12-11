@@ -13,7 +13,8 @@ import {
   ApiSyncTransport,
   type NotePatchPayload,
   type NotesAskResponse,
-  type RelatedNoteRef
+  type RelatedNoteRef,
+  type WeeklyDigestResponse
 } from '@/services/sync/ApiSyncTransport'
 import { MockSyncTransport } from '@/services/sync/MockSyncTransport'
 import { SyncQueueService, type SyncTransport } from '@/services/sync/SyncQueueService'
@@ -1032,6 +1033,101 @@ export const useNotesStore = defineStore('notes', () => {
     }))
   }
 
+  async function fetchWeeklyDigest(
+    days = 7,
+    spaceId?: string | null
+  ): Promise<WeeklyDigestResponse> {
+    if (apiTransport && !isOffline.value && authStore.isAuthenticated) {
+      try {
+        return await apiTransport.getWeeklyDigest(days, spaceId)
+      } catch {
+        // Откатываемся на локальный расчёт дайджеста
+      }
+    }
+
+    const now = new Date()
+    const cutoff = new Date(now.getTime() - days * 24 * 60 * 60 * 1000)
+    const periodNotes = sortedNotes.value.filter((note) => {
+      if (spaceId === 'personal' && note.space_id) return false
+      if (spaceId && spaceId !== 'all' && spaceId !== 'personal' && note.space_id !== spaceId) {
+        return false
+      }
+      return new Date(note.recorded_at).getTime() >= cutoff.getTime()
+    })
+
+    const tagCounts = new Map<string, number>()
+    const openTasks: WeeklyDigestResponse['open_tasks'] = []
+    let completedTasksCount = 0
+    let ideasCount = 0
+
+    for (const note of periodNotes) {
+      for (const tag of note.tags) {
+        tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1)
+      }
+      const lowerTags = note.tags.map((t) => t.toLowerCase())
+      if (
+        lowerTags.some((t) => t === 'идея' || t === 'проект' || t === 'мысль') ||
+        note.action_items.length === 0
+      ) {
+        ideasCount += 1
+      }
+      for (const item of note.action_items) {
+        if (item.done) {
+          completedTasksCount += 1
+        } else {
+          openTasks.push({
+            note_id: note.id,
+            note_title: note.title,
+            text: item.text,
+            recorded_at: note.recorded_at
+          })
+        }
+      }
+    }
+
+    const topTopics = [...tagCounts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([tag, count]) => ({ tag, count }))
+
+    const highlightNotes = periodNotes.slice(0, 6).map((note) => ({
+      id: note.id,
+      title: note.title,
+      recorded_at: note.recorded_at,
+      snippet: (note.summary || note.raw_transcript || note.title).slice(0, 180),
+      tags: note.tags.slice(0, 4)
+    }))
+
+    const topicsText = topTopics.slice(0, 3).map((t) => `#${t.tag}`).join(', ')
+    const aiSummary =
+      periodNotes.length === 0
+        ? `За последние ${days} дн. новых заметок пока не было.`
+        : [
+            `За последние ${days} дн. добавлено заметок: ${periodNotes.length} (идей: ${ideasCount}).`,
+            topicsText ? `Частые темы: ${topicsText}.` : '',
+            openTasks.length > 0
+              ? `Незавершённых задач: ${openTasks.length}.`
+              : 'Все задачи периода выполнены.'
+          ]
+            .filter(Boolean)
+            .join(' ')
+
+    return {
+      period_days: days,
+      period_start: cutoff.toISOString(),
+      period_end: now.toISOString(),
+      total_notes: periodNotes.length,
+      ideas_count: ideasCount,
+      open_tasks_count: openTasks.length,
+      completed_tasks_count: completedTasksCount,
+      top_topics: topTopics,
+      open_tasks: openTasks.slice(0, 12),
+      highlight_notes: highlightNotes,
+      ai_summary: aiSummary,
+      mode: 'local_fallback'
+    }
+  }
+
   return {
     notes,
     sortedNotes,
@@ -1063,6 +1159,7 @@ export const useNotesStore = defineStore('notes', () => {
     searchNotesSemantic,
     askKnowledgeBase,
     fetchRelatedNotes,
+    fetchWeeklyDigest,
     onAuthSignedIn,
     onAuthSignedOut
   }

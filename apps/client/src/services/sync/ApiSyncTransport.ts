@@ -58,6 +58,41 @@ export interface RelatedNoteRef {
   score: number
 }
 
+export interface DigestTopicCount {
+  tag: string
+  count: number
+}
+
+export interface DigestOpenTask {
+  note_id: string
+  note_title: string
+  text: string
+  recorded_at: string
+}
+
+export interface DigestNoteRef {
+  id: string
+  title: string
+  recorded_at: string
+  snippet: string
+  tags: string[]
+}
+
+export interface WeeklyDigestResponse {
+  period_days: number
+  period_start: string
+  period_end: string
+  total_notes: number
+  ideas_count: number
+  open_tasks_count: number
+  completed_tasks_count: number
+  top_topics: DigestTopicCount[]
+  open_tasks: DigestOpenTask[]
+  highlight_notes: DigestNoteRef[]
+  ai_summary: string
+  mode: string
+}
+
 export interface ApiSyncTransportOptions {
   baseUrl: string
   token?: string
@@ -592,5 +627,13 @@ export class ApiSyncTransport implements SyncTransport {
     return this.requestJson<RelatedNoteRef[]>(
       `/notes/${encodeURIComponent(noteId)}/related?limit=${limit}`
     )
+  }
+
+  async getWeeklyDigest(days = 7, spaceId?: string | null): Promise<WeeklyDigestResponse> {
+    const params = new URLSearchParams({ days: String(days) })
+    if (spaceId) {
+      params.set('space_id', spaceId)
+    }
+    return this.requestJson<WeeklyDigestResponse>(`/notes/digest?${params.toString()}`, {}, 35_000)
   }
 }

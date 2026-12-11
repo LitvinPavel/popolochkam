@@ -224,3 +224,38 @@ class RelatedNoteRef(BaseModel):
     open_tasks_count: int = 0
     total_tasks_count: int = 0
     score: float
+
+
+class DigestTopicCount(BaseModel):
+    tag: str
+    count: int
+
+
+class DigestOpenTask(BaseModel):
+    note_id: UUID
+    note_title: str
+    text: str
+    recorded_at: datetime
+
+
+class DigestNoteRef(BaseModel):
+    id: UUID
+    title: str
+    recorded_at: datetime
+    snippet: str
+    tags: list[str] = Field(default_factory=list)
+
+
+class WeeklyDigestResponse(BaseModel):
+    period_days: int
+    period_start: datetime
+    period_end: datetime
+    total_notes: int
+    ideas_count: int
+    open_tasks_count: int
+    completed_tasks_count: int
+    top_topics: list[DigestTopicCount] = Field(default_factory=list)
+    open_tasks: list[DigestOpenTask] = Field(default_factory=list)
+    highlight_notes: list[DigestNoteRef] = Field(default_factory=list)
+    ai_summary: str
+    mode: str
