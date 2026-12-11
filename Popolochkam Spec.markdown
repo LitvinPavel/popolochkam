@@ -1,18 +1,18 @@
-# По полочкам (`popolochkam`) — Архитектура и ТЗ проекта (Offline-First Voice Notes + Second Brain)
+# По полочкам (`popolochkam`) — Исходная спецификация продукта
 
-Документ подготовлен для быстрого старта разработки и передачи в AI-агента (Antigravity) в качестве базовой спецификации.
+> **Актуальная архитектура и реализованный стек** описаны в [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md). Этот документ сохранён как исходное ТЗ проекта и обновлён под действующие технологии (Yandex SpeechKit v1 + Sber GigaChat-3-Ultra + PostgreSQL).
 
 ## 1. Суть продукта и ключевой сценарий
 
 **Проблема:** мысли приходят в дороге (в машине, метро, без интернета или без VPN), а к моменту возвращения к компьютеру часть контекста забывается.
 
-**Решение:** кроссплатформенное приложение **«По полочкам»** (Web + Android/iOS, позже Desktop и умные часы) с фокусом на мгновенный офлайн-захват голоса и последующее автоматическое структурирование на собственном сервере.
+**Решение:** кроссплатформенное PWA-приложение **«По полочкам»** с фокусом на мгновенный офлайн-захват голоса и последующее автоматическое структурирование на собственном сервере.
 
-**Базовый поток (MVP):**
+**Базовый поток:**
 1. Пользователь нажимает одну большую кнопку записи на телефоне без интернета и VPN.
-2. Аудиофайл и метаданные (`client_id`, `recorded_at`, опциональный тег) сохраняются локально со статусом `pending_sync`.
+2. Аудиофайл и метаданные (`client_id`, `recorded_at`, опциональный тег) сохраняются локально в `IndexedDB` со статусом `pending_sync`.
 3. При появлении сети клиент отправляет несинхронизированные записи на сервер (идемпотентно по `client_id`, чтобы при обрывах не плодить дубли).
-4. Сервер прогоняет аудио через русскую офлайн-модель распознавания речи [`GigaAM`](https://github.com/salute-developers/GigaAM) (ONNX), затем структурирует текст через LLM в единый формат: краткая выжимка, задачи, теги и отдельный блок «Вопросы для AI».
+4. Сервер расшифровывает аудио через **Yandex SpeechKit v1**, затем структурирует текст через **Sber GigaChat-3-Ultra** в единый формат: заголовок, краткая выжимка, задачи, теги и уточняющие вопросы (`ai_questions`).
 5. Клиент подтягивает готовые структурированные заметки.
 
 ---
@@ -21,15 +21,13 @@
 
 | Слой | Технология | Зачем выбрано |
 | :--- | :--- | :--- |
-| Frontend / UI | **Vue 3 + TypeScript + Vite + Pinia** | Кроссбраузерный веб, строгая типизация, быстрая разработка |
-| Mobile Bridge | **[Capacitor](https://capacitorjs.com/docs/apis/filesystem)** | Нативный доступ к ФС телефона (`@capacitor/filesystem`) и фоновой записи без ограничений браузера |
-| Desktop (Фаза 2) | **[`capacitor-tauri`](https://github.com/capawesome-team/capacitor-tauri)** или **[`capacitor-electron`](https://github.com/capawesome-team/capacitor-electron)** | Сборка того же кода под macOS, Windows и Linux |
-| Web Offline Storage | **[IndexedDB / OPFS](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Storage_quotas_and_eviction_criteria)** | Локальное хранение аудио-блобов и очереди в браузере на десктопе |
-| Backend API | **Python 3.11+ / FastAPI** | Единая экосистема с `GigaAM`, простая асинхронная очередь задач |
-| ASR (Speech-to-Text) | **[`GigaAM`](https://github.com/salute-developers/GigaAM) (ONNX)** | Высокое качество распознавания русской речи, работает локально на CPU без облачных API |
-| LLM Structuring | **Адаптер (OpenAI-compatible / GigaChat / YandexGPT / Ollama)** | Лёгкое переключение между облачным API и локальной моделью |
-| База данных | **SQLite (MVP) -> PostgreSQL** | Нулевая сложность деплоя на старте, простой переезд при росте |
-| Инфраструктура | **Docker Compose + Nginx/Caddy** | Запуск на одном недорогом VPS в РФ без VPN |
+| Frontend / UI | **Vue 3 + TypeScript + Vite + Pinia** | Кроссбраузерный веб и PWA, строгая типизация, быстрая разработка |
+| Web Offline Storage | **IndexedDB** | Локальное хранение аудио-блобов, кэша заметок и очереди в браузере |
+| Backend API | **Python 3.11+ / FastAPI** | Быстрый асинхронный API, SQLAlchemy 2.0 + `asyncpg` |
+| ASR (Speech-to-Text) | **Yandex SpeechKit REST API v1** | Точное распознавание русской речи в РФ без VPN, поддержка `oggopus` и автоконвертации |
+| LLM Structuring | **Sber GigaChat-3-Ultra** | Структурирование заметок, Q&A и еженедельный обзор на русском языке из РФ без VPN |
+| База данных | **PostgreSQL (`asyncpg`)** | Надёжное хранение заметок, общих пространств и пользовательского контекста |
+| Инфраструктура | **GitHub Pages (PWA) + Layero / Docker** | Работает из РФ без VPN |
 
 ---
 
@@ -66,29 +64,24 @@ popolochkam/
 │   │   ├── package.json
 │   │   └── vite.config.ts
 │   │
-│   └── server/                         # FastAPI + GigaAM + LLM Worker
+│   └── server/                         # FastAPI + Yandex SpeechKit + GigaChat
 │       ├── app/
-│       │   ├── api/
-│       │   │   └── v1/
-│       │   │       ├── notes.py        # Эндпоинты загрузки аудио/текста и получения заметок
-│       │   │       └── health.py
-│       │   ├── core/
-│       │   │   ├── auth.py             # Проверка Bearer API-токена
-│       │   │   ├── config.py           # Настройки через Pydantic Settings (.env)
-│       │   │   └── database.py         # Подключение к SQLite / PostgreSQL
-│       │   ├── models/
-│       │   │   └── note.py             # SQLAlchemy / SQLModel модели
-│       │   ├── schemas/
-│       │   │   └── note.py             # Pydantic схемы запросов и ответов
+│       │   ├── routers/
+│       │   │   ├── notes.py            # Заметки, поиск, Q&A, дайджест и экспорт
+│       │   │   ├── profile.py          # Профиль, память AI и привязка Telegram
+│       │   │   ├── spaces.py           # Общие пространства и приглашения
+│       │   │   ├── integrations.py     # Telegram webhook
+│       │   │   └── auth_proxy.py       # Регистрация, вход, отзыв токенов
 │       │   ├── services/
-│       │   │   ├── asr_service.py      # Обёртка над GigaAM ONNX + ffmpeg конвертация
-│       │   │   ├── llm_service.py      # Промпт и парсинг JSON-структуры от LLM
-│       │   │   └── pipeline.py         # Фоновая обработка: audio/text -> structured JSON
+│       │   │   ├── ai_pipeline.py      # Yandex SpeechKit v1 + GigaChat-3-Ultra
+│       │   │   ├── knowledge_service.py# Поиск, Q&A, связи и еженедельный обзор
+│       │   │   ├── rag_service.py      # BM25 + стемминг
+│       │   │   └── user_context_service.py
 │       │   └── main.py
 │       ├── Dockerfile
 │       └── requirements.txt
 │
-├── docker-compose.yml                  # client (nginx) + server (fastapi) + volumes
+├── docker-compose.yml                  # db (PostgreSQL) + server (fastapi)
 ├── .env.example
 └── README.md
 ```
@@ -100,22 +93,22 @@ popolochkam/
 ### Статусы записи (`status`)
 1. `pending_sync` — записано локально на клиенте, ждёт интернета (только клиент).
 2. `uploading` — в процессе отправки на сервер (только клиент).
-3. `queued` — принято сервером, аудио/текст сохранены, ждёт очереди на обработку.
-4. `transcribed` — распознано через `GigaAM`, ждёт LLM.
-5. `structured` — полностью обработано, готово к просмотру.
-6. `failed` — ошибка распознавания или LLM (сохраняется `error_message` для ручного перезапуска).
+3. `queued` — принято сервером, аудио/текст сохранены, ждёт обработки.
+4. `transcribed` — распознано через Yandex SpeechKit, ждёт LLM.
+5. `structured` — полностью обработано `GigaChat-3-Ultra`, готово к просмотру.
+6. `failed` — ошибка распознавания или LLM (сохраняется `error_message` и исходные данные для ручного перезапуска).
 
 ### Поля заметки (`Note`)
 * `id` (UUID, генерируется сервером)
 * `client_id` (UUID, генерируется клиентом до отправки — ключ идемпотентности)
 * `source` (`"app"` | `"shortcuts"` | `"watch"` | `"telegram"` — источник захвата)
 * `recorded_at` (ISO 8601 timestamp — реальное время записи в дороге, а не время загрузки)
-* `audio_path` (nullable string — путь к файлу на сервере или локально на клиенте; `null` для текстового ввода)
-* `raw_transcript` (полный текст из `GigaAM` или переданный текст)
+* `audio_path` (nullable string — путь к файлу на сервере; `null` для текстового ввода)
+* `raw_transcript` (полный текст из SpeechKit или переданный текст)
 * `title` (короткий заголовок от LLM)
 * `summary` (суть мысли в 1–2 предложениях)
-* `action_items` (JSON-массив задач: `{ "text": string, "done": boolean }`)
-* `ai_questions` (JSON-массив вопросов, которые пользователь хотел обсудить с AI)
+* `action_items` (JSON-массив задач: `{ "id": string, "text": string, "done": boolean }`)
+* `ai_questions` (JSON-массив уточняющих вопросов при неясных деталях)
 * `tags` (JSON-массив тегов/проектов, например `["работа", "идея"]`)
 * `status` (enum)
 * `error_message` (nullable string)
@@ -123,17 +116,15 @@ popolochkam/
 
 ---
 
-## 5. Минимальный API-контракт (MVP)
+## 5. Основные эндпоинты API
 
-Все защищённые эндпоинты принимают заголовок `Authorization: Bearer <API_TOKEN>` (личный токен из `.env` для MVP — это позволяет подключать любые внешние клиенты вроде Apple Shortcuts или Telegram-бота без сложного OAuth).
+Защищённые эндпоинты принимают `Authorization: Bearer <JWT>` (получается через `/api/auth/login` или `/api/auth/register`).
 
-* `POST /api/v1/notes/audio`
-  * Принимает `multipart/form-data`: `file` (аудио), `client_id` (UUID), `recorded_at` (datetime), `hint_tag` (опционально), `source` (опционально).
-  * Если запись с таким `client_id` уже есть в БД — возвращает существующую заметку (`200 OK`) без повторной постановки в очередь.
-  * Иначе сохраняет файл, создаёт запись со статусом `queued`, запускает `BackgroundTasks` (или воркер) и возвращает `202 Accepted`.
-* `POST /api/v1/notes/text`
-  * Принимает JSON: `{ "text": string, "client_id": UUID, "recorded_at": datetime, "hint_tag"?: string, "source"?: string }`.
-  * Пропускает этап `GigaAM` и сразу ставит заметку в LLM-пайплайн на структурирование (идеально для диктовки через Apple Shortcuts на Apple Watch, Siri или быстрого текстового инпута).
+* `POST /api/v1/notes/audio` — загрузка аудио (`multipart/form-data`) и расшифровка через SpeechKit.
+* `POST /api/v1/notes/text` — приём текста (в т.ч. из Apple Shortcuts / Watch) и структурирование через GigaChat.
+* `GET /api/v1/notes` — список заметок, отсортированных по `recorded_at DESC`.
+* `PATCH /api/v1/notes/{id}` — ручное редактирование карточки.
+* `POST /api/v1/notes/{id}/structure` и `/transcribe` — ручной перезапуск шагов пайплайна.
 * `GET /api/v1/notes?status=&tag=&limit=50&offset=0`
   * Возвращает список заметок, отсортированных по `recorded_at DESC`.
 * `PATCH /api/v1/notes/{id}`
@@ -165,16 +156,16 @@ popolochkam/
 ### Этап 1. Каркас и бэкенд-заглушка
 * Инициализировать монорепозиторий (`apps/client`, `apps/server`, `docker-compose.yml`).
 * Поднять FastAPI с SQLite, Bearer-авторизацией, моделью `Note` и эндпоинтами `/api/v1/notes/audio`, `/api/v1/notes/text`, `/api/v1/notes`, `/api/v1/notes/{id}`.
-* На этапе 1 вместо реальных `GigaAM` и LLM поставить mock-сервисы, чтобы сразу проверить загрузку аудио/текста и идемпотентность по `client_id`.
+* На этапе 1 поставить mock-сервисы, чтобы сразу проверить загрузку аудио/текста и идемпотентность по `client_id`.
 
 ### Этап 2. Offline-First клиент на Vue 3
-* Реализовать `StorageAdapter` (сначала `WebStorageAdapter` на IndexedDB/OPFS) и адаптивный UI с поддержкой `safe-area-inset`.
-* Реализовать экран `CaptureView.vue` с крупной кнопкой записи (удобно нажимать за рулём) и выбором опционального быстрого тега.
-* Реализовать `SyncQueueService.ts`: при появлении сети (`navigator.onLine` / событие `online`) автоматически выгружать все записи со статусом `pending_sync` с экспоненциальным backoff при ошибках.
+* Реализовать `StorageAdapter` (`WebStorageAdapter` на IndexedDB) и адаптивный UI с поддержкой `safe-area-inset`.
+* Реализовать экран `CaptureView.vue` с крупной кнопкой записи и выбором быстрого тега.
+* Реализовать `SyncQueueService.ts`: при появлении сети автоматически выгружать все записи со статусом `pending_sync` с экспоненциальным backoff.
 
-### Этап 3. Интеграция GigaAM и LLM на сервере
-* Подключить [`GigaAM`](https://github.com/salute-developers/GigaAM) (ONNX) и `ffmpeg` (конвертация входящих `.webm`/`.m4a`/`.ogg` в 16kHz mono WAV перед распознаванием).
-* Подключить LLM-сервис с системным промптом, возвращающим строгий JSON (`title`, `summary`, `action_items`, `ai_questions`, `tags`).
+### Этап 3. Интеграция SpeechKit и GigaChat на сервере
+* Подключить Yandex SpeechKit REST API v1 и `imageio-ffmpeg` для конвертации аудиоформатов.
+* Подключить `GigaChat-3-Ultra` с системным промптом и Pydantic-валидацией (`title`, `summary`, `action_items`, `ai_questions`, `tags`).
 
 ### Этап 4. Мобильная сборка (Capacitor) и полировка
 * Добавить Capacitor в `apps/client`, реализовать `NativeStorageAdapter` через `@capacitor/filesystem` и проверку сети через `@capacitor/network`.
