@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, shallowRef, watch } from 'vue'
+import { computed, onUnmounted, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Loader2, Users } from 'lucide-vue-next'
 import InboxFilters, { type StatusFilter } from '@/components/inbox/InboxFilters.vue'
@@ -86,6 +86,20 @@ const selectedNote = computed(() => {
   )
 })
 
+const isMobileSheetVisible = computed(() => mobileDetailOpen.value && Boolean(selectedNote.value))
+
+watch(isMobileSheetVisible, (open) => {
+  if (typeof document !== 'undefined') {
+    document.body.style.overflow = open ? 'hidden' : ''
+  }
+})
+
+onUnmounted(() => {
+  if (typeof document !== 'undefined') {
+    document.body.style.overflow = ''
+  }
+})
+
 watch(
   () => route.query.note,
   (noteId) => {
@@ -114,11 +128,11 @@ function handleDelete(noteId: string) {
 <template>
   <main class="inbox-page">
     <div class="inbox-header">
-      <div>
+      <div class="inbox-title-row">
         <h1 class="page-title">Полочки</h1>
-        <p class="page-subtitle">
+        <span class="page-subtitle">
           {{ filteredNotes.length }} {{ pluralizeNotes(filteredNotes.length) }}
-        </p>
+        </span>
       </div>
       <span v-if="store.isInitialLoading" class="loading-pill">
         <Loader2 :size="14" class="spin-icon" />
@@ -128,37 +142,41 @@ function handleDelete(noteId: string) {
 
     <div
       v-if="spacesStore.spaces.length > 0"
-      class="space-tabs"
-      role="tablist"
-      aria-label="Фильтр по пространствам"
+      class="space-tabs-wrap"
     >
-      <button
-        type="button"
-        class="space-tab"
-        :class="{ 'space-tab--active': spaceFilter === 'all' }"
-        @click="spaceFilter = 'all'"
+      <div
+        class="space-tabs"
+        role="tablist"
+        aria-label="Фильтр по пространствам"
       >
-        Все
-      </button>
-      <button
-        type="button"
-        class="space-tab"
-        :class="{ 'space-tab--active': spaceFilter === 'personal' }"
-        @click="spaceFilter = 'personal'"
-      >
-        Личное
-      </button>
-      <button
-        v-for="space in spacesStore.spaces"
-        :key="space.id"
-        type="button"
-        class="space-tab"
-        :class="{ 'space-tab--active': spaceFilter === space.id }"
-        @click="spaceFilter = space.id"
-      >
-        <Users :size="13" />
-        <span>{{ space.name }}</span>
-      </button>
+        <button
+          type="button"
+          class="space-tab"
+          :class="{ 'space-tab--active': spaceFilter === 'all' }"
+          @click="spaceFilter = 'all'"
+        >
+          Все
+        </button>
+        <button
+          type="button"
+          class="space-tab"
+          :class="{ 'space-tab--active': spaceFilter === 'personal' }"
+          @click="spaceFilter = 'personal'"
+        >
+          Личное
+        </button>
+        <button
+          v-for="space in spacesStore.spaces"
+          :key="space.id"
+          type="button"
+          class="space-tab"
+          :class="{ 'space-tab--active': spaceFilter === space.id }"
+          @click="spaceFilter = space.id"
+        >
+          <Users :size="13" />
+          <span>{{ space.name }}</span>
+        </button>
+      </div>
     </div>
 
     <InboxFilters
@@ -221,29 +239,31 @@ function handleDelete(noteId: string) {
       </div>
     </div>
 
-    <div
-      v-if="mobileDetailOpen && selectedNote"
-      class="mobile-sheet-backdrop"
-      @click.self="mobileDetailOpen = false"
-    >
-      <div class="mobile-sheet">
-        <NoteDetailPanel
-          :note="selectedNote"
-          :processing-step="store.processingSteps[selectedNote.id] ?? null"
-          :resolve-audio="store.getPlayableAudioUrl"
-          show-close
-          @close="mobileDetailOpen = false"
-          @toggle-action="store.toggleActionItem"
-          @add-action="store.addActionItem"
-          @append="store.appendToNote"
-          @update-note="store.updateNoteFields"
-          @transcribe="store.transcribeNote"
-          @structure="store.structureNote"
-          @reprocess="store.reprocessNote"
-          @delete="handleDelete"
-        />
+    <Teleport to="body">
+      <div
+        v-if="isMobileSheetVisible && selectedNote"
+        class="mobile-sheet-backdrop"
+        @click.self="mobileDetailOpen = false"
+      >
+        <div class="mobile-sheet" role="dialog" aria-modal="true" :aria-label="selectedNote.title">
+          <NoteDetailPanel
+            :note="selectedNote"
+            :processing-step="store.processingSteps[selectedNote.id] ?? null"
+            :resolve-audio="store.getPlayableAudioUrl"
+            show-close
+            @close="mobileDetailOpen = false"
+            @toggle-action="store.toggleActionItem"
+            @add-action="store.addActionItem"
+            @append="store.appendToNote"
+            @update-note="store.updateNoteFields"
+            @transcribe="store.transcribeNote"
+            @structure="store.structureNote"
+            @reprocess="store.reprocessNote"
+            @delete="handleDelete"
+          />
+        </div>
       </div>
-    </div>
+    </Teleport>
   </main>
 </template>
 
@@ -251,10 +271,10 @@ function handleDelete(noteId: string) {
 .inbox-page {
   max-width: 1200px;
   margin: 0 auto;
-  padding: 20px 16px 32px;
+  padding: 14px 16px 32px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 
 .inbox-header {
@@ -264,16 +284,21 @@ function handleDelete(noteId: string) {
   gap: 12px;
 }
 
+.inbox-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
 .page-title {
   margin: 0;
-  font-size: 1.5rem;
+  font-size: 1.4rem;
   font-weight: 700;
   letter-spacing: -0.02em;
 }
 
 .page-subtitle {
-  margin: 2px 0 0;
-  font-size: 0.875rem;
+  font-size: 0.85rem;
   color: var(--text-muted);
 }
 
@@ -288,13 +313,21 @@ function handleDelete(noteId: string) {
   font-size: 0.8rem;
 }
 
+.space-tabs-wrap {
+  position: relative;
+  min-width: 0;
+}
+
 .space-tabs {
   display: flex;
   align-items: center;
   gap: 6px;
   overflow-x: auto;
-  padding-bottom: 2px;
+  padding: 1px 16px 2px 0;
   scrollbar-width: none;
+  scroll-padding-inline: 16px;
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 20px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 20px), transparent 100%);
 }
 
 .space-tabs::-webkit-scrollbar {
@@ -306,12 +339,12 @@ function handleDelete(noteId: string) {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 6px 12px;
+  padding: 5px 12px;
   border-radius: var(--radius-full);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-secondary);
-  font-size: 0.82rem;
+  font-size: 0.8125rem;
   font-weight: 500;
 }
 
@@ -379,18 +412,22 @@ function handleDelete(noteId: string) {
 .mobile-sheet-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 40;
-  background: rgba(0, 0, 0, 0.45);
+  z-index: 70;
+  background: rgba(9, 12, 16, 0.62);
+  backdrop-filter: blur(4px);
   display: flex;
   align-items: flex-end;
-  padding: 12px 10px calc(12px + var(--safe-bottom));
+  padding: calc(12px + var(--safe-top)) 10px calc(12px + var(--safe-bottom));
 }
 
 .mobile-sheet {
   width: 100%;
-  max-height: 86dvh;
+  max-height: calc(100dvh - 24px - var(--safe-top) - var(--safe-bottom));
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
 }
 
 .spin-icon {
@@ -406,6 +443,7 @@ function handleDelete(noteId: string) {
 @media (min-width: 960px) {
   .inbox-page {
     padding: 24px;
+    gap: 14px;
   }
 
   .inbox-split {

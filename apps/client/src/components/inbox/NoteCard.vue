@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { Calendar, CheckSquare, Mic, Users } from 'lucide-vue-next'
 import type { Note } from '@/types/note'
-import { formatDuration, formatRecordedAt, sourceLabel, statusLabel } from '@/utils/formatters'
+import { formatDuration, formatRecordedAt, statusLabel } from '@/utils/formatters'
 
 interface Props {
   note: Note
@@ -18,7 +18,15 @@ const props = withDefaults(defineProps<Props>(), {
 })
 const emit = defineEmits<Emits>()
 
+const totalTasks = computed(() => props.note.action_items.length)
 const doneTasks = computed(() => props.note.action_items.filter((i) => i.done).length)
+const taskProgressPct = computed(() => {
+  if (totalTasks.value === 0) return 0
+  return Math.round((doneTasks.value / totalTasks.value) * 100)
+})
+const allTasksDone = computed(
+  () => totalTasks.value > 0 && doneTasks.value === totalTasks.value
+)
 
 const formattedDueAt = computed(() => {
   if (!props.note.due_at) return null
@@ -52,22 +60,18 @@ const statusTone = computed(() => {
     <div class="card-top">
       <div class="card-meta">
         <span class="meta-time">{{ formatRecordedAt(note.recorded_at) }}</span>
-        <span class="meta-dot" aria-hidden="true">·</span>
-        <span class="meta-source">{{ sourceLabel(note.source) }}</span>
         <span v-if="note.space_name" class="space-pill">
           <Users :size="11" />
           {{ note.space_name }}
         </span>
-        <span v-if="note.space_id && note.created_by_label" class="meta-author">
-          · {{ note.created_by_label }}
-        </span>
         <span v-if="note.duration_sec !== null" class="meta-duration">
-          <Mic :size="12" />
+          <Mic :size="11" />
           {{ formatDuration(note.duration_sec) }}
         </span>
       </div>
 
       <span class="status-pill" :class="statusTone">
+        <span class="status-dot" aria-hidden="true" />
         {{ statusLabel(note.status) }}
       </span>
     </div>
@@ -75,37 +79,49 @@ const statusTone = computed(() => {
     <h3 class="card-title">{{ note.title }}</h3>
     <p v-if="note.summary" class="card-summary">{{ note.summary }}</p>
 
-    <div v-if="note.tags.length > 0 || note.action_items.length > 0 || formattedDueAt" class="card-footer">
+    <div v-if="totalTasks > 0" class="task-progress-row" :title="`Выполнено ${doneTasks} из ${totalTasks}`">
+      <div class="task-progress-track" aria-hidden="true">
+        <div
+          class="task-progress-fill"
+          :class="{ 'task-progress-fill--done': allTasksDone }"
+          :style="{ width: `${taskProgressPct}%` }"
+        />
+      </div>
+      <span class="task-progress-label" :class="{ 'task-progress-label--done': allTasksDone }">
+        <CheckSquare :size="13" />
+        <span>{{ doneTasks }} из {{ totalTasks }}</span>
+        <span class="task-progress-pct">· {{ taskProgressPct }}%</span>
+      </span>
+    </div>
+
+    <div v-if="note.tags.length > 0 || formattedDueAt" class="card-footer">
       <div class="card-tags">
-        <span v-for="tag in note.tags" :key="tag" class="tag-pill">#{{ tag }}</span>
+        <span v-for="tag in note.tags.slice(0, 4)" :key="tag" class="tag-pill">#{{ tag }}</span>
+        <span v-if="note.tags.length > 4" class="tag-pill tag-pill--more">
+          +{{ note.tags.length - 4 }}
+        </span>
       </div>
 
-      <div class="card-counters">
-        <span v-if="formattedDueAt" class="counter-pill counter-pill--due" title="Срок / событие">
-          <Calendar :size="13" />
-          {{ formattedDueAt }}
-        </span>
-        <span v-if="note.action_items.length > 0" class="counter-pill" title="Задачи / пункты списка">
-          <CheckSquare :size="13" />
-          {{ doneTasks }}/{{ note.action_items.length }}
-        </span>
-      </div>
+      <span v-if="formattedDueAt" class="due-pill" title="Срок / событие">
+        <Calendar :size="12" />
+        {{ formattedDueAt }}
+      </span>
     </div>
   </article>
 </template>
 
 <style scoped>
 .note-card {
-  padding: 14px 16px;
+  padding: 13px 15px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   box-shadow: var(--shadow-sm);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   cursor: pointer;
-  transition: border-color 0.15s ease, transform 0.12s ease, background-color 0.15s ease;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .note-card:hover {
@@ -131,8 +147,8 @@ const statusTone = computed(() => {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px;
-  font-size: 0.78rem;
+  gap: 6px;
+  font-size: 0.76rem;
   color: var(--text-muted);
 }
 
@@ -144,12 +160,8 @@ const statusTone = computed(() => {
   border-radius: var(--radius-full);
   background: var(--accent-primary-soft);
   color: var(--accent-primary-text);
-  font-size: 0.72rem;
+  font-size: 0.71rem;
   font-weight: 600;
-}
-
-.meta-author {
-  color: var(--text-secondary);
 }
 
 .meta-duration {
@@ -161,15 +173,25 @@ const statusTone = computed(() => {
 
 .status-pill {
   flex-shrink: 0;
-  padding: 2px 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
   border-radius: var(--radius-full);
-  font-size: 0.72rem;
+  font-size: 0.71rem;
   font-weight: 600;
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 .tone-success {
   color: var(--status-success);
-  background: var(--status-success-soft);
+  background: color-mix(in srgb, var(--status-success) 10%, transparent);
 }
 
 .tone-warning {
@@ -189,7 +211,7 @@ const statusTone = computed(() => {
 
 .card-title {
   margin: 0;
-  font-size: 1rem;
+  font-size: 0.98rem;
   font-weight: 600;
   line-height: 1.3;
   color: var(--text-primary);
@@ -197,12 +219,59 @@ const statusTone = computed(() => {
 
 .card-summary {
   margin: 0;
-  font-size: 0.875rem;
+  font-size: 0.85rem;
   color: var(--text-secondary);
+  line-height: 1.4;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+.task-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 2px;
+}
+
+.task-progress-track {
+  flex: 1;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--bg-surface-muted);
+  overflow: hidden;
+}
+
+.task-progress-fill {
+  height: 100%;
+  min-width: 2px;
+  border-radius: var(--radius-full);
+  background: var(--accent-primary);
+  transition: width 0.25s ease;
+}
+
+.task-progress-fill--done {
+  background: var(--status-success);
+}
+
+.task-progress-label {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.task-progress-label--done {
+  color: var(--status-success);
+}
+
+.task-progress-pct {
+  color: var(--text-muted);
+  font-weight: 500;
 }
 
 .card-footer {
@@ -224,25 +293,19 @@ const statusTone = computed(() => {
   border-radius: var(--radius-full);
   background: var(--bg-surface-muted);
   color: var(--text-secondary);
-  font-size: 0.75rem;
+  font-size: 0.73rem;
 }
 
-.card-counters {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.tag-pill--more {
+  color: var(--text-muted);
+}
+
+.due-pill {
   flex-shrink: 0;
-}
-
-.counter-pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 0.78rem;
-  color: var(--text-secondary);
-}
-
-.counter-pill--due {
+  font-size: 0.75rem;
   color: var(--accent-primary-text);
   font-weight: 500;
 }

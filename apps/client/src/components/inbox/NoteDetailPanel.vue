@@ -12,13 +12,13 @@ import {
   ListChecks,
   Loader2,
   Mic,
-  MoreHorizontal,
   Pause,
   Pencil,
   Play,
   Plus,
   RotateCcw,
   Send,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
@@ -72,9 +72,8 @@ const notesStore = useNotesStore()
 const spacesStore = useSpacesStore()
 const appendRecorder = useRecorder()
 
-const showTranscript = shallowRef(
-  props.note.status === 'transcribed' || props.note.status === 'failed'
-)
+const showSecondary = shallowRef(false)
+const showTranscript = shallowRef(false)
 const showActivity = shallowRef(false)
 const activityLoading = shallowRef(false)
 const activityItems = ref<NoteActivityItem[]>([])
@@ -84,7 +83,6 @@ const audioProgressPct = shallowRef(0)
 const copiedListToast = shallowRef(false)
 const copiedMdToast = shallowRef(false)
 const calendarAddedToast = shallowRef(false)
-const menuOpen = shallowRef(false)
 const confirmDelete = shallowRef(false)
 
 const newActionText = shallowRef('')
@@ -104,11 +102,28 @@ let deleteConfirmTimer: ReturnType<typeof setTimeout> | null = null
 const isBusy = computed(() => Boolean(props.processingStep))
 const isAppending = computed(() => props.processingStep === 'appending')
 
+const totalTasks = computed(() => props.note.action_items.length)
+const doneTasks = computed(() => props.note.action_items.filter((a) => a.done).length)
+
 const activeStatusText = computed(() => {
   if (props.processingStep === 'transcribing') return 'Расшифровка…'
   if (props.processingStep === 'structuring') return 'Обработка AI…'
   if (props.processingStep === 'appending') return 'Дополняю…'
   return statusLabel(props.note.status)
+})
+
+const statusTone = computed(() => {
+  if (isBusy.value) return 'tone-info'
+  switch (props.note.status) {
+    case 'structured':
+      return 'tone-success'
+    case 'failed':
+      return 'tone-danger'
+    case 'pending_sync':
+      return 'tone-muted'
+    default:
+      return 'tone-warning'
+  }
 })
 
 const CALENDAR_TAGS = new Set(['напоминание', 'встреча', 'событие', 'календарь', 'дело'])
@@ -137,7 +152,6 @@ function requestDelete() {
     return
   }
   clearDeleteConfirm()
-  menuOpen.value = false
   emit('delete', props.note.id)
 }
 
@@ -160,7 +174,8 @@ watch(
   () => {
     resetAudioPlayer()
     clearDeleteConfirm()
-    menuOpen.value = false
+    showSecondary.value = false
+    showTranscript.value = false
     showActivity.value = false
     activityItems.value = []
     appendText.value = ''
@@ -168,18 +183,7 @@ watch(
     if (appendRecorder.isRecording.value) {
       appendRecorder.cancel()
     }
-    showTranscript.value =
-      props.note.status === 'transcribed' || props.note.status === 'failed'
     isEditing.value = false
-  }
-)
-
-watch(
-  () => props.note.status,
-  (nextStatus) => {
-    if (nextStatus === 'transcribed' || nextStatus === 'failed') {
-      showTranscript.value = true
-    }
   }
 )
 
@@ -192,7 +196,6 @@ onUnmounted(() => {
 })
 
 function startEditing() {
-  menuOpen.value = false
   draftTitle.value = props.note.title
   draftSummary.value = props.note.summary
   draftTagsInput.value = props.note.tags.join(', ')
@@ -328,21 +331,6 @@ function addToCalendar() {
   }, 1600)
 }
 
-function handleMenuTranscribe() {
-  menuOpen.value = false
-  emit('transcribe', props.note.id)
-}
-
-function handleMenuStructure() {
-  menuOpen.value = false
-  emit('structure', props.note.id)
-}
-
-function handleMenuDownload() {
-  menuOpen.value = false
-  downloadMarkdown()
-}
-
 async function togglePlayback() {
   if (!props.note.audio_url) return
 
@@ -398,8 +386,13 @@ function downloadMarkdown() {
 
 <template>
   <section class="detail-panel" aria-label="Детали заметки">
-    <header class="detail-header">
+    <!-- 1. Шапка: статус, метаданные, действия редактирования/закрытия -->
+    <header class="detail-header" :class="{ 'detail-header--sticky': showClose }">
       <div class="detail-meta">
+        <span class="status-pill" :class="statusTone">
+          <Loader2 v-if="isBusy" :size="11" class="spin-icon" />
+          {{ activeStatusText }}
+        </span>
         <span>{{ formatRecordedAt(note.recorded_at) }}</span>
         <span>·</span>
         <span>{{ sourceLabel(note.source) }}</span>
@@ -410,11 +403,6 @@ function downloadMarkdown() {
             {{ note.space_name }}
           </span>
         </template>
-        <span>·</span>
-        <span class="status-text" :class="{ 'status-text--busy': isBusy }">
-          <Loader2 v-if="isBusy" :size="12" class="spin-icon" />
-          {{ activeStatusText }}
-        </span>
       </div>
 
       <div class="detail-actions">
@@ -428,57 +416,6 @@ function downloadMarkdown() {
         >
           <Pencil :size="15" />
         </button>
-
-        <div class="menu-wrap">
-          <button
-            type="button"
-            class="action-icon-btn"
-            title="Действия"
-            aria-label="Дополнительные действия"
-            :aria-expanded="menuOpen"
-            @click="menuOpen = !menuOpen"
-          >
-            <MoreHorizontal :size="16" />
-          </button>
-
-          <div v-if="menuOpen" class="actions-menu" role="menu">
-            <button
-              v-if="note.audio_url"
-              type="button"
-              class="menu-item"
-              :disabled="isBusy"
-              @click="handleMenuTranscribe"
-            >
-              <Loader2 v-if="processingStep === 'transcribing'" :size="14" class="spin-icon" />
-              <Mic v-else :size="14" />
-              <span>{{ processingStep === 'transcribing' ? 'Расшифровка…' : 'Расшифровать заново' }}</span>
-            </button>
-            <button
-              v-if="note.raw_transcript"
-              type="button"
-              class="menu-item"
-              :disabled="isBusy"
-              @click="handleMenuStructure"
-            >
-              <Loader2 v-if="processingStep === 'structuring'" :size="14" class="spin-icon" />
-              <Sparkles v-else :size="14" />
-              <span>{{ processingStep === 'structuring' ? 'Обработка AI…' : 'Пересобрать через AI' }}</span>
-            </button>
-            <button type="button" class="menu-item" @click="handleMenuDownload">
-              <Download :size="14" />
-              <span>Скачать Markdown (.md)</span>
-            </button>
-            <div class="menu-divider" />
-            <button
-              type="button"
-              class="menu-item menu-item--danger"
-              @click="requestDelete"
-            >
-              <Trash2 :size="14" />
-              <span>{{ confirmDelete ? 'Точно удалить?' : 'Удалить заметку' }}</span>
-            </button>
-          </div>
-        </div>
 
         <button
           v-if="showClose"
@@ -578,15 +515,19 @@ function downloadMarkdown() {
     </template>
 
     <template v-else>
-      <h2 class="detail-title">{{ note.title }}</h2>
-      <p v-if="note.summary" class="detail-summary">{{ note.summary }}</p>
-
-      <div v-if="note.space_id && (note.created_by_label || note.updated_by_label)" class="collab-meta">
-        <span v-if="note.created_by_label">Автор: <strong>{{ note.created_by_label }}</strong></span>
-        <span v-if="note.updated_by_label && note.updated_by_label !== note.created_by_label">
-          · Изменил: <strong>{{ note.updated_by_label }}</strong>
-        </span>
+      <!-- 1b. Заголовок и автор -->
+      <div class="detail-head-block">
+        <h2 class="detail-title">{{ note.title }}</h2>
+        <div v-if="note.space_id && (note.created_by_label || note.updated_by_label)" class="collab-meta">
+          <span v-if="note.created_by_label">Автор: <strong>{{ note.created_by_label }}</strong></span>
+          <span v-if="note.updated_by_label && note.updated_by_label !== note.created_by_label">
+            · Изменил: <strong>{{ note.updated_by_label }}</strong>
+          </span>
+        </div>
       </div>
+
+      <!-- 2. Короткая выжимка, теги и аудиоплеер -->
+      <p v-if="note.summary" class="detail-summary">{{ note.summary }}</p>
 
       <div v-if="note.tags.length > 0" class="detail-tags">
         <span v-for="tag in note.tags" :key="tag" class="tag-pill">#{{ tag }}</span>
@@ -653,9 +594,15 @@ function downloadMarkdown() {
       <span class="audio-duration">{{ formatDuration(note.duration_sec) }}</span>
     </div>
 
-    <div v-if="!isEditing && (note.action_items.length > 0 || !note.id.startsWith('local-'))" class="detail-section">
+    <!-- 3. Задачи как главный интерактивный элемент -->
+    <div v-if="!isEditing && (note.action_items.length > 0 || !note.id.startsWith('local-'))" class="detail-section detail-section--tasks">
       <div class="section-header-row">
-        <h3 class="section-heading">Задачи</h3>
+        <div class="tasks-title-wrap">
+          <h3 class="section-heading">Задачи</h3>
+          <span v-if="totalTasks > 0" class="tasks-counter">
+            {{ doneTasks }}/{{ totalTasks }}
+          </span>
+        </div>
         <button
           v-if="note.action_items.length > 0"
           type="button"
@@ -709,6 +656,7 @@ function downloadMarkdown() {
       </form>
     </div>
 
+    <!-- 4. Быстрое дополнение заметки -->
     <div v-if="!isEditing && !note.id.startsWith('local-')" class="append-box">
       <div class="section-header-row">
         <h3 class="section-heading">Дополнить заметку</h3>
@@ -769,73 +717,137 @@ function downloadMarkdown() {
       </form>
     </div>
 
-    <div v-if="!isEditing" class="quick-actions-row">
-      <button
-        v-if="hasCalendarAction"
-        type="button"
-        class="quick-action-btn"
-        title="Скачать .ics событие для календаря"
-        @click="addToCalendar"
-      >
-        <Check v-if="calendarAddedToast" :size="15" />
-        <CalendarPlus v-else :size="15" />
-        <span>{{ calendarAddedToast ? 'Событие создано' : 'Добавить в календарь' }}</span>
-      </button>
-
+    <!-- 5. Второстепенные действия и данные: свёрнуты по умолчанию -->
+    <div v-if="!isEditing" class="secondary-accordion">
       <button
         type="button"
-        class="quick-action-btn quick-action-btn--subtle"
-        title="Скопировать заметку в формате Markdown"
-        @click="copyMarkdown"
+        class="secondary-toggle"
+        :aria-expanded="showSecondary"
+        @click="showSecondary = !showSecondary"
       >
-        <Check v-if="copiedMdToast" :size="15" />
-        <Copy v-else :size="15" />
-        <span>{{ copiedMdToast ? 'Markdown скопирован' : 'Копировать Markdown' }}</span>
-      </button>
-    </div>
-
-    <div v-if="note.raw_transcript" class="detail-section">
-      <button
-        type="button"
-        class="transcript-toggle"
-        @click="showTranscript = !showTranscript"
-      >
-        <span>Исходная расшифровка</span>
-        <ChevronUp v-if="showTranscript" :size="16" />
-        <ChevronDown v-else :size="16" />
-      </button>
-      <p v-if="showTranscript" class="transcript-body">
-        {{ note.raw_transcript }}
-      </p>
-    </div>
-
-    <div v-if="note.space_id && !note.id.startsWith('local-')" class="detail-section">
-      <button
-        type="button"
-        class="transcript-toggle"
-        @click="toggleActivity"
-      >
-        <span class="activity-title">
-          <History :size="14" />
-          <span>История изменений</span>
+        <span class="secondary-toggle-title">
+          <SlidersHorizontal :size="14" />
+          <span>Дополнительно</span>
+          <span class="secondary-toggle-hint">экспорт, расшифровка и действия</span>
         </span>
-        <ChevronUp v-if="showActivity" :size="16" />
+        <ChevronUp v-if="showSecondary" :size="16" />
         <ChevronDown v-else :size="16" />
       </button>
 
-      <div v-if="showActivity" class="activity-list">
-        <div v-if="activityLoading" class="activity-empty">
-          <Loader2 :size="14" class="spin-icon" />
-          <span>Загружаем историю…</span>
+      <div v-if="showSecondary" class="secondary-body">
+        <div class="quick-actions-row">
+          <button
+            v-if="hasCalendarAction"
+            type="button"
+            class="quick-action-btn"
+            title="Скачать .ics событие для календаря"
+            @click="addToCalendar"
+          >
+            <Check v-if="calendarAddedToast" :size="14" />
+            <CalendarPlus v-else :size="14" />
+            <span>{{ calendarAddedToast ? 'Событие создано' : 'В календарь (.ics)' }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="quick-action-btn quick-action-btn--subtle"
+            title="Скопировать заметку в формате Markdown"
+            @click="copyMarkdown"
+          >
+            <Check v-if="copiedMdToast" :size="14" />
+            <Copy v-else :size="14" />
+            <span>{{ copiedMdToast ? 'Скопировано' : 'Копировать Markdown' }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="quick-action-btn quick-action-btn--subtle"
+            @click="downloadMarkdown"
+          >
+            <Download :size="14" />
+            <span>Скачать .md</span>
+          </button>
         </div>
-        <div v-else-if="activityItems.length === 0" class="activity-empty">
-          Пока нет записей в истории.
+
+        <div v-if="note.raw_transcript" class="secondary-subsection">
+          <button
+            type="button"
+            class="sub-toggle"
+            @click="showTranscript = !showTranscript"
+          >
+            <span>Исходная расшифровка</span>
+            <ChevronUp v-if="showTranscript" :size="15" />
+            <ChevronDown v-else :size="15" />
+          </button>
+          <p v-if="showTranscript" class="transcript-body">
+            {{ note.raw_transcript }}
+          </p>
         </div>
-        <div v-for="act in activityItems" :key="act.id" class="activity-row">
-          <span class="activity-actor">{{ act.user_label }}</span>
-          <span class="activity-action">{{ activityLabel(act.action) }}</span>
-          <span v-if="act.details" class="activity-details">· {{ act.details }}</span>
-          <span class="activity-time">{{ formatRecordedAt(act.created_at) }}</span>
+
+        <div v-if="note.space_id && !note.id.startsWith('local-')" class="secondary-subsection">
+          <button
+            type="button"
+            class="sub-toggle"
+            @click="toggleActivity"
+          >
+            <span class="activity-title">
+              <History :size="14" />
+              <span>История изменений</span>
+            </span>
+            <ChevronUp v-if="showActivity" :size="15" />
+            <ChevronDown v-else :size="15" />
+          </button>
+
+          <div v-if="showActivity" class="activity-list">
+            <div v-if="activityLoading" class="activity-empty">
+              <Loader2 :size="14" class="spin-icon" />
+              <span>Загружаем историю…</span>
+            </div>
+            <div v-else-if="activityItems.length === 0" class="activity-empty">
+              Пока нет записей в истории.
+            </div>
+            <div v-for="act in activityItems" :key="act.id" class="activity-row">
+              <span class="activity-actor">{{ act.user_label }}</span>
+              <span class="activity-action">{{ activityLabel(act.action) }}</span>
+              <span v-if="act.details" class="activity-details">· {{ act.details }}</span>
+              <span class="activity-time">{{ formatRecordedAt(act.created_at) }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="service-actions-row">
+          <button
+            v-if="note.audio_url"
+            type="button"
+            class="service-btn"
+            :disabled="isBusy"
+            @click="emit('transcribe', note.id)"
+          >
+            <Loader2 v-if="processingStep === 'transcribing'" :size="14" class="spin-icon" />
+            <Mic v-else :size="14" />
+            <span>{{ processingStep === 'transcribing' ? 'Расшифровка…' : 'Расшифровать заново' }}</span>
+          </button>
+
+          <button
+            v-if="note.raw_transcript"
+            type="button"
+            class="service-btn"
+            :disabled="isBusy"
+            @click="emit('structure', note.id)"
+          >
+            <Loader2 v-if="processingStep === 'structuring'" :size="14" class="spin-icon" />
+            <Sparkles v-else :size="14" />
+            <span>{{ processingStep === 'structuring' ? 'Обработка AI…' : 'Пересобрать AI' }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="service-btn service-btn--danger"
+            @click="requestDelete"
+          >
+            <Trash2 :size="14" />
+            <span>{{ confirmDelete ? 'Точно удалить?' : 'Удалить заметку' }}</span>
+          </button>
         </div>
       </div>
     </div>
@@ -851,7 +863,7 @@ function downloadMarkdown() {
   box-shadow: var(--shadow-sm);
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
 .detail-header {
@@ -861,13 +873,60 @@ function downloadMarkdown() {
   gap: 12px;
 }
 
+.detail-header--sticky {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  margin: -20px -20px 0;
+  padding: 14px 20px 10px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  border-top-left-radius: var(--radius-lg);
+  border-top-right-radius: var(--radius-lg);
+}
+
 .detail-meta {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   color: var(--text-muted);
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.tone-success {
+  color: var(--status-success);
+  background: var(--status-success-soft);
+}
+
+.tone-warning {
+  color: var(--status-warning);
+  background: var(--status-warning-soft);
+}
+
+.tone-danger {
+  color: var(--status-danger);
+  background: var(--status-danger-soft);
+}
+
+.tone-info {
+  color: var(--accent-primary-text);
+  background: var(--accent-primary-soft);
+}
+
+.tone-muted {
+  color: var(--text-secondary);
+  background: var(--bg-surface-muted);
 }
 
 .meta-space {
@@ -876,18 +935,6 @@ function downloadMarkdown() {
   gap: 4px;
   color: var(--accent-primary-text);
   font-weight: 600;
-}
-
-.status-text {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.status-text--busy {
-  color: var(--accent-primary-text);
 }
 
 .processing-banner {
@@ -906,59 +953,7 @@ function downloadMarkdown() {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-
-.menu-wrap {
-  position: relative;
-}
-
-.actions-menu {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 20;
-  min-width: 210px;
-  padding: 6px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-strong);
-  background: var(--bg-surface);
-  box-shadow: var(--shadow-md);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.menu-item {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-primary);
-  font-size: 0.84rem;
-  text-align: left;
-}
-
-.menu-item:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-}
-
-.menu-item:disabled {
-  opacity: 0.6;
-  cursor: wait;
-}
-
-.menu-item--danger {
-  color: var(--status-danger);
-}
-
-.menu-divider {
-  height: 1px;
-  margin: 4px 2px;
-  background: var(--border-subtle);
+  flex-shrink: 0;
 }
 
 .action-icon-btn {
@@ -982,9 +977,15 @@ function downloadMarkdown() {
   border-color: var(--status-danger);
 }
 
+.detail-head-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .detail-title {
   margin: 0;
-  font-size: 1.3rem;
+  font-size: 1.25rem;
   line-height: 1.25;
   letter-spacing: -0.015em;
 }
@@ -992,11 +993,12 @@ function downloadMarkdown() {
 .detail-summary {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 0.95rem;
+  font-size: 0.94rem;
+  line-height: 1.48;
 }
 
 .collab-meta {
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   color: var(--text-muted);
 }
 
@@ -1007,46 +1009,11 @@ function downloadMarkdown() {
 }
 
 .tag-pill {
-  padding: 3px 10px;
+  padding: 2px 9px;
   border-radius: var(--radius-full);
   background: var(--bg-surface-muted);
   color: var(--text-secondary);
-  font-size: 0.8rem;
-}
-
-.quick-actions-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.quick-action-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid color-mix(in srgb, var(--accent-primary) 35%, transparent);
-  background: var(--accent-primary-soft);
-  color: var(--accent-primary-text);
-  font-size: 0.84rem;
-  font-weight: 600;
-}
-
-.quick-action-btn:hover {
-  background: color-mix(in srgb, var(--accent-primary) 20%, transparent);
-}
-
-.quick-action-btn--subtle {
-  border-color: var(--border-subtle);
-  background: var(--bg-surface-muted);
-  color: var(--text-secondary);
-  font-weight: 500;
-}
-
-.quick-action-btn--subtle:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  font-size: 0.78rem;
 }
 
 .edit-quick-tags {
@@ -1251,6 +1218,13 @@ function downloadMarkdown() {
   gap: 8px;
 }
 
+.detail-section--tasks {
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+
 .section-header-row {
   display: flex;
   align-items: center;
@@ -1258,12 +1232,27 @@ function downloadMarkdown() {
   gap: 8px;
 }
 
+.tasks-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tasks-counter {
+  padding: 1px 8px;
+  border-radius: var(--radius-full);
+  background: var(--bg-surface-muted);
+  color: var(--text-secondary);
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
 .section-heading {
   margin: 0;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.85rem;
+  font-size: 0.84rem;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -1279,7 +1268,7 @@ function downloadMarkdown() {
   border: 1px solid color-mix(in srgb, var(--accent-primary) 35%, transparent);
   background: var(--accent-primary-soft);
   color: var(--accent-primary-text);
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   font-weight: 600;
 }
 
@@ -1335,7 +1324,7 @@ function downloadMarkdown() {
   padding: 7px 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
+  background: var(--bg-surface);
   font-size: 0.86rem;
 }
 
@@ -1427,25 +1416,104 @@ function downloadMarkdown() {
   cursor: not-allowed;
 }
 
-.transcript-toggle {
+.secondary-accordion {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.secondary-toggle {
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 8px 0;
   border: none;
-  border-top: 1px solid var(--border-subtle);
   background: transparent;
   color: var(--text-secondary);
-  font-size: 0.875rem;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.secondary-toggle-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.secondary-toggle-hint {
+  font-weight: 400;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.secondary-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 4px;
+}
+
+.quick-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.quick-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 35%, transparent);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.quick-action-btn--subtle {
+  border-color: var(--border-subtle);
+  background: var(--bg-surface-muted);
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.quick-action-btn--subtle:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.secondary-subsection {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sub-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-secondary);
+  font-size: 0.83rem;
   font-weight: 600;
 }
 
 .transcript-body {
   margin: 0;
-  padding: 12px;
+  padding: 10px 12px;
   border-radius: var(--radius-md);
   background: var(--bg-surface-muted);
-  font-size: 0.875rem;
+  font-size: 0.86rem;
   color: var(--text-secondary);
   line-height: 1.55;
 }
@@ -1497,5 +1565,47 @@ function downloadMarkdown() {
   margin-left: auto;
   color: var(--text-muted);
   font-size: 0.74rem;
+}
+
+.service-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.service-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.service-btn:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.service-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.service-btn--danger {
+  margin-left: auto;
+  color: var(--status-danger);
+  border-color: color-mix(in srgb, var(--status-danger) 30%, transparent);
+}
+
+.service-btn--danger:hover {
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
 }
 </style>
