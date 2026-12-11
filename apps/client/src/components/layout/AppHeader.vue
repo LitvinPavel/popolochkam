@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { Bell, CheckCheck, Inbox, LogOut, Mic, Moon, Settings, Sun } from 'lucide-vue-next'
+import { Bell, CheckCheck, Inbox, LogOut, Mic, Moon, Settings, Sparkles, Sun } from 'lucide-vue-next'
 import AppLogo from '@/components/common/AppLogo.vue'
 import SyncBadge from '@/components/common/SyncBadge.vue'
 import { useSettingsDrawer } from '@/composables/useSettingsDrawer'
@@ -49,7 +49,8 @@ const showBell = computed(
 
 const navLinks = computed(() => [
   { to: '/', label: 'Запись', icon: Mic, badge: 0 },
-  { to: '/inbox', label: 'Полочки', icon: Inbox, badge: props.pendingCount }
+  { to: '/inbox', label: 'Полочки', icon: Inbox, badge: props.pendingCount },
+  { to: '/assistant', label: 'Ассистент', icon: Sparkles, badge: 0 }
 ])
 
 function actionLabel(action: string): string {
@@ -275,6 +276,7 @@ function handleNotificationClick(id: string, noteId: string) {
   color: var(--text-secondary);
   font-size: 0.875rem;
   font-weight: 500;
+  white-space: nowrap;
   transition: background-color 0.15s ease, color 0.15s ease;
 }
 

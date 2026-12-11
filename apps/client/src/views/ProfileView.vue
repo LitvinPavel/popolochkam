@@ -4,8 +4,11 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   Calendar,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Download,
+  ExternalLink,
   FileText,
   HelpCircle,
   Link2,
@@ -63,11 +66,11 @@ const sectionMeta = computed(() => {
     case 'spaces':
       return { title: 'Общие пространства', icon: Users }
     case 'ai':
-      return { title: 'Мои инструкции для AI', icon: Sparkles }
+      return { title: 'Инструкции для AI', icon: Sparkles }
     case 'faq':
       return { title: 'Помощь и FAQ', icon: HelpCircle }
     default:
-      return { title: 'Профиль пользователя', icon: User }
+      return { title: 'Профиль', icon: User }
   }
 })
 
@@ -362,11 +365,26 @@ async function handleLogout() {
 const telegramStatus = ref<TelegramIntegrationStatus | null>(null)
 const telegramLoading = shallowRef(false)
 const exportBusy = shallowRef<string | null>(null)
+const tgGuideOpen = shallowRef(false)
+const shortcutsGuideOpen = shallowRef(false)
 
 const shortcutsEndpointUrl = computed(() => {
   if (typeof window === 'undefined') return '/api/v1/notes/text'
   return `${window.location.origin}/api/v1/notes/text`
 })
+
+const shortcutsLoginUrl = computed(() => {
+  if (typeof window === 'undefined') return '/api/auth/login'
+  return `${window.location.origin}/api/auth/login`
+})
+
+const shortcutsLoginBody = '{"email":"ваш@email","password":"ваш_пароль"}'
+const shortcutsNoteBody = '{"client_id":"shortcut-uuid","text":"Продиктованный текст","source":"shortcuts"}'
+
+async function copyText(text: string, message: string) {
+  await navigator.clipboard?.writeText(text)
+  toast.success(message)
+}
 
 async function loadTelegramStatus() {
   const transport = createTransport()
@@ -395,8 +413,7 @@ async function handleGenerateTelegramLink() {
 async function handleCopyTelegramCommand() {
   const token = telegramStatus.value?.link_token
   if (!token) return
-  await navigator.clipboard?.writeText(`/start ${token}`)
-  toast.success('Команда /start скопирована')
+  await copyText(`/start ${token}`, 'Команда /start скопирована')
 }
 
 async function handleUnlinkTelegram() {
@@ -420,8 +437,7 @@ async function handleUnlinkTelegram() {
 }
 
 async function handleCopyShortcutsUrl() {
-  await navigator.clipboard?.writeText(shortcutsEndpointUrl.value)
-  toast.success('URL эндпоинта скопирован')
+  await copyText(shortcutsEndpointUrl.value, 'URL эндпоинта скопирован')
 }
 
 function triggerBlobDownload(blob: Blob, filename: string) {
@@ -726,11 +742,29 @@ onMounted(() => {
             >
               <span>Отвязать</span>
             </button>
+            <button
+              type="button"
+              class="btn-outline"
+              @click="tgGuideOpen = !tgGuideOpen"
+            >
+              <ChevronUp v-if="tgGuideOpen" :size="14" />
+              <ChevronDown v-else :size="14" />
+              <span>{{ tgGuideOpen ? 'Скрыть инструкцию' : 'Как настроить' }}</span>
+            </button>
           </div>
           <div v-if="telegramStatus?.link_token" class="tg-token-box">
             <span>
               Отправьте боту
-              <strong v-if="telegramStatus.bot_username">@{{ telegramStatus.bot_username }}</strong>:
+              <a
+                v-if="telegramStatus.bot_username"
+                :href="`https://t.me/${telegramStatus.bot_username}`"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="guide-link"
+              >
+                @{{ telegramStatus.bot_username }}
+                <ExternalLink :size="12" />
+              </a>:
               <code>/start {{ telegramStatus.link_token }}</code>
             </span>
             <button type="button" class="btn-outline" @click="handleCopyTelegramCommand">
@@ -738,17 +772,50 @@ onMounted(() => {
               <span>Копировать</span>
             </button>
           </div>
+
+          <div v-if="tgGuideOpen" class="guide-panel">
+            <ol class="guide-steps">
+              <li class="guide-step">
+                <strong>Получите код привязки:</strong> нажмите кнопку «Получить код привязки» выше — появится одноразовая команда <code>/start …</code>.
+              </li>
+              <li class="guide-step">
+                <strong>Откройте бота в Telegram:</strong>
+                <template v-if="telegramStatus?.bot_username">
+                  перейдите к
+                  <a
+                    :href="`https://t.me/${telegramStatus.bot_username}`"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="guide-link"
+                  >
+                    @{{ telegramStatus.bot_username }}
+                    <ExternalLink :size="12" />
+                  </a>
+                  и нажмите «Start» / «Запустить».
+                </template>
+                <template v-else>
+                  найдите вашего бота «По полочкам» в Telegram и откройте чат с ним.
+                </template>
+              </li>
+              <li class="guide-step">
+                <strong>Отправьте команду привязки:</strong> скопируйте команду <code>/start …</code> кнопкой «Копировать» и отправьте её боту.
+              </li>
+              <li class="guide-step">
+                <strong>Отправляйте заметки:</strong> пишите текст, надиктовывайте голосовые сообщения или пересылайте сообщения из других чатов — они сразу появятся в разделе «Полочки».
+              </li>
+            </ol>
+          </div>
         </div>
 
         <div class="integration-item">
           <div class="integration-head">
             <span class="integration-title">
               <Smartphone :size="15" class="accent-icon" />
-              <strong>Apple Shortcuts (iPhone / Apple Watch)</strong>
+              <strong>Apple Shortcuts (iPhone / Watch)</strong>
             </span>
           </div>
           <p class="integration-desc">
-            Настройте быструю команду: «Диктовать текст» → POST на эндпоинт ниже (подробная инструкция в <code>docs/APPLE_SHORTCUTS.md</code>).
+            Надиктуйте мысль через Siri или кнопку на экране — команда отправит её прямо в «По полочкам».
           </p>
           <div class="invite-url-box">
             <input :value="shortcutsEndpointUrl" type="text" readonly class="invite-url-input" />
@@ -756,6 +823,75 @@ onMounted(() => {
               <Copy :size="14" />
               <span>Копировать URL</span>
             </button>
+          </div>
+          <div class="integration-actions">
+            <button
+              type="button"
+              class="btn-outline"
+              @click="shortcutsGuideOpen = !shortcutsGuideOpen"
+            >
+              <ChevronUp v-if="shortcutsGuideOpen" :size="14" />
+              <ChevronDown v-else :size="14" />
+              <span>{{ shortcutsGuideOpen ? 'Скрыть инструкцию' : 'Пошаговая инструкция' }}</span>
+            </button>
+          </div>
+
+          <div v-if="shortcutsGuideOpen" class="guide-panel">
+            <ol class="guide-steps">
+              <li class="guide-step">
+                <strong>Создайте новую команду:</strong> откройте приложение <em>Команды (Shortcuts)</em> на iPhone → нажмите <strong>+</strong>.
+              </li>
+              <li class="guide-step">
+                <strong>Шаг 1 — Авторизация:</strong> добавьте действие <em>«Получить содержимое URL»</em> (POST, тело JSON), чтобы получить токен входа:
+                <div class="guide-code-row">
+                  <code class="guide-code">{{ shortcutsLoginUrl }}</code>
+                  <button type="button" class="btn-outline btn-copy-sm" @click="copyText(shortcutsLoginUrl, 'URL входа скопирован')">
+                    <Copy :size="12" />
+                    <span>URL</span>
+                  </button>
+                </div>
+                <div class="guide-code-row">
+                  <code class="guide-code">{{ shortcutsLoginBody }}</code>
+                  <button type="button" class="btn-outline btn-copy-sm" @click="copyText(shortcutsLoginBody, 'JSON для входа скопирован')">
+                    <Copy :size="12" />
+                    <span>JSON</span>
+                  </button>
+                </div>
+                <span>Затем добавьте <em>«Получить значение для ключа»</em> с ключом <code>access_token</code>.</span>
+              </li>
+              <li class="guide-step">
+                <strong>Шаг 2 — Диктовка:</strong> добавьте действие <em>«Диктовать текст»</em> (Dictate Text).
+              </li>
+              <li class="guide-step">
+                <strong>Шаг 3 — Отправка заметки:</strong> добавьте <em>«Получить содержимое URL»</em> (метод <code>POST</code>, тело <code>JSON</code>):
+                <div class="guide-code-row">
+                  <code class="guide-code">{{ shortcutsEndpointUrl }}</code>
+                  <button type="button" class="btn-outline btn-copy-sm" @click="copyText(shortcutsEndpointUrl, 'URL заметки скопирован')">
+                    <Copy :size="12" />
+                    <span>URL</span>
+                  </button>
+                </div>
+                <span>Заголовок <code>Authorization</code>:</span>
+                <div class="guide-code-row">
+                  <code class="guide-code">Bearer [Значение словаря access_token]</code>
+                  <button type="button" class="btn-outline btn-copy-sm" @click="copyText('Bearer ', 'Префикс Bearer скопирован')">
+                    <Copy :size="12" />
+                    <span>Bearer</span>
+                  </button>
+                </div>
+                <span>Тело запроса JSON (подставьте «Продиктованный текст» в <code>text</code>):</span>
+                <div class="guide-code-row">
+                  <code class="guide-code">{{ shortcutsNoteBody }}</code>
+                  <button type="button" class="btn-outline btn-copy-sm" @click="copyText(shortcutsNoteBody, 'Шаблон JSON скопирован')">
+                    <Copy :size="12" />
+                    <span>JSON</span>
+                  </button>
+                </div>
+              </li>
+              <li class="guide-step">
+                <strong>Для Apple Watch:</strong> в настройках команды включите <em>«Показать на Apple Watch»</em> и в поле <code>source</code> укажите <code>"watch"</code>. Назовите команду коротко, например «Записать мысль» — её можно запускать через Siri или с циферблата.
+              </li>
+            </ol>
           </div>
         </div>
       </section>
@@ -1017,12 +1153,23 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+  flex: 1;
 }
 
 .page-title {
   margin: 0;
   font-size: 1.2rem;
   font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 480px) {
+  .page-title {
+    font-size: 1.05rem;
+  }
 }
 
 .faq-workspace {
@@ -1261,6 +1408,8 @@ onMounted(() => {
   color: var(--text-primary);
   font-size: 0.85rem;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .btn-outline:hover:not(:disabled) {
@@ -1522,6 +1671,7 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
 }
 
 .integration-title {
@@ -1529,6 +1679,10 @@ onMounted(() => {
   align-items: center;
   gap: 7px;
   font-size: 0.94rem;
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .integration-badge {
@@ -1538,6 +1692,8 @@ onMounted(() => {
   color: var(--text-muted);
   font-size: 0.74rem;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .integration-badge--ok {
@@ -1569,5 +1725,67 @@ onMounted(() => {
   background: var(--accent-primary-soft);
   color: var(--accent-primary-text);
   font-size: 0.82rem;
+}
+
+.guide-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--accent-primary);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.guide-panel {
+  margin-top: 4px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.guide-steps {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.guide-step {
+  display: list-item;
+}
+
+.guide-step strong {
+  color: var(--text-primary);
+}
+
+.guide-code-row {
+  margin: 6px 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.guide-code {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 0.76rem;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.btn-copy-sm {
+  padding: 4px 8px;
+  font-size: 0.76rem;
 }
 </style>

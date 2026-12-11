@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { RouterLink, useRoute } from 'vue-router'
-import { Inbox, Mic, Settings } from 'lucide-vue-next'
+import { Inbox, Mic, Settings, Sparkles } from 'lucide-vue-next'
 import { useSettingsDrawer } from '@/composables/useSettingsDrawer'
 
 interface Props {
@@ -37,6 +37,17 @@ const { open: openSettingsDrawer } = useSettingsDrawer()
       <span class="tab-label">Полочки</span>
     </RouterLink>
 
+    <RouterLink
+      to="/assistant"
+      class="mobile-tab"
+      :class="{ 'mobile-tab--active': route.path === '/assistant' }"
+    >
+      <span class="tab-icon-wrap">
+        <Sparkles :size="20" />
+      </span>
+      <span class="tab-label">Ассистент</span>
+    </RouterLink>
+
     <button
       type="button"
       class="mobile-tab mobile-tab-btn"
@@ -59,8 +70,8 @@ const { open: openSettingsDrawer } = useSettingsDrawer()
   bottom: 0;
   z-index: 30;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  padding: 6px 8px calc(6px + var(--safe-bottom));
+  grid-template-columns: repeat(4, 1fr);
+  padding: 6px 4px calc(6px + var(--safe-bottom));
   background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
@@ -113,6 +124,7 @@ const { open: openSettingsDrawer } = useSettingsDrawer()
 
 .tab-label {
   line-height: 1.1;
+  white-space: nowrap;
 }
 
 @media (min-width: 820px) {
