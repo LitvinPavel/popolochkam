@@ -7,10 +7,11 @@ Shared Spaces access control, atomic checklist item mutations, activity log, and
 from datetime import datetime, timezone
 import mimetypes
 import os
+import re
 from uuid import UUID, uuid4
 
 import aiofiles
-from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
@@ -29,6 +30,7 @@ from ..schemas import (
     NoteUpdate,
 )
 from ..services.ai_pipeline import structure_text_with_ai, transcribe_audio_with_ai
+from ..services.rate_limit import SlidingWindowRateLimiter
 from ..services.user_context_service import (
     extract_and_update_user_context,
     retrieve_relevant_user_context,
@@ -54,6 +56,8 @@ from ..worker import (
 router = APIRouter()
 
 IS_SYNC_AI = os.getenv("AI_SYNC_PROCESS", "true").strip().lower() in {"1", "true", "yes"}
+MAX_AUDIO_UPLOAD_BYTES = int(os.getenv("MAX_AUDIO_UPLOAD_MB", "25")) * 1024 * 1024
+ai_rate_limiter = SlidingWindowRateLimiter(max_requests=30, window_seconds=60)
 
 DEFAULT_MEDIA_DIR = "/tmp/media" if (os.getenv("VERCEL") or os.getenv("LAYERO")) else "/app/media"
 MEDIA_DIR = os.getenv("MEDIA_DIR", DEFAULT_MEDIA_DIR)
@@ -62,6 +66,34 @@ try:
 except OSError:
     MEDIA_DIR = "/tmp/media"
     os.makedirs(MEDIA_DIR, exist_ok=True)
+
+
+def _enforce_ai_rate_limit(request: Request, current_user: AuthUser) -> None:
+    key = current_user.user_id or (request.client.host if request.client else "unknown")
+    if not ai_rate_limiter.allow(key):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Слишком много запросов к AI. Подождите минуту.",
+        )
+
+
+def _sanitize_audio_filename(client_id: str, original_filename: str | None) -> str:
+    raw_ext = os.path.splitext(original_filename or "")[1].lower()
+    ext = raw_ext if re.fullmatch(r"\.[a-z0-9]{1,8}", raw_ext) else ".webm"
+    safe_client_id = re.sub(r"[^a-zA-Z0-9._-]", "_", os.path.basename(client_id))[:64] or uuid4().hex
+    return os.path.join(MEDIA_DIR, f"{safe_client_id}{ext}")
+
+
+async def _read_audio_upload(file: UploadFile) -> bytes:
+    content = await file.read(MAX_AUDIO_UPLOAD_BYTES + 1)
+    if not content:
+        raise HTTPException(status_code=422, detail="Аудиофайл пустой")
+    if len(content) > MAX_AUDIO_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"Размер аудиофайла превышает лимит ({MAX_AUDIO_UPLOAD_BYTES // (1024 * 1024)} МБ)",
+        )
+    return content
 
 
 def _parse_recorded_at(raw: str | None) -> datetime:
@@ -96,6 +128,7 @@ async def _single_note_schema(db: AsyncSession, note: Note) -> NoteRead:
 
 @router.post("/audio", response_model=NoteRead, status_code=status.HTTP_201_CREATED)
 async def create_audio_note(
+    request: Request,
     file: UploadFile = File(...),
     client_id: str = Form(...),
     recorded_at: str | None = Form(None),
@@ -107,6 +140,7 @@ async def create_audio_note(
     db: AsyncSession = Depends(get_db),
     current_user: AuthUser = Depends(get_current_user),
 ):
+    _enforce_ai_rate_limit(request, current_user)
     parsed_space_id = _parse_optional_uuid(space_id)
     if parsed_space_id is not None:
         await require_space_membership(db, parsed_space_id, current_user.user_id)
@@ -118,11 +152,9 @@ async def create_audio_note(
         return await _single_note_schema(db, existing)
 
     parsed_recorded_at = _parse_recorded_at(recorded_at)
-    ext = os.path.splitext(file.filename or "")[1] or ".webm"
-    safe_client_id = os.path.basename(client_id)
-    file_path = os.path.join(MEDIA_DIR, f"{safe_client_id}{ext}")
+    file_path = _sanitize_audio_filename(client_id, file.filename)
 
-    content = await file.read()
+    content = await _read_audio_upload(file)
     async with aiofiles.open(file_path, "wb") as out_file:
         await out_file.write(content)
 
@@ -154,6 +186,7 @@ async def create_audio_note(
         again = await db.execute(select(Note).where(Note.client_id == client_id))
         existing_after_race = again.scalar_one_or_none()
         if existing_after_race:
+            await get_accessible_note(db, existing_after_race.id, current_user.user_id)
             return await _single_note_schema(db, existing_after_race)
         raise
     await db.refresh(note)
@@ -167,10 +200,12 @@ async def create_audio_note(
 
 @router.post("/text", response_model=NoteRead, status_code=status.HTTP_201_CREATED)
 async def create_text_note(
+    request: Request,
     payload: NoteCreateText,
     db: AsyncSession = Depends(get_db),
     current_user: AuthUser = Depends(get_current_user),
 ):
+    _enforce_ai_rate_limit(request, current_user)
     if payload.space_id is not None:
         await require_space_membership(db, payload.space_id, current_user.user_id)
 
@@ -209,6 +244,7 @@ async def create_text_note(
         again = await db.execute(select(Note).where(Note.client_id == payload.client_id))
         existing_after_race = again.scalar_one_or_none()
         if existing_after_race:
+            await get_accessible_note(db, existing_after_race.id, current_user.user_id)
             return await _single_note_schema(db, existing_after_race)
         raise
     await db.refresh(note)
@@ -219,21 +255,21 @@ async def create_text_note(
 
 @router.post("/{note_id}/transcribe", response_model=NoteRead)
 async def transcribe_existing_note(
+    request: Request,
     note_id: UUID,
     file: UploadFile | None = File(None),
     db: AsyncSession = Depends(get_db),
     current_user: AuthUser = Depends(get_current_user),
 ):
+    _enforce_ai_rate_limit(request, current_user)
     note = await get_accessible_note(db, note_id, current_user.user_id)
 
     audio_bytes: bytes | None = None
     audio_mime: str | None = None
     if file is not None:
-        audio_bytes = await file.read()
+        audio_bytes = await _read_audio_upload(file)
         audio_mime = file.content_type
-        ext = os.path.splitext(file.filename or "")[1] or ".webm"
-        safe_client_id = os.path.basename(note.client_id)
-        file_path = os.path.join(MEDIA_DIR, f"{safe_client_id}{ext}")
+        file_path = _sanitize_audio_filename(note.client_id, file.filename)
         async with aiofiles.open(file_path, "wb") as out_file:
             await out_file.write(audio_bytes)
         note.audio_path = file_path
@@ -250,11 +286,13 @@ async def transcribe_existing_note(
 
 @router.post("/{note_id}/structure", response_model=NoteRead)
 async def structure_existing_note(
+    request: Request,
     note_id: UUID,
     payload: NoteReprocessRequest | None = Body(None),
     db: AsyncSession = Depends(get_db),
     current_user: AuthUser = Depends(get_current_user),
 ):
+    _enforce_ai_rate_limit(request, current_user)
     note = await get_accessible_note(db, note_id, current_user.user_id)
     if payload and payload.tags is not None:
         note.tags = [t.strip() for t in payload.tags if t.strip()]
@@ -269,17 +307,19 @@ async def structure_existing_note(
 
 @router.post("/{note_id}/append", response_model=NoteRead)
 async def append_to_note(
+    request: Request,
     note_id: UUID,
     file: UploadFile | None = File(None),
     text: str | None = Form(None),
     db: AsyncSession = Depends(get_db),
     current_user: AuthUser = Depends(get_current_user),
 ):
+    _enforce_ai_rate_limit(request, current_user)
     note = await get_accessible_note(db, note_id, current_user.user_id)
 
     addition_text = (text or "").strip()
     if file is not None:
-        audio_bytes = await file.read()
+        audio_bytes = await _read_audio_upload(file)
         addition_text = await transcribe_audio_with_ai(
             audio_bytes=audio_bytes,
             filename=file.filename or "append.webm",
@@ -547,11 +587,13 @@ async def update_note(
 
 @router.post("/{note_id}/reprocess", response_model=NoteRead)
 async def reprocess_note(
+    request: Request,
     note_id: UUID,
     payload: NoteReprocessRequest | None = Body(None),
     db: AsyncSession = Depends(get_db),
     current_user: AuthUser = Depends(get_current_user),
 ):
+    _enforce_ai_rate_limit(request, current_user)
     note = await get_accessible_note(db, note_id, current_user.user_id)
     if payload and payload.tags is not None:
         note.tags = [t.strip() for t in payload.tags if t.strip()]

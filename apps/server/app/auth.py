@@ -12,13 +12,19 @@ import json
 import os
 import secrets
 import time
+from uuid import UUID
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .deps import get_db
+from .models import User
 
 security = HTTPBearer(auto_error=False)
 
-ACCESS_TOKEN_TTL_SEC = 60 * 60 * 24  # 24 hours
+ACCESS_TOKEN_TTL_SEC = 60 * 60 * 2  # 2 hours
 REFRESH_TOKEN_TTL_SEC = 60 * 60 * 24 * 30  # 30 days
 
 
@@ -79,6 +85,7 @@ def create_jwt_token(
     *,
     token_type: str = "access",
     ttl_sec: int = ACCESS_TOKEN_TTL_SEC,
+    token_version: int = 1,
 ) -> tuple[str, int]:
     now = int(time.time())
     exp = now + ttl_sec
@@ -89,6 +96,7 @@ def create_jwt_token(
                 "sub": user_id,
                 "email": email,
                 "type": token_type,
+                "ver": token_version,
                 "iat": now,
                 "exp": exp,
             },
@@ -134,6 +142,7 @@ def decode_jwt_token(token: str, expected_type: str | None = "access") -> dict:
 
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
+    db: AsyncSession = Depends(get_db),
 ) -> AuthUser:
     if not credentials or not credentials.credentials:
         raise HTTPException(
@@ -151,6 +160,21 @@ async def get_current_user(
     user_id = str(payload.get("sub") or "").strip()
     if not user_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User ID missing in token")
+
+    try:
+        user_uuid = UUID(user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid user ID in token") from exc
+
+    db_token_version = (
+        await db.execute(select(User.token_version).where(User.id == user_uuid))
+    ).scalar_one_or_none()
+    if db_token_version is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account no longer exists")
+
+    token_ver = int(payload.get("ver") or 1)
+    if token_ver != int(db_token_version or 1):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has been revoked")
 
     return AuthUser(
         user_id=user_id,

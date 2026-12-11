@@ -87,6 +87,9 @@ async def ensure_schema_initialized(force: bool = False) -> None:
             await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_created_by ON notes (created_by)"))
             await conn.execute(text("ALTER TABLE notes ADD COLUMN IF NOT EXISTS updated_by VARCHAR(64)"))
             await conn.execute(
+                text("ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1")
+            )
+            await conn.execute(
                 text(
                     "UPDATE notes SET created_by = user_id "
                     "WHERE created_by IS NULL AND user_id IS NOT NULL"

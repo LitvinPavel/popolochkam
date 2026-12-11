@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict, deque
+from collections import Counter
 import json
 import logging
 import math
 from pathlib import Path
 import re
-import time
 from typing import Any
 
 from .ai_pipeline import call_gigachat_text
+from .rate_limit import SlidingWindowRateLimiter
 
 logger = logging.getLogger(__name__)
 
@@ -43,30 +43,6 @@ FAQ_SYSTEM_PROMPT = (
 )
 
 _cached_index: dict[str, Any] | None = None
-
-
-class SlidingWindowRateLimiter:
-    """Simple in-memory sliding-window rate limiter per client key."""
-
-    def __init__(self, max_requests: int = 12, window_seconds: int = 60) -> None:
-        self.max_requests = max_requests
-        self.window_seconds = window_seconds
-        self._hits: dict[str, deque[float]] = defaultdict(deque)
-
-    def allow(self, key: str, now: float | None = None) -> bool:
-        current = time.monotonic() if now is None else now
-        cutoff = current - self.window_seconds
-        bucket = self._hits[key]
-        while bucket and bucket[0] <= cutoff:
-            bucket.popleft()
-        if len(bucket) >= self.max_requests:
-            return False
-        bucket.append(current)
-        if len(self._hits) > 1000:
-            stale = [k for k, v in self._hits.items() if not v or v[-1] <= cutoff]
-            for k in stale:
-                self._hits.pop(k, None)
-        return True
 
 
 faq_rate_limiter = SlidingWindowRateLimiter(max_requests=12, window_seconds=60)
