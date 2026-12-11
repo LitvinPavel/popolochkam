@@ -2,16 +2,21 @@
 import { computed, onMounted, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
+  Calendar,
   Check,
   Copy,
+  Download,
+  FileText,
   HelpCircle,
   Link2,
   Loader2,
   LogOut,
   Menu,
+  MessageCircle,
   Moon,
   Plus,
   RefreshCw,
+  Smartphone,
   Sparkles,
   Sun,
   Trash2,
@@ -24,7 +29,11 @@ import { usePwaUpdate } from '@/composables/usePwaUpdate'
 import { useSettingsDrawer } from '@/composables/useSettingsDrawer'
 import { useTheme } from '@/composables/useTheme'
 import { useToast } from '@/composables/useToast'
-import { ApiSyncTransport } from '@/services/sync/ApiSyncTransport'
+import {
+  ApiSyncTransport,
+  type TelegramIntegrationStatus
+} from '@/services/sync/ApiSyncTransport'
+import { noteToMarkdown } from '@/utils/formatters'
 import { useAuthStore } from '@/stores/authStore'
 import { useNotesStore } from '@/stores/notesStore'
 import { useSpacesStore } from '@/stores/spacesStore'
@@ -350,9 +359,142 @@ async function handleLogout() {
   await router.replace('/login')
 }
 
+const telegramStatus = ref<TelegramIntegrationStatus | null>(null)
+const telegramLoading = shallowRef(false)
+const exportBusy = shallowRef<string | null>(null)
+
+const shortcutsEndpointUrl = computed(() => {
+  if (typeof window === 'undefined') return '/api/v1/notes/text'
+  return `${window.location.origin}/api/v1/notes/text`
+})
+
+async function loadTelegramStatus() {
+  const transport = createTransport()
+  if (!transport || !authStore.isAuthenticated) return
+  try {
+    telegramStatus.value = await transport.getTelegramIntegration()
+  } catch {
+    // non-fatal
+  }
+}
+
+async function handleGenerateTelegramLink() {
+  const transport = createTransport()
+  if (!transport || telegramLoading.value) return
+  telegramLoading.value = true
+  try {
+    telegramStatus.value = await transport.generateTelegramLinkToken()
+    toast.success('Код привязки для Telegram создан')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Не удалось создать код')
+  } finally {
+    telegramLoading.value = false
+  }
+}
+
+async function handleCopyTelegramCommand() {
+  const token = telegramStatus.value?.link_token
+  if (!token) return
+  await navigator.clipboard?.writeText(`/start ${token}`)
+  toast.success('Команда /start скопирована')
+}
+
+async function handleUnlinkTelegram() {
+  const transport = createTransport()
+  if (!transport || telegramLoading.value) return
+  telegramLoading.value = true
+  try {
+    await transport.unlinkTelegram()
+    telegramStatus.value = {
+      connected: false,
+      chat_id_masked: null,
+      link_token: null,
+      bot_username: telegramStatus.value?.bot_username ?? null
+    }
+    toast.info('Telegram отвязан')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Не удалось отвязать Telegram')
+  } finally {
+    telegramLoading.value = false
+  }
+}
+
+async function handleCopyShortcutsUrl() {
+  await navigator.clipboard?.writeText(shortcutsEndpointUrl.value)
+  toast.success('URL эндпоинта скопирован')
+}
+
+function triggerBlobDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+async function handleExport(kind: 'zip' | 'single' | 'ics') {
+  if (exportBusy.value) return
+  exportBusy.value = kind
+  try {
+    const transport = createTransport()
+    if (transport && !notesStore.isOffline && authStore.isAuthenticated) {
+      if (kind === 'zip') {
+        const blob = await transport.downloadExportBlob('/notes/export/markdown?format=zip')
+        triggerBlobDownload(blob, 'popolochkam-obsidian.zip')
+        toast.success('Архив для Obsidian / Notion скачан')
+        return
+      }
+      if (kind === 'single') {
+        const blob = await transport.downloadExportBlob('/notes/export/markdown?format=single')
+        triggerBlobDownload(blob, 'popolochkam-notes.md')
+        toast.success('Markdown-база скачана')
+        return
+      }
+      const blob = await transport.downloadExportBlob('/notes/export/calendar.ics')
+      triggerBlobDownload(blob, 'popolochkam-tasks.ics')
+      toast.success('Календарь задач (.ics) скачан')
+      return
+    }
+
+    if (kind === 'ics') {
+      const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Popolochkam//Local//RU']
+      for (const note of notesStore.sortedNotes) {
+        const hasOpen = note.action_items.some((a) => !a.done)
+        if (!note.due_at && !hasOpen) continue
+        const start = new Date(note.due_at || note.recorded_at)
+        const end = new Date(start.getTime() + 3600_000)
+        const fmt = (d: Date) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')
+        lines.push(
+          'BEGIN:VEVENT',
+          `UID:${note.id}@popolochkam.app`,
+          `DTSTAMP:${fmt(new Date())}`,
+          `DTSTART:${fmt(start)}`,
+          `DTEND:${fmt(end)}`,
+          `SUMMARY:${note.title}`,
+          'END:VEVENT'
+        )
+      }
+      lines.push('END:VCALENDAR')
+      triggerBlobDownload(new Blob([lines.join('\r\n')], { type: 'text/calendar;charset=utf-8' }), 'popolochkam-tasks.ics')
+      toast.success('Локальный календарь (.ics) скачан')
+      return
+    }
+
+    const md = notesStore.sortedNotes.map((n) => noteToMarkdown(n)).join('\n\n---\n\n')
+    triggerBlobDownload(new Blob([md], { type: 'text/markdown;charset=utf-8' }), 'popolochkam-notes.md')
+    toast.success('Локальная Markdown-база скачана')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : 'Ошибка экспорта')
+  } finally {
+    exportBusy.value = null
+  }
+}
+
 onMounted(() => {
   void loadProfile()
   void loadUserContext()
+  void loadTelegramStatus()
   if (spacesStore.isSupported && authStore.isAuthenticated) {
     void spacesStore.loadSpaces()
   }
@@ -494,6 +636,128 @@ onMounted(() => {
             </button>
           </li>
         </ul>
+      </section>
+      <section class="profile-card">
+        <header class="card-header">
+          <div>
+            <h2 class="card-title">Экспорт базы знаний</h2>
+            <p class="card-subtitle">
+              Выгрузите заметки для Obsidian / Notion или импортируйте открытые задачи в календарь
+            </p>
+          </div>
+        </header>
+
+        <div class="export-actions-row">
+          <button
+            type="button"
+            class="btn-outline"
+            :disabled="exportBusy !== null"
+            @click="handleExport('zip')"
+          >
+            <Loader2 v-if="exportBusy === 'zip'" :size="14" class="spin-icon" />
+            <Download v-else :size="14" />
+            <span>Obsidian / Notion (.zip Markdown)</span>
+          </button>
+          <button
+            type="button"
+            class="btn-outline"
+            :disabled="exportBusy !== null"
+            @click="handleExport('single')"
+          >
+            <Loader2 v-if="exportBusy === 'single'" :size="14" class="spin-icon" />
+            <FileText v-else :size="14" />
+            <span>Единый файл (.md)</span>
+          </button>
+          <button
+            type="button"
+            class="btn-outline"
+            :disabled="exportBusy !== null"
+            @click="handleExport('ics')"
+          >
+            <Loader2 v-if="exportBusy === 'ics'" :size="14" class="spin-icon" />
+            <Calendar v-else :size="14" />
+            <span>Календарь задач (.ics)</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="profile-card">
+        <header class="card-header">
+          <div>
+            <h2 class="card-title">Внешние каналы захвата</h2>
+            <p class="card-subtitle">
+              Диктуйте и отправляйте заметки прямо из Telegram или Apple Shortcuts (iPhone / Watch)
+            </p>
+          </div>
+        </header>
+
+        <div class="integration-item">
+          <div class="integration-head">
+            <span class="integration-title">
+              <MessageCircle :size="15" class="accent-icon" />
+              <strong>Telegram-бот</strong>
+            </span>
+            <span v-if="telegramStatus?.connected" class="integration-badge integration-badge--ok">
+              Подключён ({{ telegramStatus.chat_id_masked }})
+            </span>
+            <span v-else class="integration-badge">Не подключён</span>
+          </div>
+          <p class="integration-desc">
+            Принимает текстовые и голосовые сообщения и сразу отправляет их в ваш пайплайн «По полочкам».
+          </p>
+          <div class="integration-actions">
+            <button
+              v-if="authStore.isAuthenticated"
+              type="button"
+              class="btn-outline"
+              :disabled="telegramLoading"
+              @click="handleGenerateTelegramLink"
+            >
+              <Loader2 v-if="telegramLoading" :size="14" class="spin-icon" />
+              <Link2 v-else :size="14" />
+              <span>{{ telegramStatus?.connected ? 'Перепривязать бота' : 'Получить код привязки' }}</span>
+            </button>
+            <button
+              v-if="telegramStatus?.connected"
+              type="button"
+              class="btn-outline btn-outline--danger"
+              :disabled="telegramLoading"
+              @click="handleUnlinkTelegram"
+            >
+              <span>Отвязать</span>
+            </button>
+          </div>
+          <div v-if="telegramStatus?.link_token" class="tg-token-box">
+            <span>
+              Отправьте боту
+              <strong v-if="telegramStatus.bot_username">@{{ telegramStatus.bot_username }}</strong>:
+              <code>/start {{ telegramStatus.link_token }}</code>
+            </span>
+            <button type="button" class="btn-outline" @click="handleCopyTelegramCommand">
+              <Copy :size="13" />
+              <span>Копировать</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="integration-item">
+          <div class="integration-head">
+            <span class="integration-title">
+              <Smartphone :size="15" class="accent-icon" />
+              <strong>Apple Shortcuts (iPhone / Apple Watch)</strong>
+            </span>
+          </div>
+          <p class="integration-desc">
+            Настройте быструю команду: «Диктовать текст» → POST на эндпоинт ниже (подробная инструкция в <code>docs/APPLE_SHORTCUTS.md</code>).
+          </p>
+          <div class="invite-url-box">
+            <input :value="shortcutsEndpointUrl" type="text" readonly class="invite-url-input" />
+            <button type="button" class="btn-outline" @click="handleCopyShortcutsUrl">
+              <Copy :size="14" />
+              <span>Копировать URL</span>
+            </button>
+          </div>
+        </div>
       </section>
     </template>
 
@@ -1236,5 +1500,74 @@ onMounted(() => {
   to {
     transform: rotate(360deg);
   }
+}
+.export-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.integration-item {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.integration-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.integration-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.94rem;
+}
+
+.integration-badge {
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--bg-surface-muted);
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.integration-badge--ok {
+  background: var(--status-success-soft);
+  color: var(--status-success);
+}
+
+.integration-desc {
+  margin: 0;
+  font-size: 0.83rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.integration-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tg-token-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+  font-size: 0.82rem;
 }
 </style>

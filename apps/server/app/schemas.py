@@ -259,3 +259,10 @@ class WeeklyDigestResponse(BaseModel):
     highlight_notes: list[DigestNoteRef] = Field(default_factory=list)
     ai_summary: str
     mode: str
+
+
+class TelegramIntegrationStatus(BaseModel):
+    connected: bool
+    chat_id_masked: Optional[str] = None
+    link_token: Optional[str] = None
+    bot_username: Optional[str] = None

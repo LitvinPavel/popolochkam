@@ -1,5 +1,7 @@
-"""User profile, AI personalization & dynamic personal context router."""
+"""User profile, AI personalization, integrations & dynamic personal context router."""
 
+import os
+import secrets
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -12,6 +14,7 @@ from ..models import UserContextItem, UserProfile
 from ..schemas import (
     ProfileRead,
     ProfileUpdate,
+    TelegramIntegrationStatus,
     UserContextClearResponse,
     UserContextItemRead,
 )
@@ -125,3 +128,76 @@ async def clear_user_context(
     )
     await db.commit()
     return UserContextClearResponse(deleted_count=int(result.rowcount or 0))
+
+
+def _mask_chat_id(chat_id: str | None) -> str | None:
+    if not chat_id:
+        return None
+    if len(chat_id) <= 4:
+        return "***"
+    return f"***{chat_id[-4:]}"
+
+
+@router.get("/integrations/telegram", response_model=TelegramIntegrationStatus)
+async def get_telegram_integration(
+    db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
+):
+    profile_key = _resolve_profile_key(current_user)
+    profile = (
+        await db.execute(select(UserProfile).where(UserProfile.user_id == profile_key))
+    ).scalar_one_or_none()
+    bot_username = os.getenv("TELEGRAM_BOT_USERNAME", "").strip() or None
+    if not profile:
+        return TelegramIntegrationStatus(connected=False, bot_username=bot_username)
+    return TelegramIntegrationStatus(
+        connected=bool(profile.telegram_chat_id),
+        chat_id_masked=_mask_chat_id(profile.telegram_chat_id),
+        link_token=profile.telegram_link_token,
+        bot_username=bot_username,
+    )
+
+
+@router.post("/integrations/telegram/link", response_model=TelegramIntegrationStatus)
+async def generate_telegram_link_token(
+    db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
+):
+    profile_key = _resolve_profile_key(current_user)
+    profile = (
+        await db.execute(select(UserProfile).where(UserProfile.user_id == profile_key))
+    ).scalar_one_or_none()
+    token = f"tg_{secrets.token_urlsafe(12)}"
+    if not profile:
+        profile = UserProfile(
+            user_id=profile_key,
+            ai_instructions="",
+            ai_instructions_enabled=True,
+            telegram_link_token=token,
+        )
+        db.add(profile)
+    else:
+        profile.telegram_link_token = token
+    await db.commit()
+    await db.refresh(profile)
+    return TelegramIntegrationStatus(
+        connected=bool(profile.telegram_chat_id),
+        chat_id_masked=_mask_chat_id(profile.telegram_chat_id),
+        link_token=profile.telegram_link_token,
+        bot_username=os.getenv("TELEGRAM_BOT_USERNAME", "").strip() or None,
+    )
+
+
+@router.delete("/integrations/telegram", status_code=status.HTTP_204_NO_CONTENT)
+async def unlink_telegram_integration(
+    db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
+):
+    profile_key = _resolve_profile_key(current_user)
+    profile = (
+        await db.execute(select(UserProfile).where(UserProfile.user_id == profile_key))
+    ).scalar_one_or_none()
+    if profile:
+        profile.telegram_chat_id = None
+        profile.telegram_link_token = None
+        await db.commit()

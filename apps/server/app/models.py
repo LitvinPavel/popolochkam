@@ -102,6 +102,8 @@ class UserProfile(Base):
     user_id = Column(String(64), primary_key=True)
     ai_instructions = Column(Text, nullable=False, default="", server_default="")
     ai_instructions_enabled = Column(Boolean, nullable=False, default=True, server_default="true")
+    telegram_chat_id = Column(String(64), nullable=True, unique=True, index=True)
+    telegram_link_token = Column(String(64), nullable=True, unique=True, index=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
 

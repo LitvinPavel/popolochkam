@@ -11,7 +11,7 @@ from sqlalchemy import text
 
 from .auth import get_current_user
 from .deps import ensure_schema_initialized, get_db
-from .routers import auth_proxy, faq, notes, profile, spaces
+from .routers import auth_proxy, faq, integrations, notes, profile, spaces
 from .worker import launch_worker
 
 logger = logging.getLogger(__name__)
@@ -46,6 +46,12 @@ app.include_router(
 app.include_router(
     faq.router,
     prefix="/api/public/faq",
+)
+
+# External capture integrations (Telegram webhook)
+app.include_router(
+    integrations.router,
+    prefix="/api/integrations",
 )
 
 # Protected routers

@@ -4,15 +4,17 @@ Provides CRUD endpoints, 2-step STT (Yandex SpeechKit) -> LLM (GigaChat-3-Ultra)
 Shared Spaces access control, atomic checklist item mutations, activity log, and voice/text append.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import io
 import mimetypes
 import os
 import re
 from uuid import UUID, uuid4
+import zipfile
 
 import aiofiles
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -631,6 +633,152 @@ async def get_weekly_digest(
         personal_only=(space_id == "personal"),
     )
     return WeeklyDigestResponse(**data)
+
+
+def _note_to_obsidian_markdown(note: Note) -> str:
+    safe_title = (note.title or "Заметка").replace('"', '\\"')
+    tags_yaml = ", ".join(f'"{t}"' for t in (note.tags or []))
+    recorded_iso = note.recorded_at.isoformat() if note.recorded_at else ""
+    lines = [
+        "---",
+        f'title: "{safe_title}"',
+        f"recorded_at: {recorded_iso}",
+        f"source: {note.source}",
+        f"status: {note.status}",
+        f"tags: [{tags_yaml}]",
+        "---",
+        "",
+        f"# {note.title or 'Заметка'}",
+        "",
+    ]
+    if note.summary:
+        lines.extend([f"> {note.summary.strip()}", ""])
+    actions = [a for a in (note.action_items or []) if isinstance(a, dict) and a.get("text")]
+    if actions:
+        lines.append("## Задачи")
+        for item in actions:
+            mark = "x" if item.get("done") else " "
+            lines.append(f"- [{mark}] {item.get('text')}")
+        lines.append("")
+    if note.raw_transcript:
+        lines.extend(["## Расшифровка", "", note.raw_transcript.strip(), ""])
+    return "\n".join(lines)
+
+
+@router.get("/export/markdown")
+async def export_notes_markdown(
+    format: str = Query("zip", pattern="^(zip|single)$"),
+    space_id: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
+):
+    parsed_sid: UUID | None = None
+    if space_id and space_id not in {"all", "personal"}:
+        parsed_sid = _parse_optional_uuid(space_id)
+        if parsed_sid is not None:
+            await require_space_membership(db, parsed_sid, current_user.user_id)
+
+    notes = await load_user_notes_scope(db, current_user.user_id, space_id=parsed_sid, limit=500)
+    if space_id == "personal":
+        notes = [n for n in notes if n.space_id is None]
+
+    if format == "single":
+        body = "\n\n---\n\n".join(_note_to_obsidian_markdown(n) for n in notes)
+        return Response(
+            content=body.encode("utf-8"),
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="popolochkam-notes.md"'},
+        )
+
+    buf = io.BytesIO()
+    used_names: set[str] = set()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for idx, note in enumerate(notes, start=1):
+            date_prefix = note.recorded_at.strftime("%Y-%m-%d") if note.recorded_at else "note"
+            slug = re.sub(r"[^\w\s-]+", "", note.title or "note", flags=re.UNICODE).strip()
+            slug = re.sub(r"\s+", "_", slug)[:48] or f"note_{idx}"
+            filename = f"{date_prefix}_{slug}.md"
+            if filename in used_names:
+                filename = f"{date_prefix}_{slug}_{idx}.md"
+            used_names.add(filename)
+            zf.writestr(filename, _note_to_obsidian_markdown(note).encode("utf-8"))
+
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="popolochkam-obsidian.zip"'},
+    )
+
+
+def _escape_ics(value: str) -> str:
+    return (
+        value.replace("\\", "\\\\")
+        .replace("\r\n", "\\n")
+        .replace("\n", "\\n")
+        .replace(",", "\\,")
+        .replace(";", "\\;")
+    )
+
+
+@router.get("/export/calendar.ics")
+async def export_notes_calendar(
+    space_id: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
+):
+    parsed_sid: UUID | None = None
+    if space_id and space_id not in {"all", "personal"}:
+        parsed_sid = _parse_optional_uuid(space_id)
+        if parsed_sid is not None:
+            await require_space_membership(db, parsed_sid, current_user.user_id)
+
+    notes = await load_user_notes_scope(db, current_user.user_id, space_id=parsed_sid, limit=300)
+    if space_id == "personal":
+        notes = [n for n in notes if n.space_id is None]
+
+    now_utc = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//Popolochkam//KnowledgeExport//RU",
+        "CALSCALE:GREGORIAN",
+    ]
+    for note in notes:
+        has_open_tasks = any(
+            isinstance(a, dict) and not a.get("done")
+            for a in (note.action_items or [])
+        )
+        if not note.due_at and not has_open_tasks:
+            continue
+        start_dt = note.due_at or note.recorded_at or datetime.now(timezone.utc)
+        if start_dt.tzinfo is None:
+            start_dt = start_dt.replace(tzinfo=timezone.utc)
+        end_dt = start_dt + timedelta(hours=1)
+        open_list = [
+            str(a.get("text"))
+            for a in (note.action_items or [])
+            if isinstance(a, dict) and not a.get("done") and a.get("text")
+        ]
+        desc = note.summary or ""
+        if open_list:
+            desc = (desc + "\nЗадачи: " + "; ".join(open_list)).strip()
+        lines.extend([
+            "BEGIN:VEVENT",
+            f"UID:{note.id}@popolochkam.app",
+            f"DTSTAMP:{now_utc}",
+            f"DTSTART:{start_dt.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
+            f"DTEND:{end_dt.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
+            f"SUMMARY:{_escape_ics(note.title or 'Заметка')}",
+            f"DESCRIPTION:{_escape_ics(desc)}",
+            "END:VEVENT",
+        ])
+    lines.append("END:VCALENDAR")
+
+    return Response(
+        content="\r\n".join(lines).encode("utf-8"),
+        media_type="text/calendar; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="popolochkam-tasks.ics"'},
+    )
 
 
 @router.get("/{note_id}", response_model=NoteRead)

@@ -90,6 +90,24 @@ async def ensure_schema_initialized(force: bool = False) -> None:
                 text("ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1")
             )
             await conn.execute(
+                text("ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS telegram_chat_id VARCHAR(64)")
+            )
+            await conn.execute(
+                text("ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS telegram_link_token VARCHAR(64)")
+            )
+            await conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS ix_user_profiles_tg_chat "
+                    "ON user_profiles (telegram_chat_id) WHERE telegram_chat_id IS NOT NULL"
+                )
+            )
+            await conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS ix_user_profiles_tg_token "
+                    "ON user_profiles (telegram_link_token) WHERE telegram_link_token IS NOT NULL"
+                )
+            )
+            await conn.execute(
                 text(
                     "UPDATE notes SET created_by = user_id "
                     "WHERE created_by IS NULL AND user_id IS NOT NULL"

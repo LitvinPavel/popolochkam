@@ -93,6 +93,13 @@ export interface WeeklyDigestResponse {
   mode: string
 }
 
+export interface TelegramIntegrationStatus {
+  connected: boolean
+  chat_id_masked: string | null
+  link_token: string | null
+  bot_username: string | null
+}
+
 export interface ApiSyncTransportOptions {
   baseUrl: string
   token?: string
@@ -635,5 +642,33 @@ export class ApiSyncTransport implements SyncTransport {
       params.set('space_id', spaceId)
     }
     return this.requestJson<WeeklyDigestResponse>(`/notes/digest?${params.toString()}`, {}, 35_000)
+  }
+
+  async getTelegramIntegration(): Promise<TelegramIntegrationStatus> {
+    return this.requestJson<TelegramIntegrationStatus>('/profile/integrations/telegram')
+  }
+
+  async generateTelegramLinkToken(): Promise<TelegramIntegrationStatus> {
+    return this.requestJson<TelegramIntegrationStatus>('/profile/integrations/telegram/link', {
+      method: 'POST'
+    })
+  }
+
+  async unlinkTelegram(): Promise<void> {
+    await this.requestJson<void>('/profile/integrations/telegram', {
+      method: 'DELETE'
+    })
+  }
+
+  async downloadExportBlob(path: string): Promise<Blob> {
+    const response = await this.fetchWithTimeout(
+      `${this.apiBase}${path}`,
+      { headers: await this.getAuthHeaders(false) },
+      30_000
+    )
+    if (!response.ok) {
+      throw new SyncHttpError(response.status, `HTTP ${response.status}`)
+    }
+    return response.blob()
   }
 }
