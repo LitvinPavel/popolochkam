@@ -35,6 +35,29 @@ export default defineConfig({
                   type: 'image/png',
                   purpose: 'any maskable'
                 }
+              ],
+              shortcuts: [
+                {
+                  name: 'Записать голос',
+                  short_name: 'Голос',
+                  description: 'Мгновенно начать голосовую запись',
+                  url: '/?record=1',
+                  icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }]
+                },
+                {
+                  name: 'Написать заметку',
+                  short_name: 'Текст',
+                  description: 'Открыть быстрый текстовый ввод',
+                  url: '/?mode=text',
+                  icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }]
+                },
+                {
+                  name: 'Полочки',
+                  short_name: 'Полочки',
+                  description: 'Открыть список заметок',
+                  url: '/inbox',
+                  icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }]
+                }
               ]
             },
             workbox: {
