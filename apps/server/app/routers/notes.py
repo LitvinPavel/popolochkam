@@ -27,9 +27,18 @@ from ..schemas import (
     NoteCreateText,
     NoteRead,
     NoteReprocessRequest,
+    NotesAskRequest,
+    NotesAskResponse,
+    NoteSearchHit,
+    NoteSourceRef,
     NoteUpdate,
 )
 from ..services.ai_pipeline import structure_text_with_ai, transcribe_audio_with_ai
+from ..services.knowledge_service import (
+    ask_notes_knowledge_base,
+    load_user_notes_scope,
+    rank_notes_by_query,
+)
 from ..services.rate_limit import SlidingWindowRateLimiter
 from ..services.user_context_service import (
     extract_and_update_user_context,
@@ -525,6 +534,62 @@ async def list_notes(
     )
     notes = list((await db.execute(stmt)).scalars().all())
     return await enrich_notes_to_schemas(db, notes)
+
+
+@router.get("/search", response_model=list[NoteSearchHit])
+async def search_notes_semantic(
+    q: str = Query(..., min_length=1, max_length=300),
+    space_id: str | None = Query(None),
+    limit: int = Query(15, ge=1, le=50),
+    db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
+):
+    parsed_sid: UUID | None = None
+    if space_id and space_id not in {"all", "personal"}:
+        parsed_sid = _parse_optional_uuid(space_id)
+        if parsed_sid is not None:
+            await require_space_membership(db, parsed_sid, current_user.user_id)
+
+    notes = await load_user_notes_scope(db, current_user.user_id, space_id=parsed_sid, limit=250)
+    if space_id == "personal":
+        notes = [n for n in notes if n.space_id is None]
+
+    ranked = rank_notes_by_query(notes, q, top_k=limit)
+    if not ranked:
+        return []
+
+    schemas = await enrich_notes_to_schemas(db, [note for _, note in ranked])
+    return [
+        NoteSearchHit(note=schema, score=round(score, 3))
+        for (score, _), schema in zip(ranked, schemas)
+    ]
+
+
+@router.post("/ask", response_model=NotesAskResponse)
+async def ask_notes(
+    request: Request,
+    payload: NotesAskRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
+):
+    _enforce_ai_rate_limit(request, current_user)
+    if payload.space_id is not None:
+        await require_space_membership(db, payload.space_id, current_user.user_id)
+    try:
+        result = await ask_notes_knowledge_base(
+            db,
+            current_user.user_id,
+            payload.question,
+            space_id=payload.space_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return NotesAskResponse(
+        answer=result["answer"],
+        sources=[NoteSourceRef(**src) for src in result["sources"]],
+        mode=result["mode"],
+    )
 
 
 @router.get("/{note_id}", response_model=NoteRead)

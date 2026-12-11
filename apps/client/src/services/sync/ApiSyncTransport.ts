@@ -28,6 +28,25 @@ export interface UserProfilePayload {
   ai_instructions_enabled: boolean
 }
 
+export interface NoteSourceRef {
+  id: string
+  title: string
+  recorded_at: string
+  snippet: string
+  score: number
+}
+
+export interface NotesAskResponse {
+  answer: string
+  sources: NoteSourceRef[]
+  mode: string
+}
+
+export interface NoteSearchHit {
+  note: Note
+  score: number
+}
+
 export interface ApiSyncTransportOptions {
   baseUrl: string
   token?: string
@@ -526,5 +545,35 @@ export class ApiSyncTransport implements SyncTransport {
     return this.requestJson('/profile/context', {
       method: 'DELETE'
     })
+  }
+
+  async searchNotesSemantic(
+    query: string,
+    spaceId?: string | null,
+    limit = 20
+  ): Promise<NoteSearchHit[]> {
+    const params = new URLSearchParams({
+      q: query,
+      limit: String(limit)
+    })
+    if (spaceId) {
+      params.set('space_id', spaceId)
+    }
+    return this.requestJson<NoteSearchHit[]>(`/notes/search?${params.toString()}`)
+  }
+
+  async askNotes(question: string, spaceId?: string | null): Promise<NotesAskResponse> {
+    return this.requestJson<NotesAskResponse>(
+      '/notes/ask',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          question,
+          space_id: spaceId && spaceId !== 'all' && spaceId !== 'personal' ? spaceId : null
+        })
+      },
+      35_000
+    )
   }
 }

@@ -189,3 +189,27 @@ class UserContextItemRead(BaseModel):
 
 class UserContextClearResponse(BaseModel):
     deleted_count: int
+
+
+class NotesAskRequest(BaseModel):
+    question: str = Field(..., min_length=2, max_length=1000)
+    space_id: Optional[UUID] = None
+
+
+class NoteSourceRef(BaseModel):
+    id: UUID
+    title: str
+    recorded_at: datetime
+    snippet: str
+    score: float
+
+
+class NotesAskResponse(BaseModel):
+    answer: str
+    sources: list[NoteSourceRef] = Field(default_factory=list)
+    mode: str = "gigachat"
+
+
+class NoteSearchHit(BaseModel):
+    note: NoteRead
+    score: float

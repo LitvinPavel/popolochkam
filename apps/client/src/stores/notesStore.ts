@@ -9,7 +9,11 @@ import type {
   StorageAdapter
 } from '@/services/storage/StorageAdapter'
 import { WebStorageAdapter } from '@/services/storage/WebStorageAdapter'
-import { ApiSyncTransport, type NotePatchPayload } from '@/services/sync/ApiSyncTransport'
+import {
+  ApiSyncTransport,
+  type NotePatchPayload,
+  type NotesAskResponse
+} from '@/services/sync/ApiSyncTransport'
 import { MockSyncTransport } from '@/services/sync/MockSyncTransport'
 import { SyncQueueService, type SyncTransport } from '@/services/sync/SyncQueueService'
 import { useAuthStore } from '@/stores/authStore'
@@ -892,6 +896,90 @@ export const useNotesStore = defineStore('notes', () => {
     toast.info('Заметка удалена', 2200)
   }
 
+  async function searchNotesSemantic(
+    query: string,
+    spaceId?: string | null
+  ): Promise<Note[] | null> {
+    const trimmed = query.trim()
+    if (!trimmed || !apiTransport || isOffline.value || !authStore.isAuthenticated) {
+      return null
+    }
+    try {
+      const hits = await apiTransport.searchNotesSemantic(trimmed, spaceId, 25)
+      return hits.map((h) => h.note)
+    } catch {
+      return null
+    }
+  }
+
+  async function askKnowledgeBase(
+    question: string,
+    spaceId?: string | null
+  ): Promise<NotesAskResponse> {
+    const trimmed = question.trim()
+    if (!trimmed || trimmed.length < 2) {
+      throw new Error('Введите вопрос (минимум 2 символа)')
+    }
+
+    if (apiTransport && !isOffline.value && authStore.isAuthenticated) {
+      return apiTransport.askNotes(trimmed, spaceId)
+    }
+
+    const tokens = trimmed
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter((t) => t.length >= 2)
+
+    const scoped = sortedNotes.value.filter((note) => {
+      if (spaceId === 'personal') return !note.space_id
+      if (spaceId && spaceId !== 'all') return note.space_id === spaceId
+      return true
+    })
+
+    const scored = scoped
+      .map((note) => {
+        const hay = [
+          note.title,
+          note.summary,
+          note.raw_transcript ?? '',
+          ...note.tags,
+          ...note.action_items.map((a) => a.text)
+        ]
+          .join(' ')
+          .toLowerCase()
+        const score = tokens.reduce((acc, tok) => (hay.includes(tok) ? acc + 1 : acc), 0)
+        return { note, score }
+      })
+      .filter((item) => item.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 5)
+
+    if (scored.length === 0) {
+      return {
+        answer: 'В локальных заметках пока не нашлось релевантных записей по этому вопросу.',
+        sources: [],
+        mode: 'no_match'
+      }
+    }
+
+    const sources = scored.map(({ note, score }) => ({
+      id: note.id,
+      title: note.title || 'Заметка',
+      recorded_at: note.recorded_at,
+      snippet: (note.summary || note.raw_transcript || note.title).slice(0, 180),
+      score
+    }))
+    const bullets = sources
+      .slice(0, 3)
+      .map((s, idx) => `- [${idx + 1}] ${s.title}: ${s.snippet}`)
+      .join('\n')
+    return {
+      answer: `Офлайн-поиск по вашим заметкам:\n${bullets}`,
+      sources,
+      mode: 'offline_fallback'
+    }
+  }
+
   return {
     notes,
     sortedNotes,
@@ -920,6 +1008,8 @@ export const useNotesStore = defineStore('notes', () => {
     structureNote,
     reprocessNote,
     deleteNote,
+    searchNotesSemantic,
+    askKnowledgeBase,
     onAuthSignedIn,
     onAuthSignedOut
   }
