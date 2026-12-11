@@ -218,3 +218,80 @@ async def ask_notes_knowledge_base(
             "sources": sources,
             "mode": "extractive_fallback",
         }
+
+
+async def find_related_notes(
+    db: AsyncSession,
+    target_note: Note,
+    user_id: str | None,
+    *,
+    limit: int = 5,
+) -> list[dict[str, Any]]:
+    candidates = await load_user_notes_scope(
+        db,
+        user_id,
+        space_id=target_note.space_id,
+        limit=200,
+    )
+    others = [n for n in candidates if n.id != target_note.id]
+    if not others:
+        return []
+
+    query_text = " ".join(
+        part
+        for part in (
+            target_note.title or "",
+            target_note.summary or "",
+            " ".join(str(t) for t in (target_note.tags or [])),
+            (target_note.raw_transcript or "")[:300],
+        )
+        if part
+    )
+    bm25_scores = {
+        note.id: score
+        for score, note in rank_notes_by_query(others, query_text, top_k=len(others))
+    }
+
+    target_tags = {str(t).strip().lower() for t in (target_note.tags or []) if str(t).strip()}
+    scored: list[tuple[float, Note, list[str]]] = []
+
+    for note in others:
+        note_tags_map = {
+            str(t).strip().lower(): str(t).strip()
+            for t in (note.tags or [])
+            if str(t).strip()
+        }
+        shared_tags = [
+            note_tags_map[key]
+            for key in sorted(target_tags & set(note_tags_map.keys()))
+        ]
+        score = bm25_scores.get(note.id, 0.0) + len(shared_tags) * 1.4
+        if target_note.space_id and note.space_id == target_note.space_id:
+            score += 0.3
+        if score >= 0.8 or shared_tags:
+            scored.append((score, note, shared_tags))
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+    top_items = scored[:limit]
+    # Хронология развития темы/проекта: от ранних идей к новым деталям и задачам
+    top_items.sort(
+        key=lambda item: item[1].recorded_at or item[1].created_at or datetime.min.replace(tzinfo=timezone.utc)
+    )
+
+    results: list[dict[str, Any]] = []
+    for score, note, shared_tags in top_items:
+        actions = [a for a in (note.action_items or []) if isinstance(a, dict)]
+        open_tasks = sum(1 for a in actions if not a.get("done"))
+        results.append(
+            {
+                "id": note.id,
+                "title": note.title or "Заметка",
+                "recorded_at": note.recorded_at,
+                "snippet": _build_note_snippet(note),
+                "shared_tags": shared_tags,
+                "open_tasks_count": open_tasks,
+                "total_tasks_count": len(actions),
+                "score": round(score, 3),
+            }
+        )
+    return results

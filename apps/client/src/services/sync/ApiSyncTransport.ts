@@ -47,6 +47,17 @@ export interface NoteSearchHit {
   score: number
 }
 
+export interface RelatedNoteRef {
+  id: string
+  title: string
+  recorded_at: string
+  snippet: string
+  shared_tags: string[]
+  open_tasks_count: number
+  total_tasks_count: number
+  score: number
+}
+
 export interface ApiSyncTransportOptions {
   baseUrl: string
   token?: string
@@ -574,6 +585,12 @@ export class ApiSyncTransport implements SyncTransport {
         })
       },
       35_000
+    )
+  }
+
+  async getRelatedNotes(noteId: string, limit = 5): Promise<RelatedNoteRef[]> {
+    return this.requestJson<RelatedNoteRef[]>(
+      `/notes/${encodeURIComponent(noteId)}/related?limit=${limit}`
     )
   }
 }

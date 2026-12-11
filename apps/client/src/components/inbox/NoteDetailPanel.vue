@@ -2,12 +2,14 @@
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import {
   AlertTriangle,
+  ArrowUpRight,
   CalendarPlus,
   Check,
   ChevronDown,
   ChevronUp,
   Copy,
   Download,
+  GitBranch,
   History,
   ListChecks,
   Loader2,
@@ -28,7 +30,7 @@ import {
 import { useRecorder } from '@/composables/useRecorder'
 import { QUICK_TAGS } from '@/data/mockNotes'
 import type { RecordedAudio } from '@/services/audio/RecorderService'
-import type { NotePatchPayload } from '@/services/sync/ApiSyncTransport'
+import type { NotePatchPayload, RelatedNoteRef } from '@/services/sync/ApiSyncTransport'
 import { useNotesStore, type NoteProcessingStep } from '@/stores/notesStore'
 import { useSpacesStore } from '@/stores/spacesStore'
 import type { ActionItem, Note, NoteActivityItem } from '@/types/note'
@@ -60,6 +62,7 @@ interface Emits {
   structure: [noteId: string, tags?: string[]]
   reprocess: [noteId: string, tags?: string[]]
   delete: [noteId: string]
+  selectNote: [noteId: string]
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -78,6 +81,8 @@ const showTranscript = shallowRef(false)
 const showActivity = shallowRef(false)
 const activityLoading = shallowRef(false)
 const activityItems = ref<NoteActivityItem[]>([])
+const relatedNotes = ref<RelatedNoteRef[]>([])
+const relatedLoading = shallowRef(false)
 
 const isPlaying = shallowRef(false)
 const audioProgressPct = shallowRef(0)
@@ -178,22 +183,39 @@ function resetAudioPlayer() {
   audioProgressPct.value = 0
 }
 
+async function loadRelated(noteId: string) {
+  relatedLoading.value = true
+  try {
+    const items = await notesStore.fetchRelatedNotes(noteId)
+    if (props.note.id === noteId) {
+      relatedNotes.value = items
+    }
+  } finally {
+    if (props.note.id === noteId) {
+      relatedLoading.value = false
+    }
+  }
+}
+
 watch(
   () => props.note.id,
-  () => {
+  (newId) => {
     resetAudioPlayer()
     clearDeleteConfirm()
     showSecondary.value = false
     showTranscript.value = false
     showActivity.value = false
     activityItems.value = []
+    relatedNotes.value = []
     appendText.value = ''
     newActionText.value = ''
     if (appendRecorder.isRecording.value) {
       appendRecorder.cancel()
     }
     isEditing.value = false
-  }
+    void loadRelated(newId)
+  },
+  { immediate: true }
 )
 
 onUnmounted(() => {
@@ -769,6 +791,46 @@ function downloadMarkdown() {
           <Send v-else :size="15" />
         </button>
       </form>
+    </div>
+
+    <!-- 4b. Связанные заметки по теме/проекту (хронология) -->
+    <div
+      v-if="!isEditing && (relatedLoading || relatedNotes.length > 0)"
+      class="related-section"
+      aria-label="Хронология темы"
+    >
+      <div class="section-header-row">
+        <h3 class="section-heading">
+          <GitBranch :size="14" />
+          <span>Хронология темы</span>
+        </h3>
+        <Loader2 v-if="relatedLoading" :size="13" class="spin-icon" />
+      </div>
+
+      <div v-if="relatedNotes.length > 0" class="related-timeline">
+        <button
+          v-for="rel in relatedNotes"
+          :key="rel.id"
+          type="button"
+          class="related-item"
+          @click="emit('selectNote', rel.id)"
+        >
+          <span class="related-dot" />
+          <div class="related-content">
+            <div class="related-top">
+              <span class="related-date">{{ formatRecordedAt(rel.recorded_at) }}</span>
+              <span v-if="rel.total_tasks_count > 0" class="related-tasks">
+                задач: {{ rel.total_tasks_count - rel.open_tasks_count }}/{{ rel.total_tasks_count }}
+              </span>
+              <ArrowUpRight :size="13" class="related-arrow" />
+            </div>
+            <div class="related-title">{{ rel.title }}</div>
+            <div v-if="rel.shared_tags.length > 0" class="related-tags">
+              <span v-for="tag in rel.shared_tags" :key="tag" class="related-tag">#{{ tag }}</span>
+            </div>
+          </div>
+        </button>
+      </div>
     </div>
 
     <!-- 5. Второстепенные действия и данные: свёрнуты по умолчанию -->
@@ -1468,6 +1530,99 @@ function downloadMarkdown() {
 .append-send-btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.related-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.related-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-left: 2px solid var(--border-subtle);
+  margin-left: 6px;
+  padding-left: 12px;
+}
+
+.related-item {
+  position: relative;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-muted);
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.related-item:hover {
+  border-color: var(--accent-primary);
+  background: var(--bg-surface-hover);
+}
+
+.related-dot {
+  position: absolute;
+  left: -17px;
+  top: 14px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent-primary);
+  border: 2px solid var(--bg-surface);
+}
+
+.related-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.related-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.related-tasks {
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+}
+
+.related-arrow {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.related-title {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.related-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.related-tag {
+  font-size: 0.72rem;
+  color: var(--accent-primary-text);
 }
 
 .secondary-accordion {

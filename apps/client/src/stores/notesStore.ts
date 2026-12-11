@@ -12,7 +12,8 @@ import { WebStorageAdapter } from '@/services/storage/WebStorageAdapter'
 import {
   ApiSyncTransport,
   type NotePatchPayload,
-  type NotesAskResponse
+  type NotesAskResponse,
+  type RelatedNoteRef
 } from '@/services/sync/ApiSyncTransport'
 import { MockSyncTransport } from '@/services/sync/MockSyncTransport'
 import { SyncQueueService, type SyncTransport } from '@/services/sync/SyncQueueService'
@@ -980,6 +981,57 @@ export const useNotesStore = defineStore('notes', () => {
     }
   }
 
+  async function fetchRelatedNotes(noteId: string): Promise<RelatedNoteRef[]> {
+    const target = notes.value.find((n) => n.id === noteId)
+    if (!target) return []
+
+    if (apiTransport && !isOffline.value && authStore.isAuthenticated && !noteId.startsWith('local-')) {
+      try {
+        return await apiTransport.getRelatedNotes(noteId, 5)
+      } catch {
+        // Откатываемся на локальный расчёт связей
+      }
+    }
+
+    const targetTags = new Set(target.tags.map((t) => t.trim().toLowerCase()).filter(Boolean))
+    const targetTokens = new Set(
+      [target.title, target.summary, ...target.tags]
+        .join(' ')
+        .toLowerCase()
+        .split(/[^\p{L}\p{N}]+/u)
+        .filter((w) => w.length >= 4)
+    )
+
+    const candidates = notes.value
+      .filter((n) => n.id !== target.id && (!target.space_id || n.space_id === target.space_id))
+      .map((n) => {
+        const sharedTags = n.tags.filter((t) => targetTags.has(t.trim().toLowerCase()))
+        const words = [n.title, n.summary, ...n.tags]
+          .join(' ')
+          .toLowerCase()
+          .split(/[^\p{L}\p{N}]+/u)
+          .filter((w) => w.length >= 4)
+        const overlap = words.filter((w) => targetTokens.has(w)).length
+        const score = sharedTags.length * 1.4 + overlap * 0.4
+        return { note: n, sharedTags, score }
+      })
+      .filter((x) => x.score >= 0.8 || x.sharedTags.length > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 5)
+      .sort((a, b) => new Date(a.note.recorded_at).getTime() - new Date(b.note.recorded_at).getTime())
+
+    return candidates.map(({ note, sharedTags, score }) => ({
+      id: note.id,
+      title: note.title,
+      recorded_at: note.recorded_at,
+      snippet: (note.summary || note.raw_transcript || note.title).slice(0, 180),
+      shared_tags: sharedTags,
+      open_tasks_count: note.action_items.filter((a) => !a.done).length,
+      total_tasks_count: note.action_items.length,
+      score: Number(score.toFixed(2))
+    }))
+  }
+
   return {
     notes,
     sortedNotes,
@@ -1010,6 +1062,7 @@ export const useNotesStore = defineStore('notes', () => {
     deleteNote,
     searchNotesSemantic,
     askKnowledgeBase,
+    fetchRelatedNotes,
     onAuthSignedIn,
     onAuthSignedOut
   }

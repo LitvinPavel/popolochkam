@@ -213,3 +213,14 @@ class NotesAskResponse(BaseModel):
 class NoteSearchHit(BaseModel):
     note: NoteRead
     score: float
+
+
+class RelatedNoteRef(BaseModel):
+    id: UUID
+    title: str
+    recorded_at: datetime
+    snippet: str
+    shared_tags: list[str] = Field(default_factory=list)
+    open_tasks_count: int = 0
+    total_tasks_count: int = 0
+    score: float

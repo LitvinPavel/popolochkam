@@ -436,6 +436,7 @@ function handleDelete(noteId: string) {
           @structure="store.structureNote"
           @reprocess="store.reprocessNote"
           @delete="handleDelete"
+          @select-note="openNoteFromSource"
         />
       </div>
     </div>
@@ -461,6 +462,7 @@ function handleDelete(noteId: string) {
             @structure="store.structureNote"
             @reprocess="store.reprocessNote"
             @delete="handleDelete"
+            @select-note="openNoteFromSource"
           />
         </div>
       </div>

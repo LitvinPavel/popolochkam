@@ -32,10 +32,12 @@ from ..schemas import (
     NoteSearchHit,
     NoteSourceRef,
     NoteUpdate,
+    RelatedNoteRef,
 )
 from ..services.ai_pipeline import structure_text_with_ai, transcribe_audio_with_ai
 from ..services.knowledge_service import (
     ask_notes_knowledge_base,
+    find_related_notes,
     load_user_notes_scope,
     rank_notes_by_query,
 )
@@ -461,6 +463,18 @@ async def toggle_note_action(
     await db.commit()
     await db.refresh(note)
     return await _single_note_schema(db, note)
+
+
+@router.get("/{note_id}/related", response_model=list[RelatedNoteRef])
+async def get_related_notes(
+    note_id: UUID,
+    limit: int = Query(5, ge=1, le=15),
+    db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
+):
+    note = await get_accessible_note(db, note_id, current_user.user_id)
+    items = await find_related_notes(db, note, current_user.user_id, limit=limit)
+    return [RelatedNoteRef(**item) for item in items]
 
 
 @router.get("/{note_id}/activity", response_model=list[NoteActivityRead])
