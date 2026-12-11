@@ -53,14 +53,56 @@ export function formatRecordedAt(iso: string): string {
 
 export function statusLabel(status: NoteStatus): string {
   const map: Record<NoteStatus, string> = {
-    pending_sync: 'Ждёт сети',
-    uploading: 'Отправка…',
-    queued: 'В очереди',
-    transcribed: 'Распознано',
+    pending_sync: 'Ожидает отправки',
+    uploading: 'Отправляется…',
+    queued: 'Распознаётся',
+    transcribed: 'Структурируется',
     structured: 'Готово',
     failed: 'Ошибка'
   }
   return map[status]
+}
+
+export interface LifecycleStage {
+  key: 'recorded' | 'pending' | 'transcribing' | 'structuring' | 'done'
+  label: string
+  state: 'done' | 'active' | 'pending' | 'error'
+}
+
+export function getNoteLifecycleStages(
+  status: NoteStatus,
+  processingStep?: 'transcribing' | 'structuring' | 'appending' | null
+): LifecycleStage[] {
+  const labels: Array<{ key: LifecycleStage['key']; label: string }> = [
+    { key: 'recorded', label: 'Записано' },
+    { key: 'pending', label: 'Ожидает отправки' },
+    { key: 'transcribing', label: 'Распознаётся' },
+    { key: 'structuring', label: 'Структурируется' },
+    { key: 'done', label: 'Готово' }
+  ]
+
+  let activeIndex = 4
+  if (processingStep === 'transcribing') activeIndex = 2
+  else if (processingStep === 'structuring' || processingStep === 'appending') activeIndex = 3
+  else if (status === 'pending_sync' || status === 'uploading') activeIndex = 1
+  else if (status === 'queued') activeIndex = 2
+  else if (status === 'transcribed') activeIndex = 3
+  else if (status === 'structured') activeIndex = 4
+  else if (status === 'failed') activeIndex = 2
+
+  return labels.map((stage, idx) => {
+    if (status === 'failed') {
+      if (idx < activeIndex) return { ...stage, state: 'done' }
+      if (idx === activeIndex) return { ...stage, state: 'error' }
+      return { ...stage, state: 'pending' }
+    }
+    if (status === 'structured' && !processingStep) {
+      return { ...stage, state: 'done' }
+    }
+    if (idx < activeIndex) return { ...stage, state: 'done' }
+    if (idx === activeIndex) return { ...stage, state: 'active' }
+    return { ...stage, state: 'pending' }
+  })
 }
 
 export function sourceLabel(source: NoteSource): string {

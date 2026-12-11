@@ -14,6 +14,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import httpx
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +54,12 @@ SYSTEM_PROMPT = (
     "- Если в заметке явно упоминается дата или время для встречи, события или напоминания "
     "(например: «завтра в 15:00», «в пятницу утром», «25 декабря в 10:30»), верни ISO 8601 timestamp "
     "с часовым поясом (ориентируйся на [CURRENT_TIME]). Иначе верни null.\n"
+    "- КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО придумывать due_at из расплывчатых фраз («на следующей неделе», «скоро», «потом», «как-нибудь», «на днях», «в этом месяце», «ближе к выходным», «позже») — для них всегда возвращай due_at: null.\n"
+    "Правила сохранения отрицаний и модальности:\n"
+    "- Сохраняй отрицания и неуверенность («не покупать», «не надо», «отменить», «возможно», «если успею», «под вопросом») в summary и action_items.\n"
+    "- Никогда не превращай отменённое или отрицаемое действие в обычную положительную задачу.\n"
+    "Правила для поля ambiguity_note:\n"
+    "- Если в заметке есть неясность, противоречие, неполные данные или неуверенный срок/поручение, которые стоит перепроверить автору, верни короткий уточняющий вопрос на русском языке в ambiguity_note. Иначе верни null.\n"
     "Правила для поля target_note_id:\n"
     "- Если в блоке [EXISTING_NOTES] есть заметка и пользователь ЯВНО просит дополнить/дописать именно её "
     "(например: «Добавь в заметку про...», «Допиши к списку покупок...»), верни её UUID в target_note_id.\n"
@@ -132,11 +139,42 @@ def _normalize_target_note_id(raw_target: Any) -> str | None:
         return None
 
 
-def _normalize_due_at(raw_due_at: Any) -> datetime | None:
+_VAGUE_TIME_PATTERNS = re.compile(
+    r"\b(на\s+следующей\s+неделе|скоро|потом|как-нибудь|на\s+днях|в\s+этом\s+месяце|ближе\s+к\s+выходным|позже|как\s+будет\s+время)\b",
+    flags=re.IGNORECASE,
+)
+_EXPLICIT_TIME_ANCHORS = re.compile(
+    r"(\d{1,2}[:.]\d{2}|\d{1,2}\s+(?:январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр)|\bсегодня\b|\bзавтра\b|\bпослезавтра\b|\bв\s+(?:понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье)\b|\d{4}-\d{2}-\d{2})",
+    flags=re.IGNORECASE,
+)
+
+
+class _StructuredActionItemModel(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    text: str = Field(..., min_length=1, max_length=500)
+    done: bool = False
+
+
+class _StructuredResponseModel(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    target_note_id: str | None = None
+    target_space_id: str | None = None
+    title: str = Field("", max_length=255)
+    summary: str = ""
+    action_items: list[str | _StructuredActionItemModel] = Field(default_factory=list)
+    due_at: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    ambiguity_note: str | None = None
+
+
+def _normalize_due_at(raw_due_at: Any, transcript: str = "") -> datetime | None:
     if not isinstance(raw_due_at, str):
         return None
     cleaned = raw_due_at.strip()
     if not cleaned or cleaned.lower() in {"null", "none"}:
+        return None
+    if transcript and _VAGUE_TIME_PATTERNS.search(transcript) and not _EXPLICIT_TIME_ANCHORS.search(transcript):
         return None
     try:
         dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
@@ -147,30 +185,45 @@ def _normalize_due_at(raw_due_at: Any) -> datetime | None:
     return dt
 
 
+def _normalize_ai_questions(raw_ambiguity: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_ambiguity, str):
+        return []
+    cleaned = raw_ambiguity.strip()
+    if not cleaned or cleaned.lower() in {"null", "none", "нет"}:
+        return []
+    return [{"id": f"q-{uuid4().hex[:8]}", "text": cleaned[:280], "resolved": False}]
+
+
 def _normalize_structured_payload(
     data: dict[str, Any],
     fallback_transcript: str,
     existing_tags: list[str] | None = None,
 ) -> dict[str, Any]:
+    validated = _StructuredResponseModel.model_validate(data)
     transcript = str(data.get("raw_transcript") or fallback_transcript or "").strip()
-    title = str(data.get("title") or "").strip()[:255]
+    title = validated.title.strip()[:255]
     if not title:
         title = (transcript.split(".")[0].strip() if transcript else "")[:64] or "Заметка"
     if "summary" in data and data.get("summary") is not None:
-        summary = str(data.get("summary") or "").strip()
+        summary = validated.summary.strip()
     else:
         summary = transcript[:200] if transcript else title
+
+    raw_actions = [
+        item.model_dump() if isinstance(item, _StructuredActionItemModel) else item
+        for item in validated.action_items
+    ]
 
     return {
         "raw_transcript": transcript,
         "title": title,
         "summary": summary,
-        "action_items": _normalize_action_items(data.get("action_items")),
-        "ai_questions": [],
-        "tags": _normalize_tags(data.get("tags"), existing_tags=existing_tags),
-        "target_note_id": _normalize_target_note_id(data.get("target_note_id")),
-        "target_space_id": _normalize_target_note_id(data.get("target_space_id")),
-        "due_at": _normalize_due_at(data.get("due_at")),
+        "action_items": _normalize_action_items(raw_actions),
+        "ai_questions": _normalize_ai_questions(validated.ambiguity_note),
+        "tags": _normalize_tags(validated.tags, existing_tags=existing_tags),
+        "target_note_id": _normalize_target_note_id(validated.target_note_id),
+        "target_space_id": _normalize_target_note_id(validated.target_space_id),
+        "due_at": _normalize_due_at(validated.due_at, transcript=transcript),
     }
 
 
@@ -246,8 +299,9 @@ def _build_text_prompt(
         '- "title": короткий заголовок до 60 символов от лица автора заметки\n'
         '- "summary": ёмкое резюме сути (1-3 предложения) от лица автора (без «У пользователя...»)\n'
         '- "action_items": массив строк с конкретными следующими шагами/пунктами списка (пустой массив, если нет)\n'
-        '- "due_at": ISO 8601 дата и время события/напоминания, если указано, иначе null\n'
-        '- "tags": 1-4 коротких тега в нижнем регистре без # (например: ["работа", "идея", "дом", "покупки", "разработка"])\n\n'
+        '- "due_at": ISO 8601 дата и время события/напоминания, если указано явно (не выдумывай из «скоро»/«потом»/«на следующей неделе»), иначе null\n'
+        '- "tags": 1-4 коротких тега в нижнем регистре без # (например: ["работа", "идея", "дом", "покупки", "разработка"])\n'
+        '- "ambiguity_note": короткий уточняющий вопрос на русском, если заметка неоднозначна или неполна, иначе null\n\n'
         f"Текст заметки:\n{transcript}"
     )
 
@@ -545,32 +599,56 @@ async def _call_gigachat_json(
         "Content-Type": "application/json",
         "Accept": "application/json",
     }
-    payload = {
-        "model": model,
-        "temperature": 0.05,
-        "messages": [
-            {"role": "system", "content": _build_system_prompt(custom_instructions)},
-            {"role": "user", "content": prompt},
-        ],
-    }
+    system_prompt = _build_system_prompt(custom_instructions)
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": prompt},
+    ]
 
+    last_parse_error: Exception | None = None
     async with httpx.AsyncClient(timeout=30.0, verify=_get_sber_ssl_verify()) as client:
-        response = await client.post(GIGACHAT_CHAT_URL, headers=headers, json=payload)
-        if response.status_code == 401:
-            _oauth_cache.pop((auth_key, scope), None)
-            access_token = await _get_sber_oauth_token(auth_key, scope)
-            headers["Authorization"] = f"Bearer {access_token}"
+        for attempt in range(2):
+            payload = {
+                "model": model,
+                "temperature": 0.05,
+                "messages": messages,
+            }
             response = await client.post(GIGACHAT_CHAT_URL, headers=headers, json=payload)
-        response.raise_for_status()
-        body = response.json()
+            if response.status_code == 401:
+                _oauth_cache.pop((auth_key, scope), None)
+                access_token = await _get_sber_oauth_token(auth_key, scope)
+                headers["Authorization"] = f"Bearer {access_token}"
+                response = await client.post(GIGACHAT_CHAT_URL, headers=headers, json=payload)
+            response.raise_for_status()
+            body = response.json()
 
-    choices = body.get("choices") or []
-    if not choices:
-        raise ValueError(f"GigaChat returned no choices: {body}")
-    raw_text = str((choices[0].get("message") or {}).get("content") or "")
-    if not raw_text.strip():
-        raise ValueError("GigaChat returned empty message content")
-    return _extract_json_object(raw_text)
+            choices = body.get("choices") or []
+            if not choices:
+                raise ValueError(f"GigaChat returned no choices: {body}")
+            raw_text = str((choices[0].get("message") or {}).get("content") or "")
+            if not raw_text.strip():
+                last_parse_error = ValueError("GigaChat returned empty message content")
+            else:
+                try:
+                    parsed = _extract_json_object(raw_text)
+                    _StructuredResponseModel.model_validate(parsed)
+                    return parsed
+                except (ValueError, ValidationError) as exc:
+                    last_parse_error = exc
+
+            if attempt == 0:
+                logger.warning("GigaChat JSON parse/validation failed, retrying once: %s", last_parse_error)
+                messages = [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": prompt},
+                    {
+                        "role": "user",
+                        "content": "Предыдущий ответ не прошёл проверку JSON-схемы. Верни строго валидный JSON-объект без markdown и пояснений.",
+                    },
+                ]
+
+    assert last_parse_error is not None
+    raise last_parse_error
 
 
 async def call_gigachat_text(
@@ -653,12 +731,33 @@ async def structure_text_with_ai(
         available_spaces=available_spaces,
         dynamic_context=dynamic_context,
     )
-    raw = await _call_gigachat_json(
-        prompt,
-        auth_key,
-        custom_instructions=custom_instructions,
-    )
-    return _normalize_structured_payload(raw, transcript, existing_tags=existing_tags)
+    try:
+        raw = await _call_gigachat_json(
+            prompt,
+            auth_key,
+            custom_instructions=custom_instructions,
+        )
+        return _normalize_structured_payload(raw, transcript, existing_tags=existing_tags)
+    except (ValueError, ValidationError) as exc:
+        logger.warning("Falling back to raw transcript after invalid AI JSON: %s", exc)
+        fallback_title = (transcript.split(".")[0].strip() if transcript else "")[:64] or "Заметка"
+        return {
+            "raw_transcript": transcript,
+            "title": fallback_title,
+            "summary": transcript[:240] if transcript else "",
+            "action_items": [],
+            "ai_questions": [
+                {
+                    "id": f"q-{uuid4().hex[:8]}",
+                    "text": "AI вернул некорректный формат ответа — проверьте заметку вручную",
+                    "resolved": False,
+                }
+            ],
+            "tags": _normalize_tags([], existing_tags=existing_tags),
+            "target_note_id": None,
+            "target_space_id": None,
+            "due_at": None,
+        }
 
 
 async def process_audio_with_ai(

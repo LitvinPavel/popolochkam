@@ -230,11 +230,12 @@ export const useNotesStore = defineStore('notes', () => {
 
     if (needsListRefresh) {
       try {
-        const [serverNotes, queue] = await Promise.all([
+        const [serverNotes, queue, mutations] = await Promise.all([
           apiTransport.listNotes(),
-          storage.getQueue()
+          storage.getQueue(),
+          storage.getMutations ? storage.getMutations() : Promise.resolve([])
         ])
-        notes.value = mergeNotesWithQueue(serverNotes, queue)
+        notes.value = mergeNotesWithQueue(serverNotes, queue, mutations)
         changed = true
       } catch {
         // Повторим на следующем тике
@@ -270,7 +271,44 @@ export const useNotesStore = defineStore('notes', () => {
     }, POLL_INTERVAL_MS)
   }
 
-  function mergeNotesWithQueue(serverNotes: Note[], queue: PendingQueueItem[]): Note[] {
+  function applyPendingMutations(noteList: Note[], mutations: PendingMutationItem[]): Note[] {
+    if (mutations.length === 0) return noteList
+    const byNoteId = new Map<string, Note>()
+    for (const n of noteList) {
+      byNoteId.set(n.id, n)
+    }
+    for (const mut of mutations) {
+      const target = byNoteId.get(mut.note_id)
+      if (!target) continue
+      if (mut.kind === 'toggle_action') {
+        const item = target.action_items.find((a) => a.id === mut.action_id)
+        if (item) {
+          item.done = Boolean(mut.done)
+          item.updated_at = mut.created_at
+          target.updated_at = mut.created_at
+        }
+      } else if (mut.kind === 'add_action' && mut.text) {
+        const exists = target.action_items.some((a) => a.id === mut.action_id)
+        if (!exists) {
+          target.action_items.push({
+            id: mut.action_id,
+            text: mut.text,
+            done: false,
+            created_by: authStore.userId,
+            updated_at: mut.created_at
+          })
+          target.updated_at = mut.created_at
+        }
+      }
+    }
+    return noteList
+  }
+
+  function mergeNotesWithQueue(
+    serverNotes: Note[],
+    queue: PendingQueueItem[],
+    mutations: PendingMutationItem[] = []
+  ): Note[] {
     const byClientId = new Map<string, Note>()
     for (const srv of serverNotes) {
       byClientId.set(srv.client_id, srv)
@@ -280,7 +318,7 @@ export const useNotesStore = defineStore('notes', () => {
         byClientId.set(item.client_id, buildLocalPendingNote(item))
       }
     }
-    return dedupeNotes([...byClientId.values()])
+    return applyPendingMutations(dedupeNotes([...byClientId.values()]), mutations)
   }
 
   async function init(): Promise<void> {
@@ -306,7 +344,10 @@ export const useNotesStore = defineStore('notes', () => {
       notes.value = dedupeNotes(cached)
     }
 
-    const queue = await storage.getQueue()
+    const [queue, mutations] = await Promise.all([
+      storage.getQueue(),
+      storage.getMutations ? storage.getMutations() : Promise.resolve([])
+    ])
     for (const item of queue) {
       const existing = notes.value.find((n) => n.client_id === item.client_id)
       if (!existing) {
@@ -315,13 +356,13 @@ export const useNotesStore = defineStore('notes', () => {
         existing.status = 'pending_sync'
       }
     }
-    notes.value = dedupeNotes(notes.value)
+    notes.value = applyPendingMutations(dedupeNotes(notes.value), mutations)
 
     if (apiTransport && !isOffline.value && authStore.isAuthenticated) {
       isInitialLoading.value = true
       try {
         const serverNotes = await apiTransport.listNotes()
-        notes.value = mergeNotesWithQueue(serverNotes, queue)
+        notes.value = mergeNotesWithQueue(serverNotes, queue, mutations)
         await storage.saveCachedNotes(notes.value)
       } catch {
         // Сервер может ещё просыпаться — остаёмся на кэше + очереди
@@ -330,7 +371,7 @@ export const useNotesStore = defineStore('notes', () => {
       }
     }
 
-    if (!isOffline.value && authStore.isAuthenticated && queue.length > 0) {
+    if (!isOffline.value && authStore.isAuthenticated && (queue.length > 0 || mutations.length > 0)) {
       void syncQueue.flush(false)
     }
     if (authStore.isAuthenticated) {
@@ -512,11 +553,12 @@ export const useNotesStore = defineStore('notes', () => {
     await syncQueue.flush(true)
     if (apiTransport) {
       try {
-        const [serverNotes, queue] = await Promise.all([
+        const [serverNotes, queue, mutations] = await Promise.all([
           apiTransport.listNotes(),
-          storage.getQueue()
+          storage.getQueue(),
+          storage.getMutations ? storage.getMutations() : Promise.resolve([])
         ])
-        notes.value = mergeNotesWithQueue(serverNotes, queue)
+        notes.value = mergeNotesWithQueue(serverNotes, queue, mutations)
         await storage.saveCachedNotes(notes.value)
         if (queue.length === 0) {
           lastSyncError.value = null

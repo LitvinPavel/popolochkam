@@ -355,7 +355,7 @@ async def structure_note(
         note.title = ai_result["title"]
         note.summary = ai_result["summary"]
         note.action_items = _stamp_action_items(ai_result["action_items"], actor_id)
-        note.ai_questions = []
+        note.ai_questions = ai_result.get("ai_questions") or []
         note.tags = ai_result["tags"]
         note.due_at = ai_result.get("due_at")
         note.updated_by = actor_id

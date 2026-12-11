@@ -36,6 +36,7 @@ import {
   downloadNoteIcs,
   formatDuration,
   formatRecordedAt,
+  getNoteLifecycleStages,
   noteListToClipboardText,
   noteToMarkdown,
   sourceLabel,
@@ -125,6 +126,14 @@ const statusTone = computed(() => {
       return 'tone-warning'
   }
 })
+
+const lifecycleStages = computed(() =>
+  getNoteLifecycleStages(props.note.status, props.processingStep)
+)
+
+const unresolvedQuestions = computed(() =>
+  (props.note.ai_questions ?? []).filter((q) => !q.resolved && q.text?.trim())
+)
 
 const CALENDAR_TAGS = new Set(['напоминание', 'встреча', 'событие', 'календарь', 'дело'])
 const hasCalendarAction = computed(
@@ -429,6 +438,23 @@ function downloadMarkdown() {
       </div>
     </header>
 
+    <div
+      v-if="note.status !== 'structured' || isBusy"
+      class="lifecycle-stepper"
+      aria-label="Этапы обработки заметки"
+    >
+      <div
+        v-for="(stage, idx) in lifecycleStages"
+        :key="stage.key"
+        class="lifecycle-step"
+        :class="`lifecycle-step--${stage.state}`"
+      >
+        <span class="lifecycle-dot" />
+        <span class="lifecycle-label">{{ stage.label }}</span>
+        <span v-if="idx < lifecycleStages.length - 1" class="lifecycle-arrow">→</span>
+      </div>
+    </div>
+
     <div v-if="isBusy" class="processing-banner" role="status">
       <Loader2 :size="16" class="spin-icon" />
       <span>
@@ -534,6 +560,16 @@ function downloadMarkdown() {
       </div>
     </template>
 
+    <div v-if="unresolvedQuestions.length > 0 && !isEditing" class="ambiguity-banner">
+      <div class="ambiguity-header">
+        <AlertTriangle :size="15" />
+        <span>Стоит перепроверить детали</span>
+      </div>
+      <ul class="ambiguity-list">
+        <li v-for="q in unresolvedQuestions" :key="q.id">{{ q.text }}</li>
+      </ul>
+    </div>
+
     <div v-if="note.status === 'failed'" class="error-banner">
       <div class="error-info">
         <AlertTriangle :size="18" />
@@ -541,7 +577,17 @@ function downloadMarkdown() {
       </div>
       <div class="error-actions">
         <button
-          v-if="note.audio_url"
+          v-if="note.id.startsWith('local-')"
+          type="button"
+          class="retry-btn"
+          :disabled="isBusy"
+          @click="emit('reprocess', note.id)"
+        >
+          <RotateCcw :size="14" />
+          <span>Отправить повторно</span>
+        </button>
+        <button
+          v-if="!note.id.startsWith('local-') && note.audio_url"
           type="button"
           class="retry-btn"
           :disabled="isBusy"
@@ -552,7 +598,7 @@ function downloadMarkdown() {
           <span>{{ processingStep === 'transcribing' ? 'Расшифровка…' : 'Расшифровать' }}</span>
         </button>
         <button
-          v-if="note.raw_transcript"
+          v-if="!note.id.startsWith('local-') && note.raw_transcript"
           type="button"
           class="retry-btn"
           :disabled="isBusy"
@@ -563,7 +609,7 @@ function downloadMarkdown() {
           <span>{{ processingStep === 'structuring' ? 'Обработка…' : 'Пересобрать AI' }}</span>
         </button>
         <button
-          v-if="!note.audio_url && !note.raw_transcript"
+          v-if="!note.id.startsWith('local-') && !note.audio_url && !note.raw_transcript"
           type="button"
           class="retry-btn"
           :disabled="isBusy"
@@ -573,6 +619,14 @@ function downloadMarkdown() {
           <span>Повторить</span>
         </button>
       </div>
+    </div>
+
+    <div
+      v-if="(note.status === 'failed' || note.status === 'transcribed') && note.raw_transcript && !isEditing"
+      class="preserved-transcript"
+    >
+      <div class="preserved-transcript-title">Сохранённая расшифровка</div>
+      <p class="transcript-body">{{ note.raw_transcript }}</p>
     </div>
 
     <div v-if="note.audio_url" class="audio-bar">
@@ -1607,5 +1661,97 @@ function downloadMarkdown() {
 .service-btn--danger:hover {
   background: var(--status-danger-soft);
   color: var(--status-danger);
+}
+
+.lifecycle-stepper {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-muted);
+  font-size: 0.75rem;
+}
+
+.lifecycle-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
+}
+
+.lifecycle-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+
+.lifecycle-step--done {
+  color: var(--status-success);
+}
+
+.lifecycle-step--done .lifecycle-dot {
+  background: var(--status-success);
+}
+
+.lifecycle-step--active {
+  color: var(--accent-primary-text);
+  font-weight: 600;
+}
+
+.lifecycle-step--active .lifecycle-dot {
+  background: var(--accent-primary);
+}
+
+.lifecycle-step--error {
+  color: var(--status-danger);
+  font-weight: 600;
+}
+
+.lifecycle-step--error .lifecycle-dot {
+  background: var(--status-danger);
+}
+
+.lifecycle-arrow {
+  opacity: 0.45;
+}
+
+.ambiguity-banner {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--status-warning-soft);
+  color: var(--status-warning);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.85rem;
+}
+
+.ambiguity-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.ambiguity-list {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.preserved-transcript {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.preserved-transcript-title {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
 }
 </style>

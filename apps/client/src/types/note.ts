@@ -19,6 +19,12 @@ export interface ActionItem {
   updated_at?: string | null
 }
 
+export interface AiQuestion {
+  id: string
+  text: string
+  resolved: boolean
+}
+
 export interface Note {
   id: string
   client_id: string
@@ -30,6 +36,7 @@ export interface Note {
   title: string
   summary: string
   action_items: ActionItem[]
+  ai_questions?: AiQuestion[]
   tags: string[]
   status: NoteStatus
   due_at?: string | null
