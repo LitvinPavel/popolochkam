@@ -27,9 +27,14 @@ export class RecorderService {
   private audioContext: AudioContext | null = null
   private analyser: AnalyserNode | null = null
   private chunks: Blob[] = []
-  private startedAt = 0
+  private segmentStartedAt = 0
+  private accumulatedMs = 0
   private mimeType = 'audio/webm'
   private wakeLock: WakeLockSentinel | null = null
+
+  get isPaused(): boolean {
+    return this.mediaRecorder?.state === 'paused'
+  }
 
   async start(): Promise<void> {
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
@@ -58,6 +63,7 @@ export class RecorderService {
     const options: MediaRecorderOptions = this.mimeType ? { mimeType: this.mimeType } : {}
 
     this.chunks = []
+    this.accumulatedMs = 0
     this.mediaRecorder = new MediaRecorder(this.stream, options)
     this.mimeType = this.mediaRecorder.mimeType || this.mimeType || 'audio/webm'
 
@@ -70,8 +76,28 @@ export class RecorderService {
     this.setupAnalyser(this.stream)
     await this.requestWakeLock()
 
-    this.startedAt = Date.now()
+    this.segmentStartedAt = Date.now()
     this.mediaRecorder.start(250)
+  }
+
+  pause(): boolean {
+    const recorder = this.mediaRecorder
+    if (!recorder || recorder.state !== 'recording' || typeof recorder.pause !== 'function') {
+      return false
+    }
+    this.accumulatedMs += Math.max(0, Date.now() - this.segmentStartedAt)
+    recorder.pause()
+    return true
+  }
+
+  resume(): boolean {
+    const recorder = this.mediaRecorder
+    if (!recorder || recorder.state !== 'paused' || typeof recorder.resume !== 'function') {
+      return false
+    }
+    this.segmentStartedAt = Date.now()
+    recorder.resume()
+    return true
   }
 
   async stop(): Promise<RecordedAudio> {
@@ -81,7 +107,11 @@ export class RecorderService {
       throw new Error('Запись не активна.')
     }
 
-    const durationSec = Math.max(1, Math.round((Date.now() - this.startedAt) / 1000))
+    const totalMs =
+      recorder.state === 'paused'
+        ? this.accumulatedMs
+        : this.accumulatedMs + Math.max(0, Date.now() - this.segmentStartedAt)
+    const durationSec = Math.max(1, Math.round(totalMs / 1000))
 
     const blob = await new Promise<Blob>((resolve, reject) => {
       recorder.onstop = () => {
@@ -106,7 +136,7 @@ export class RecorderService {
   }
 
   sampleLevels(barCount = 16): number[] {
-    if (!this.analyser) {
+    if (!this.analyser || this.isPaused) {
       return Array.from({ length: barCount }, () => 18)
     }
 
@@ -153,6 +183,7 @@ export class RecorderService {
   private async cleanup() {
     this.mediaRecorder = null
     this.chunks = []
+    this.accumulatedMs = 0
 
     if (this.stream) {
       for (const track of this.stream.getTracks()) {

@@ -1,7 +1,19 @@
 <script setup lang="ts">
-import { computed, shallowRef } from 'vue'
-import { useRouter } from 'vue-router'
-import { AlertCircle, ArrowRight, CheckCircle2, Keyboard, Mic, Users } from 'lucide-vue-next'
+import { computed, onMounted, onUnmounted, shallowRef, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import {
+  AlertCircle,
+  ArrowRight,
+  CheckCircle2,
+  CheckSquare,
+  FolderOpen,
+  Hash,
+  Keyboard,
+  Lock,
+  Mic,
+  Users,
+  X
+} from 'lucide-vue-next'
 import QuickTagPicker from '@/components/capture/QuickTagPicker.vue'
 import RecordButton from '@/components/capture/RecordButton.vue'
 import QuickTextBox from '@/components/capture/QuickTextBox.vue'
@@ -9,8 +21,9 @@ import { QUICK_TAGS } from '@/data/mockNotes'
 import { useRecorder } from '@/composables/useRecorder'
 import { useNotesStore } from '@/stores/notesStore'
 import { useSpacesStore } from '@/stores/spacesStore'
-import { statusLabel } from '@/utils/formatters'
+import { formatRecordedAt, statusLabel } from '@/utils/formatters'
 
+const route = useRoute()
 const router = useRouter()
 const store = useNotesStore()
 const spacesStore = useSpacesStore()
@@ -31,6 +44,7 @@ function loadCustomTags(): string[] {
 
 const customTags = shallowRef<string[]>(loadCustomTags())
 const selectedTag = shallowRef<string | null>(null)
+const tagPickerOpen = shallowRef(false)
 const selectedSpaceId = shallowRef<string | null>(null)
 const savedBanner = shallowRef<string | null>(null)
 const isSubmitting = shallowRef(false)
@@ -52,7 +66,27 @@ function handleAddCustomTag(tag: string) {
   }
 }
 
-const recentNotes = computed(() => store.sortedNotes.slice(0, 2))
+function handleSelectTag(tag: string | null) {
+  selectedTag.value = tag
+  if (tag) {
+    tagPickerOpen.value = false
+  }
+}
+
+const recentNotes = computed(() => store.sortedNotes.slice(0, 3))
+
+const processingStatusLabel = computed(() => {
+  if (isSubmitting.value) return 'Сохраняем запись…'
+  const active = store.sortedNotes.find((n) =>
+    ['uploading', 'queued', 'transcribed'].includes(n.status)
+  )
+  if (active) {
+    if (active.status === 'uploading') return 'Отправляем аудио…'
+    if (active.status === 'transcribed') return 'AI структурирует…'
+    return 'Обработка…'
+  }
+  return null
+})
 
 function showSavedFeedback(message: string) {
   savedBanner.value = message
@@ -62,6 +96,7 @@ function showSavedFeedback(message: string) {
 }
 
 async function handleToggleRecord() {
+  if (isSubmitting.value) return
   if (!recorder.isRecording.value) {
     await recorder.start()
     return
@@ -94,50 +129,149 @@ async function handleQuickText(text: string) {
     isSubmitting.value = false
   }
 }
+
+function handleBeforeUnload(e: BeforeUnloadEvent) {
+  if (recorder.isRecording.value) {
+    e.preventDefault()
+    e.returnValue = ''
+  }
+}
+
+watch(
+  () => recorder.isRecording.value,
+  (active) => {
+    if (typeof window === 'undefined') return
+    if (active) {
+      window.addEventListener('beforeunload', handleBeforeUnload)
+    } else {
+      window.removeEventListener('beforeunload', handleBeforeUnload)
+    }
+  }
+)
+
+onMounted(() => {
+  if (route.query.mode === 'text') {
+    inputMode.value = 'text'
+  } else if (route.query.record === '1') {
+    inputMode.value = 'voice'
+    void recorder.start()
+  }
+})
+
+onUnmounted(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('beforeunload', handleBeforeUnload)
+  }
+})
 </script>
 
 <template>
   <main class="capture-page">
     <section class="capture-top">
-      <div class="capture-heading">
-        <h1 class="page-title">Быстрый захват</h1>
-        <p class="page-subtitle">Тег по желанию</p>
+      <!-- 1. Куда сохраняем: визуально отдельный блок пространства -->
+      <div
+        v-if="spacesStore.spaces.length > 0"
+        class="destination-bar"
+        role="group"
+        aria-label="Куда сохранить заметку"
+      >
+        <span class="destination-label">
+          <FolderOpen :size="13" />
+          <span>Куда</span>
+        </span>
+        <div class="destination-chips">
+          <button
+            type="button"
+            class="space-chip"
+            :class="{ 'space-chip--active': selectedSpaceId === null }"
+            :disabled="recorder.isRecording.value || isSubmitting"
+            @click="selectedSpaceId = null"
+          >
+            <Lock :size="11" />
+            <span>Личное</span>
+          </button>
+          <button
+            v-for="space in spacesStore.spaces"
+            :key="space.id"
+            type="button"
+            class="space-chip"
+            :class="{ 'space-chip--active': selectedSpaceId === space.id }"
+            :disabled="recorder.isRecording.value || isSubmitting"
+            @click="selectedSpaceId = space.id"
+          >
+            <Users :size="11" />
+            <span>{{ space.name }}</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 2. Режим ввода + компактный контекстный тег (не смешиваем с пространствами) -->
+      <div class="controls-row">
+        <div
+          v-if="!recorder.isRecording.value"
+          class="mode-switch"
+          role="tablist"
+          aria-label="Режим ввода"
+        >
+          <button
+            type="button"
+            role="tab"
+            class="mode-tab"
+            :class="{ 'mode-tab--active': inputMode === 'voice' }"
+            :aria-selected="inputMode === 'voice'"
+            @click="inputMode = 'voice'"
+          >
+            <Mic :size="14" />
+            <span>Голос</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="mode-tab"
+            :class="{ 'mode-tab--active': inputMode === 'text' }"
+            :aria-selected="inputMode === 'text'"
+            @click="inputMode = 'text'"
+          >
+            <Keyboard :size="14" />
+            <span>Текст</span>
+          </button>
+        </div>
+
+        <div class="tag-trigger-wrap">
+          <button
+            v-if="selectedTag"
+            type="button"
+            class="tag-selected-pill"
+            :disabled="recorder.isRecording.value || isSubmitting"
+            title="Сбросить тег"
+            @click="selectedTag = null"
+          >
+            <Hash :size="12" />
+            <span>{{ selectedTag }}</span>
+            <X :size="12" />
+          </button>
+          <button
+            type="button"
+            class="tag-toggle-btn"
+            :class="{ 'tag-toggle-btn--open': tagPickerOpen }"
+            :disabled="recorder.isRecording.value || isSubmitting"
+            :aria-expanded="tagPickerOpen"
+            @click="tagPickerOpen = !tagPickerOpen"
+          >
+            <Hash :size="13" />
+            <span>{{ selectedTag ? 'Сменить' : 'Тег' }}</span>
+          </button>
+        </div>
       </div>
 
       <QuickTagPicker
+        v-if="tagPickerOpen && !recorder.isRecording.value"
         :tags="availableTags"
         :selected-tag="selectedTag"
         :disabled="recorder.isRecording.value || isSubmitting"
-        @select="selectedTag = $event"
+        @select="handleSelectTag"
         @add-tag="handleAddCustomTag"
       />
-
-      <div
-        v-if="spacesStore.spaces.length > 0"
-        class="space-picker"
-        role="group"
-        aria-label="Пространство для заметки"
-      >
-        <button
-          type="button"
-          class="space-chip"
-          :class="{ 'space-chip--active': selectedSpaceId === null }"
-          @click="selectedSpaceId = null"
-        >
-          Личное
-        </button>
-        <button
-          v-for="space in spacesStore.spaces"
-          :key="space.id"
-          type="button"
-          class="space-chip"
-          :class="{ 'space-chip--active': selectedSpaceId === space.id }"
-          @click="selectedSpaceId = space.id"
-        >
-          <Users :size="12" />
-          <span>{{ space.name }}</span>
-        </button>
-      </div>
 
       <div v-if="recorder.errorMessage.value" class="error-toast" role="alert">
         <AlertCircle :size="16" />
@@ -151,42 +285,16 @@ async function handleQuickText(text: string) {
     </section>
 
     <section class="capture-center">
-      <div
-        v-if="!recorder.isRecording.value"
-        class="mode-switch"
-        role="tablist"
-        aria-label="Режим ввода"
-      >
-        <button
-          type="button"
-          role="tab"
-          class="mode-tab"
-          :class="{ 'mode-tab--active': inputMode === 'voice' }"
-          :aria-selected="inputMode === 'voice'"
-          @click="inputMode = 'voice'"
-        >
-          <Mic :size="15" />
-          <span>Голос</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          class="mode-tab"
-          :class="{ 'mode-tab--active': inputMode === 'text' }"
-          :aria-selected="inputMode === 'text'"
-          @click="inputMode = 'text'"
-        >
-          <Keyboard :size="15" />
-          <span>Текст</span>
-        </button>
-      </div>
-
       <RecordButton
         v-if="inputMode === 'voice' || recorder.isRecording.value"
         :is-recording="recorder.isRecording.value"
+        :is-paused="recorder.isPaused.value"
+        :is-processing="isSubmitting"
+        :processing-label="processingStatusLabel"
         :elapsed-sec="recorder.elapsedSec.value"
         :bars="recorder.bars.value"
         @toggle="handleToggleRecord"
+        @toggle-pause="recorder.togglePause()"
         @cancel="recorder.cancel()"
       />
 
@@ -202,7 +310,7 @@ async function handleQuickText(text: string) {
         </button>
       </div>
 
-      <div class="recent-grid">
+      <div class="recent-list">
         <button
           v-for="note in recentNotes"
           :key="note.id"
@@ -210,8 +318,23 @@ async function handleQuickText(text: string) {
           class="recent-card"
           @click="router.push({ path: '/inbox', query: { note: note.id } })"
         >
-          <span class="recent-card-title">{{ note.title }}</span>
-          <span class="recent-card-status">{{ statusLabel(note.status) }}</span>
+          <div class="recent-card-main">
+            <span class="recent-card-title">{{ note.title }}</span>
+            <div class="recent-card-meta">
+              <span>{{ formatRecordedAt(note.recorded_at) }}</span>
+              <span v-if="note.space_name" class="recent-space">· {{ note.space_name }}</span>
+              <span v-if="note.action_items.length > 0" class="recent-tasks">
+                · <CheckSquare :size="11" />
+                {{ note.action_items.filter((a) => a.done).length }}/{{ note.action_items.length }}
+              </span>
+            </div>
+          </div>
+          <span
+            class="recent-card-status"
+            :class="`recent-status--${note.status}`"
+          >
+            {{ statusLabel(note.status) }}
+          </span>
         </button>
       </div>
     </section>
@@ -220,15 +343,15 @@ async function handleQuickText(text: string) {
 
 <style scoped>
 .capture-page {
-  min-height: calc(100dvh - 140px);
+  min-height: calc(100dvh - 128px);
   max-width: 720px;
   width: 100%;
   margin: 0 auto;
-  padding: 20px 16px 24px;
+  padding: 14px 16px 20px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 24px;
+  gap: 14px;
   overflow-x: hidden;
 }
 
@@ -237,38 +360,43 @@ async function handleQuickText(text: string) {
   min-width: 0;
   display: flex;
   flex-direction: column;
+  gap: 10px;
+}
+
+.destination-bar {
+  display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
 }
 
-.capture-heading {
-  text-align: center;
-}
-
-.page-title {
-  margin: 0;
-  font-size: 1.5rem;
+.destination-label {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.74rem;
   font-weight: 700;
-  letter-spacing: -0.02em;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
 }
 
-.page-subtitle {
-  margin: 4px 0 0;
-  font-size: 0.9rem;
-  color: var(--text-secondary);
-}
-
-.space-picker {
-  width: 100%;
+.destination-chips {
   display: flex;
   align-items: center;
   gap: 6px;
   overflow-x: auto;
-  padding: 2px 4px;
   scrollbar-width: none;
+  padding-right: 12px;
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 14px), transparent 100%);
 }
 
-.space-picker::-webkit-scrollbar {
+.destination-chips::-webkit-scrollbar {
   display: none;
 }
 
@@ -280,7 +408,7 @@ async function handleQuickText(text: string) {
   padding: 4px 10px;
   border-radius: var(--radius-full);
   border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  background: var(--bg-canvas);
   color: var(--text-secondary);
   font-size: 0.78rem;
   font-weight: 500;
@@ -293,14 +421,103 @@ async function handleQuickText(text: string) {
   font-weight: 600;
 }
 
+.space-chip:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mode-switch {
+  display: inline-grid;
+  grid-template-columns: repeat(2, 1fr);
+  padding: 3px;
+  border-radius: var(--radius-full);
+  background: var(--bg-surface-muted);
+  border: 1px solid var(--border-subtle);
+}
+
+.mode-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 14px;
+  border: none;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.83rem;
+  font-weight: 500;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.mode-tab--active {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-sm);
+  font-weight: 600;
+}
+
+.tag-trigger-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.tag-selected-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--accent-primary);
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.tag-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 11px;
+  border-radius: var(--radius-full);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+
+.tag-toggle-btn--open {
+  border-style: solid;
+  border-color: var(--accent-primary);
+  color: var(--accent-primary-text);
+}
+
+.tag-toggle-btn:disabled,
+.tag-selected-pill:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .saved-toast,
 .error-toast {
+  align-self: center;
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 7px 14px;
+  padding: 6px 14px;
   border-radius: var(--radius-full);
-  font-size: 0.85rem;
+  font-size: 0.84rem;
   font-weight: 500;
 }
 
@@ -318,40 +535,10 @@ async function handleQuickText(text: string) {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 22px;
-  margin: auto 0;
-  width: 100%;
-}
-
-.mode-switch {
-  display: inline-grid;
-  grid-template-columns: repeat(2, 1fr);
-  padding: 4px;
-  border-radius: var(--radius-full);
-  background: var(--bg-surface-muted);
-  border: 1px solid var(--border-subtle);
-}
-
-.mode-tab {
-  display: inline-flex;
-  align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 6px 16px;
-  border: none;
-  border-radius: var(--radius-full);
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 0.85rem;
-  font-weight: 500;
-  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.mode-tab--active {
-  background: var(--bg-surface);
-  color: var(--text-primary);
-  box-shadow: var(--shadow-sm);
-  font-weight: 600;
+  gap: 14px;
+  width: 100%;
+  padding: 4px 0;
 }
 
 .recent-strip {
@@ -369,8 +556,8 @@ async function handleQuickText(text: string) {
 }
 
 .recent-title {
-  font-size: 0.8rem;
-  font-weight: 600;
+  font-size: 0.78rem;
+  font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--text-muted);
@@ -383,22 +570,22 @@ async function handleQuickText(text: string) {
   border: none;
   background: transparent;
   color: var(--accent-primary-text);
-  font-size: 0.85rem;
+  font-size: 0.84rem;
   font-weight: 500;
 }
 
-.recent-grid {
+.recent-list {
   width: 100%;
   min-width: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
 }
 
 .recent-card {
   width: 100%;
   min-width: 0;
-  padding: 10px 14px;
+  padding: 10px 13px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
@@ -407,32 +594,75 @@ async function handleQuickText(text: string) {
   justify-content: space-between;
   gap: 10px;
   text-align: left;
-  overflow: hidden;
+  transition: border-color 0.15s ease;
 }
 
 .recent-card:hover {
   border-color: var(--border-strong);
 }
 
-.recent-card-title {
+.recent-card-main {
   min-width: 0;
   flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.recent-card-title {
   font-size: 0.9rem;
-  font-weight: 500;
+  font-weight: 600;
+  color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.recent-card-status {
-  flex-shrink: 0;
+.recent-card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
   font-size: 0.75rem;
   color: var(--text-muted);
 }
 
-@media (min-width: 640px) {
-  .recent-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+.recent-space {
+  color: var(--accent-primary-text);
+  font-weight: 500;
+}
+
+.recent-tasks {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-secondary);
+}
+
+.recent-card-status {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: var(--bg-surface-muted);
+  color: var(--text-secondary);
+}
+
+.recent-status--structured {
+  color: var(--status-success);
+  background: var(--status-success-soft);
+}
+
+.recent-status--failed {
+  color: var(--status-danger);
+  background: var(--status-danger-soft);
+}
+
+.recent-status--queued,
+.recent-status--transcribed,
+.recent-status--uploading {
+  color: var(--status-warning);
+  background: var(--status-warning-soft);
 }
 </style>

@@ -4,6 +4,7 @@ import { RecorderService, type RecordedAudio } from '@/services/audio/RecorderSe
 export function useRecorder() {
   const service = new RecorderService()
   const isRecording = shallowRef(false)
+  const isPaused = shallowRef(false)
   const isBusy = shallowRef(false)
   const elapsedSec = shallowRef(0)
   const errorMessage = shallowRef<string | null>(null)
@@ -11,6 +12,17 @@ export function useRecorder() {
 
   let timerId: number | null = null
   let waveId: number | null = null
+
+  function startIntervals() {
+    stopIntervals()
+    timerId = window.setInterval(() => {
+      elapsedSec.value += 1
+    }, 1000)
+
+    waveId = window.setInterval(() => {
+      bars.value = service.sampleLevels(16)
+    }, 110)
+  }
 
   async function start(): Promise<void> {
     if (isRecording.value || isBusy.value) return
@@ -20,21 +32,40 @@ export function useRecorder() {
     try {
       await service.start()
       isRecording.value = true
+      isPaused.value = false
       elapsedSec.value = 0
-
-      timerId = window.setInterval(() => {
-        elapsedSec.value += 1
-      }, 1000)
-
-      waveId = window.setInterval(() => {
-        bars.value = service.sampleLevels(16)
-      }, 110)
+      startIntervals()
     } catch (err) {
       errorMessage.value =
         err instanceof Error ? err.message : 'Не удалось начать запись.'
       stopIntervals()
     } finally {
       isBusy.value = false
+    }
+  }
+
+  function pause(): void {
+    if (!isRecording.value || isPaused.value || isBusy.value) return
+    if (service.pause()) {
+      isPaused.value = true
+      stopIntervals()
+      bars.value = Array.from({ length: 16 }, () => 18)
+    }
+  }
+
+  function resume(): void {
+    if (!isRecording.value || !isPaused.value || isBusy.value) return
+    if (service.resume()) {
+      isPaused.value = false
+      startIntervals()
+    }
+  }
+
+  function togglePause(): void {
+    if (isPaused.value) {
+      resume()
+    } else {
+      pause()
     }
   }
 
@@ -46,6 +77,7 @@ export function useRecorder() {
     try {
       const audio = await service.stop()
       isRecording.value = false
+      isPaused.value = false
       elapsedSec.value = 0
       bars.value = Array.from({ length: 16 }, () => 18)
       return audio
@@ -53,6 +85,7 @@ export function useRecorder() {
       errorMessage.value =
         err instanceof Error ? err.message : 'Не удалось сохранить запись.'
       isRecording.value = false
+      isPaused.value = false
       return null
     } finally {
       isBusy.value = false
@@ -62,6 +95,7 @@ export function useRecorder() {
   async function cancel(): Promise<void> {
     stopIntervals()
     isRecording.value = false
+    isPaused.value = false
     elapsedSec.value = 0
     bars.value = Array.from({ length: 16 }, () => 18)
     await service.cancel()
@@ -84,11 +118,15 @@ export function useRecorder() {
 
   return {
     isRecording,
+    isPaused,
     isBusy,
     elapsedSec,
     errorMessage,
     bars,
     start,
+    pause,
+    resume,
+    togglePause,
     stop,
     cancel
   }
