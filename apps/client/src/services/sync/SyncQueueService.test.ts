@@ -142,4 +142,60 @@ describe('SyncQueueService', () => {
     await queue.flush(false)
     expect(uploadText).toHaveBeenCalledTimes(1)
   })
+
+  it('preserves audio and pending items on interrupted upload and recovers after restart', async () => {
+    const dbName = `sync-restart-${Math.random()}`
+    const storageBeforeRestart = new WebStorageAdapter(dbName)
+    const audioBlob = new Blob(['voice-bytes'], { type: 'audio/webm' })
+
+    await storageBeforeRestart.saveLocalAudio('c-audio-1', audioBlob, 'audio/webm')
+    await storageBeforeRestart.enqueue(makeItem('c-audio-1', 'audio'))
+    await storageBeforeRestart.enqueueMutation?.({
+      id: 'mut-1',
+      note_id: 'srv-existing',
+      kind: 'toggle_action',
+      action_id: 'a-1',
+      done: true,
+      attempts: 0,
+      next_retry_at: 0,
+      last_error: null,
+      permanent_error: false,
+      created_at: '2026-12-01T10:00:00.000Z'
+    })
+
+    const interruptedQueue = new SyncQueueService(storageBeforeRestart, {
+      uploadText: vi.fn(),
+      uploadAudio: vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch')),
+      applyMutation: vi.fn().mockRejectedValueOnce(new SyncHttpError(503, 'Busy'))
+    })
+    await interruptedQueue.flush(true)
+    interruptedQueue.clearScheduledRetry()
+
+    const storageAfterRestart = new WebStorageAdapter(dbName)
+    const pendingQueue = await storageAfterRestart.getQueue()
+    const pendingMutations = await storageAfterRestart.getMutations?.()
+    const localAudio = await storageAfterRestart.getLocalAudio('c-audio-1')
+
+    expect(pendingQueue).toHaveLength(1)
+    expect(pendingQueue[0]?.attempts).toBe(1)
+    expect(pendingQueue[0]?.permanent_error).toBe(false)
+    expect(pendingMutations).toHaveLength(1)
+    expect(localAudio).not.toBeNull()
+
+    const uploadAudio = vi.fn(async (item: PendingQueueItem) => makeServerNote(item.client_id))
+    const applyMutation = vi.fn(async () => makeServerNote('srv-existing'))
+    const recoveredQueue = new SyncQueueService(storageAfterRestart, {
+      uploadText: vi.fn(),
+      uploadAudio,
+      applyMutation
+    })
+
+    await recoveredQueue.flush(true)
+    recoveredQueue.clearScheduledRetry()
+
+    expect(uploadAudio).toHaveBeenCalledTimes(1)
+    expect(applyMutation).toHaveBeenCalledTimes(1)
+    expect(await storageAfterRestart.getQueue()).toEqual([])
+    expect(await storageAfterRestart.getMutations?.()).toEqual([])
+  })
 })

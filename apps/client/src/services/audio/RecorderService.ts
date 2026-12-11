@@ -80,14 +80,32 @@ export class RecorderService {
     this.mediaRecorder.start(250)
   }
 
+  requestData(): void {
+    const recorder = this.mediaRecorder
+    if (recorder && recorder.state !== 'inactive' && typeof recorder.requestData === 'function') {
+      try {
+        recorder.requestData()
+      } catch {
+        // ignore if browser does not allow requestData in current state
+      }
+    }
+  }
+
   pause(): boolean {
     const recorder = this.mediaRecorder
     if (!recorder || recorder.state !== 'recording' || typeof recorder.pause !== 'function') {
       return false
     }
+    this.requestData()
     this.accumulatedMs += Math.max(0, Date.now() - this.segmentStartedAt)
     recorder.pause()
     return true
+  }
+
+  async ensureWakeLock(): Promise<void> {
+    if (!this.wakeLock || this.wakeLock.released) {
+      await this.requestWakeLock()
+    }
   }
 
   resume(): boolean {

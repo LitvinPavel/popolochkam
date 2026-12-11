@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { Note } from '@/types/note'
-import { buildNoteIcs, noteListToClipboardText } from './formatters'
+import {
+  buildNoteIcs,
+  getNoteLifecycleStages,
+  noteListToClipboardText,
+  statusLabel
+} from './formatters'
 
 function makeNote(overrides: Partial<Note> = {}): Note {
   return {
@@ -41,5 +46,21 @@ describe('quick action formatters', () => {
     expect(ics).toContain('DTEND:20261202T160000Z')
     expect(ics).toContain('SUMMARY:Встреча\\, команда')
     expect(ics).toContain('END:VCALENDAR')
+  })
+
+  it('maps transparent lifecycle stages for pending, active and failed notes', () => {
+    expect(statusLabel('pending_sync')).toBe('Ожидает отправки')
+    expect(statusLabel('queued')).toBe('Распознаётся')
+    expect(statusLabel('transcribed')).toBe('Структурируется')
+
+    const failedStages = getNoteLifecycleStages('failed')
+    expect(failedStages.map((s) => s.label)).toEqual([
+      'Записано',
+      'Ожидает отправки',
+      'Распознаётся',
+      'Структурируется',
+      'Готово'
+    ])
+    expect(failedStages.find((s) => s.key === 'transcribing')?.state).toBe('error')
   })
 })

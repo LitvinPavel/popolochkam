@@ -10,6 +10,22 @@ export function useRecorder() {
   const errorMessage = shallowRef<string | null>(null)
   const bars = ref<number[]>(Array.from({ length: 16 }, () => 18))
 
+  function handleVisibilityChange() {
+    if (typeof document === 'undefined' || !isRecording.value) return
+    if (document.visibilityState === 'hidden') {
+      service.requestData()
+      if (!isPaused.value) {
+        pause()
+      }
+    } else if (document.visibilityState === 'visible') {
+      void service.ensureWakeLock()
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+  }
+
   let timerId: number | null = null
   let waveId: number | null = null
 
@@ -113,6 +129,9 @@ export function useRecorder() {
   }
 
   onUnmounted(() => {
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
     void cancel()
   })
 
