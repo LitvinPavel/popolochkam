@@ -1,23 +1,28 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
 import { RotateCcw, Search, SlidersHorizontal, Users, X } from 'lucide-vue-next'
-import type { NoteStatus, Space } from '@/types/note'
+import type { Space } from '@/types/note'
 
-export type StatusFilter = 'all' | 'pending' | 'structured' | 'failed'
+export type TaskFilter = 'all' | 'in_progress' | 'done'
+export type SyncStatusFilter = 'all' | 'pending' | 'failed'
 
 interface Props {
   search: string
-  statusFilter: StatusFilter
+  taskFilter: TaskFilter
+  syncFilter: SyncStatusFilter
   tagFilter: string | null
   spaceFilter?: string
   spaces?: Space[]
   availableTags: string[]
+  inProgressCount?: number
   failedCount?: number
+  pendingCount?: number
 }
 
 interface Emits {
   'update:search': [value: string]
-  'update:statusFilter': [value: StatusFilter]
+  'update:taskFilter': [value: TaskFilter]
+  'update:syncFilter': [value: SyncStatusFilter]
   'update:tagFilter': [value: string | null]
   'update:spaceFilter': [value: string]
 }
@@ -25,38 +30,42 @@ interface Emits {
 const props = withDefaults(defineProps<Props>(), {
   spaceFilter: 'all',
   spaces: () => [],
-  failedCount: 0
+  inProgressCount: 0,
+  failedCount: 0,
+  pendingCount: 0
 })
 const emit = defineEmits<Emits>()
 
 const filtersOpen = shallowRef(false)
 
-const primaryStatusOptions: { id: StatusFilter; label: string; statuses?: NoteStatus[] }[] = [
+const taskOptions = computed<{ id: TaskFilter; label: string }[]>(() => [
   { id: 'all', label: 'Все' },
-  { id: 'structured', label: 'Готово' },
-  { id: 'pending', label: 'В работе' }
-]
+  {
+    id: 'in_progress',
+    label: props.inProgressCount > 0 ? `В работе (${props.inProgressCount})` : 'В работе'
+  },
+  { id: 'done', label: 'Готово' }
+])
 
-const hasFailedOption = computed(
-  () => props.failedCount > 0 || props.statusFilter === 'failed'
+const showSyncSection = computed(
+  () =>
+    props.pendingCount > 0 ||
+    props.failedCount > 0 ||
+    props.syncFilter !== 'all'
 )
 
-const extraActiveCount = computed(() => {
+const activeFiltersCount = computed(() => {
   let count = 0
+  if (props.taskFilter !== 'all') count += 1
+  if (props.syncFilter !== 'all') count += 1
   if (props.tagFilter) count += 1
-  if (props.statusFilter === 'failed') count += 1
   return count
 })
 
-const hasAnyExtraFilters = computed(
-  () => props.availableTags.length > 0 || hasFailedOption.value
-)
-
-function resetExtraFilters() {
+function resetPanelFilters() {
+  emit('update:taskFilter', 'all')
+  emit('update:syncFilter', 'all')
   emit('update:tagFilter', null)
-  if (props.statusFilter === 'failed') {
-    emit('update:statusFilter', 'all')
-  }
 }
 </script>
 
@@ -84,19 +93,18 @@ function resetExtraFilters() {
       </div>
 
       <button
-        v-if="hasAnyExtraFilters"
         type="button"
         class="filters-toggle-btn"
         :class="{
           'filters-toggle-btn--open': filtersOpen,
-          'filters-toggle-btn--active': extraActiveCount > 0
+          'filters-toggle-btn--active': activeFiltersCount > 0
         }"
         :aria-expanded="filtersOpen"
         @click="filtersOpen = !filtersOpen"
       >
         <SlidersHorizontal :size="15" />
         <span class="filters-toggle-label">Фильтры</span>
-        <span v-if="extraActiveCount > 0" class="filters-badge">{{ extraActiveCount }}</span>
+        <span v-if="activeFiltersCount > 0" class="filters-badge">{{ activeFiltersCount }}</span>
       </button>
     </div>
 
@@ -132,49 +140,36 @@ function resetExtraFilters() {
       </div>
     </div>
 
-    <div class="scroll-fade-wrap">
-      <div class="chip-row chip-row--statuses" role="group" aria-label="Фильтр по статусу">
-        <button
-          v-for="opt in primaryStatusOptions"
-          :key="opt.id"
-          type="button"
-          class="filter-chip"
-          :class="{ 'filter-chip--active': statusFilter === opt.id }"
-          @click="emit('update:statusFilter', opt.id)"
-        >
-          {{ opt.label }}
-        </button>
-      </div>
-    </div>
-
-    <div v-if="filtersOpen && hasAnyExtraFilters" class="extra-filters-panel">
-      <div v-if="hasFailedOption" class="extra-section">
-        <span class="extra-label">Проблемные</span>
-        <div class="extra-chips">
-          <button
-            type="button"
-            class="filter-chip filter-chip--danger"
-            :class="{ 'filter-chip--active-danger': statusFilter === 'failed' }"
-            @click="emit('update:statusFilter', statusFilter === 'failed' ? 'all' : 'failed')"
-          >
-            С ошибкой ({{ failedCount }})
-          </button>
-        </div>
-      </div>
-
-      <div v-if="availableTags.length > 0" class="extra-section">
+    <div v-if="filtersOpen" class="extra-filters-panel">
+      <div class="extra-section">
         <div class="extra-header">
-          <span class="extra-label">Теги</span>
+          <span class="extra-label">По задачам</span>
           <button
-            v-if="extraActiveCount > 0"
+            v-if="activeFiltersCount > 0"
             type="button"
             class="extra-reset-btn"
-            @click="resetExtraFilters"
+            @click="resetPanelFilters"
           >
             <RotateCcw :size="12" />
             <span>Сбросить</span>
           </button>
         </div>
+        <div class="extra-chips" role="group" aria-label="Фильтр по выполнению задач">
+          <button
+            v-for="opt in taskOptions"
+            :key="opt.id"
+            type="button"
+            class="filter-chip"
+            :class="{ 'filter-chip--active': taskFilter === opt.id }"
+            @click="emit('update:taskFilter', opt.id)"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="availableTags.length > 0" class="extra-section">
+        <span class="extra-label">Теги</span>
         <div class="extra-chips">
           <button
             v-for="tag in availableTags"
@@ -185,6 +180,38 @@ function resetExtraFilters() {
             @click="emit('update:tagFilter', tagFilter === tag ? null : tag)"
           >
             #{{ tag }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="showSyncSection" class="extra-section">
+        <span class="extra-label">Синхронизация и обработка</span>
+        <div class="extra-chips" role="group" aria-label="Фильтр по синхронизации">
+          <button
+            type="button"
+            class="filter-chip"
+            :class="{ 'filter-chip--active': syncFilter === 'all' }"
+            @click="emit('update:syncFilter', 'all')"
+          >
+            Любая
+          </button>
+          <button
+            v-if="pendingCount > 0 || syncFilter === 'pending'"
+            type="button"
+            class="filter-chip"
+            :class="{ 'filter-chip--active': syncFilter === 'pending' }"
+            @click="emit('update:syncFilter', syncFilter === 'pending' ? 'all' : 'pending')"
+          >
+            В очереди / обработке ({{ pendingCount }})
+          </button>
+          <button
+            v-if="failedCount > 0 || syncFilter === 'failed'"
+            type="button"
+            class="filter-chip filter-chip--danger"
+            :class="{ 'filter-chip--active-danger': syncFilter === 'failed' }"
+            @click="emit('update:syncFilter', syncFilter === 'failed' ? 'all' : 'failed')"
+          >
+            С ошибкой ({{ failedCount }})
           </button>
         </div>
       </div>
@@ -350,13 +377,13 @@ function resetExtraFilters() {
 }
 
 .extra-filters-panel {
-  padding: 10px 12px;
+  padding: 12px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .extra-section {

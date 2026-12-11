@@ -2,7 +2,10 @@
 import { computed, onUnmounted, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Loader2, Users } from 'lucide-vue-next'
-import InboxFilters, { type StatusFilter } from '@/components/inbox/InboxFilters.vue'
+import InboxFilters, {
+  type SyncStatusFilter,
+  type TaskFilter
+} from '@/components/inbox/InboxFilters.vue'
 import NoteCard from '@/components/inbox/NoteCard.vue'
 import NoteDetailPanel from '@/components/inbox/NoteDetailPanel.vue'
 import { useNotesStore } from '@/stores/notesStore'
@@ -14,7 +17,8 @@ const store = useNotesStore()
 const spacesStore = useSpacesStore()
 
 const search = shallowRef('')
-const statusFilter = shallowRef<StatusFilter>('all')
+const taskFilter = shallowRef<TaskFilter>('all')
+const syncFilter = shallowRef<SyncStatusFilter>('all')
 const tagFilter = shallowRef<string | null>(null)
 const spaceFilter = shallowRef<'all' | 'personal' | string>('all')
 const selectedId = shallowRef<string | null>(null)
@@ -23,26 +27,15 @@ const mobileDetailOpen = shallowRef(false)
 const hasActiveFilters = computed(() =>
   Boolean(
     search.value.trim() ||
-      statusFilter.value !== 'all' ||
+      taskFilter.value !== 'all' ||
+      syncFilter.value !== 'all' ||
       tagFilter.value ||
       spaceFilter.value !== 'all'
   )
 )
 
-const failedCount = computed(
-  () => store.sortedNotes.filter((n) => n.status === 'failed').length
-)
-
-function resetFilters() {
-  search.value = ''
-  statusFilter.value = 'all'
-  tagFilter.value = null
-  spaceFilter.value = 'all'
-}
-
-const filteredNotes = computed(() => {
-  const q = search.value.trim().toLowerCase()
-  return store.sortedNotes.filter((note) => {
+const spaceScopedNotes = computed(() =>
+  store.sortedNotes.filter((note) => {
     if (spaceFilter.value === 'personal' && note.space_id) return false
     if (
       spaceFilter.value !== 'all' &&
@@ -51,15 +44,54 @@ const filteredNotes = computed(() => {
     ) {
       return false
     }
+    return true
+  })
+)
 
-    if (statusFilter.value === 'structured' && note.status !== 'structured') return false
-    if (statusFilter.value === 'failed' && note.status !== 'failed') return false
+const inProgressCount = computed(
+  () => spaceScopedNotes.value.filter((n) => n.action_items.some((a) => !a.done)).length
+)
+
+const pendingSyncCount = computed(
+  () =>
+    spaceScopedNotes.value.filter((n) =>
+      ['pending_sync', 'uploading', 'queued', 'transcribed'].includes(n.status)
+    ).length
+)
+
+const failedCount = computed(
+  () => spaceScopedNotes.value.filter((n) => n.status === 'failed').length
+)
+
+function resetFilters() {
+  search.value = ''
+  taskFilter.value = 'all'
+  syncFilter.value = 'all'
+  tagFilter.value = null
+  spaceFilter.value = 'all'
+}
+
+const filteredNotes = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  return spaceScopedNotes.value.filter((note) => {
+    if (taskFilter.value === 'in_progress') {
+      if (!note.action_items.some((a) => !a.done)) return false
+    } else if (taskFilter.value === 'done') {
+      if (note.action_items.length > 0) {
+        if (!note.action_items.every((a) => a.done)) return false
+      } else if (note.status !== 'structured') {
+        return false
+      }
+    }
+
+    if (syncFilter.value === 'failed' && note.status !== 'failed') return false
     if (
-      statusFilter.value === 'pending' &&
+      syncFilter.value === 'pending' &&
       !['pending_sync', 'uploading', 'queued', 'transcribed'].includes(note.status)
     ) {
       return false
     }
+
     if (tagFilter.value && !note.tags.includes(tagFilter.value)) return false
 
     if (q) {
@@ -181,9 +213,12 @@ function handleDelete(noteId: string) {
 
     <InboxFilters
       v-model:search="search"
-      v-model:status-filter="statusFilter"
+      v-model:task-filter="taskFilter"
+      v-model:sync-filter="syncFilter"
       v-model:tag-filter="tagFilter"
       :available-tags="store.allTags"
+      :in-progress-count="inProgressCount"
+      :pending-count="pendingSyncCount"
       :failed-count="failedCount"
     />
 
