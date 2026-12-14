@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">По полочкам</string>
+    <string name="title_activity_main">По полочкам</string>
+    <string name="package_name">ru.pvlitvin.popolochkam</string>
+    <string name="custom_url_scheme">ru.pvlitvin.popolochkam</string>
+</resources>

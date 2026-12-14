@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -39,9 +39,16 @@ jobs:
       - name: Build client
         env:
           VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
-          VITE_ANDROID_APK_URL: ${{ vars.VITE_ANDROID_APK_URL }}
-          VITE_APK_VERSION_URL: ${{ vars.VITE_APK_VERSION_URL }}
+          VITE_ANDROID_APK_URL: ${{ vars.VITE_ANDROID_APK_URL || format('{0}/{1}/releases/latest/download/popolochkam.apk', github.server_url, github.repository) }}
+          VITE_APK_VERSION_URL: ${{ vars.VITE_APK_VERSION_URL || '/downloads/apk-version.json' }}
         run: pnpm --filter @popolochkam/client build
+
+      - name: Generate APK version manifest
+        env:
+          APK_URL: ${{ vars.VITE_ANDROID_APK_URL || format('{0}/{1}/releases/latest/download/popolochkam.apk', github.server_url, github.repository) }}
+        run: |
+          mkdir -p apps/client/dist/downloads
+          node -e "const fs = require('fs'); const pkg = JSON.parse(fs.readFileSync('apps/client/package.json', 'utf8')); fs.writeFileSync('apps/client/dist/downloads/apk-version.json', JSON.stringify({ version: pkg.version, apkUrl: process.env.APK_URL, notes: '' }, null, 2));"
 
       - name: Add SPA 404 fallback
         run: cp apps/client/dist/index.html apps/client/dist/404.html
@@ -61,3 +68,78 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Resolve app version
+        id: version
+        run: |
+          APP_VERSION=$(node -p "require('./apps/client/package.json').version")
+          echo "app_version=$APP_VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_code=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Capacitor web bundle
+        env:
+          VITE_CAPACITOR: 'true'
+          VITE_APP_VERSION: ${{ steps.version.outputs.app_version }}
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+          VITE_ANDROID_APK_URL: ${{ vars.VITE_ANDROID_APK_URL || format('{0}/{1}/releases/latest/download/popolochkam.apk', github.server_url, github.repository) }}
+          VITE_APK_VERSION_URL: ${{ vars.VITE_APK_VERSION_URL || '/downloads/apk-version.json' }}
+        run: pnpm --filter @popolochkam/client exec vite build
+
+      - name: Sync Capacitor Android
+        working-directory: apps/client
+        run: pnpm exec cap sync android
+
+      - name: Build Android APK
+        working-directory: apps/client/android
+        env:
+          APK_VERSION_NAME: ${{ steps.version.outputs.app_version }}
+          APK_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare APK artifact
+        run: |
+          mkdir -p dist-apk
+          cp apps/client/android/app/build/outputs/apk/debug/app-debug.apk dist-apk/popolochkam.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: popolochkam-android-apk
+          path: dist-apk/popolochkam.apk
+
+      - name: Publish latest GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+        run: |
+          if gh release view android-latest >/dev/null 2>&1; then
+            gh release edit android-latest --title "Android APK v$APP_VERSION" --notes "Build $VERSION_CODE" --latest
+            gh release upload android-latest dist-apk/popolochkam.apk --clobber
+          else
+            gh release create android-latest dist-apk/popolochkam.apk --title "Android APK v$APP_VERSION" --notes "Build $VERSION_CODE" --latest
+          fi
