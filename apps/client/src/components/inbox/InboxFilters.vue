@@ -1,13 +1,27 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
-import { RotateCcw, Search, SlidersHorizontal, Users, X } from 'lucide-vue-next'
-import type { Space } from '@/types/note'
+import {
+  Calendar,
+  CheckSquare,
+  FileText,
+  Lightbulb,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
+  Users,
+  X
+} from 'lucide-vue-next'
+import type { NoteKind, Space } from '@/types/note'
+import { NOTE_KIND_OPTIONS } from '@/utils/formatters'
 
+export type KindFilter = 'all' | NoteKind
 export type TaskFilter = 'all' | 'in_progress' | 'done'
 export type SyncStatusFilter = 'all' | 'pending' | 'failed'
 
 interface Props {
   search: string
+  kindFilter?: KindFilter
+  kindCounts?: Partial<Record<NoteKind, number>>
   taskFilter: TaskFilter
   syncFilter: SyncStatusFilter
   tagFilter: string | null
@@ -21,6 +35,7 @@ interface Props {
 
 interface Emits {
   'update:search': [value: string]
+  'update:kindFilter': [value: KindFilter]
   'update:taskFilter': [value: TaskFilter]
   'update:syncFilter': [value: SyncStatusFilter]
   'update:tagFilter': [value: string | null]
@@ -28,6 +43,8 @@ interface Emits {
 }
 
 const props = withDefaults(defineProps<Props>(), {
+  kindFilter: 'all',
+  kindCounts: () => ({}),
   spaceFilter: 'all',
   spaces: () => [],
   inProgressCount: 0,
@@ -106,6 +123,36 @@ function resetPanelFilters() {
         <span class="filters-toggle-label">Фильтры</span>
         <span v-if="activeFiltersCount > 0" class="filters-badge">{{ activeFiltersCount }}</span>
       </button>
+    </div>
+
+    <div class="scroll-fade-wrap">
+      <div class="chip-row chip-row--kinds" role="group" aria-label="Фильтр по типу мысли">
+        <button
+          type="button"
+          class="filter-chip filter-chip--kind"
+          :class="{ 'filter-chip--active': kindFilter === 'all' }"
+          @click="emit('update:kindFilter', 'all')"
+        >
+          Все
+        </button>
+        <button
+          v-for="opt in NOTE_KIND_OPTIONS"
+          :key="opt.id"
+          type="button"
+          class="filter-chip filter-chip--kind"
+          :class="{ 'filter-chip--active': kindFilter === opt.id }"
+          @click="emit('update:kindFilter', kindFilter === opt.id ? 'all' : opt.id)"
+        >
+          <CheckSquare v-if="opt.id === 'task'" :size="12" />
+          <Lightbulb v-else-if="opt.id === 'idea'" :size="12" />
+          <Calendar v-else-if="opt.id === 'event'" :size="12" />
+          <FileText v-else :size="12" />
+          <span>{{ opt.pluralLabel }}</span>
+          <span v-if="(kindCounts[opt.id] ?? 0) > 0" class="kind-count">
+            {{ kindCounts[opt.id] }}
+          </span>
+        </button>
+      </div>
     </div>
 
     <div v-if="spaces.length > 0" class="scroll-fade-wrap">
@@ -350,6 +397,21 @@ function resetPanelFilters() {
 .filter-chip--tag {
   font-size: 0.78rem;
   padding: 4px 10px;
+}
+
+.filter-chip {
+  white-space: nowrap;
+}
+
+.filter-chip--kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.kind-count {
+  font-size: 0.72rem;
+  opacity: 0.78;
 }
 
 .filter-chip--space {

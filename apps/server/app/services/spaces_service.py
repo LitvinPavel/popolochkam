@@ -205,6 +205,19 @@ async def enrich_notes_to_schemas(db: AsyncSession, notes: list[Note]) -> list[N
                 )
             )
 
+        raw_kind = str(getattr(note, "kind", None) or "").strip().lower()
+        if raw_kind not in {"task", "idea", "event", "note"}:
+            if note.due_at is not None:
+                resolved_kind = "event"
+            elif enriched_actions:
+                resolved_kind = "task"
+            elif any(str(t).strip().lower() == "идея" for t in (note.tags or [])):
+                resolved_kind = "idea"
+            else:
+                resolved_kind = "note"
+        else:
+            resolved_kind = raw_kind
+
         audio_url = f"/api/v1/notes/{note.id}/audio" if note.audio_path else None
         schemas.append(
             NoteRead(
@@ -220,6 +233,7 @@ async def enrich_notes_to_schemas(db: AsyncSession, notes: list[Note]) -> list[N
                 action_items=enriched_actions,
                 ai_questions=note.ai_questions or [],
                 tags=note.tags or [],
+                kind=resolved_kind,
                 status=note.status,
                 due_at=note.due_at,
                 space_id=note.space_id,

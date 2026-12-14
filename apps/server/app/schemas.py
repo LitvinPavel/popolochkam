@@ -1,8 +1,10 @@
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+NoteKind = Literal["task", "idea", "event", "note"]
 
 
 class ActionItemSchema(BaseModel):
@@ -64,6 +66,7 @@ class NoteRead(BaseModel):
     action_items: list[ActionItemSchema] = Field(default_factory=list)
     ai_questions: list[AiQuestionSchema] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
+    kind: NoteKind = "note"
     status: str
     due_at: Optional[datetime] = None
     space_id: Optional[UUID] = None
@@ -82,6 +85,7 @@ class NoteUpdate(BaseModel):
     summary: Optional[str] = None
     action_items: Optional[list[ActionItemSchema]] = None
     tags: Optional[list[str]] = None
+    kind: Optional[NoteKind] = None
     due_at: Optional[datetime] = None
     space_id: Optional[UUID] = None
 

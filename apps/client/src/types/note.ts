@@ -8,6 +8,8 @@ export type NoteStatus =
 
 export type NoteSource = 'app' | 'shortcuts' | 'watch' | 'telegram'
 
+export type NoteKind = 'task' | 'idea' | 'event' | 'note'
+
 export interface ActionItem {
   id: string
   text: string
@@ -38,6 +40,7 @@ export interface Note {
   action_items: ActionItem[]
   ai_questions?: AiQuestion[]
   tags: string[]
+  kind?: NoteKind
   status: NoteStatus
   due_at?: string | null
   space_id?: string | null

@@ -30,6 +30,27 @@ def test_normalize_structured_payload_returns_empty_ai_questions_and_parses_due_
     assert res["ai_questions"] == []
     assert res["target_note_id"] == target_id
     assert res["due_at"] == datetime(2026, 12, 2, 15, 0, tzinfo=timezone.utc)
+    assert res["kind"] == "event"
+
+
+def test_normalize_structured_payload_infers_kind_when_missing():
+    res_task = _normalize_structured_payload(
+        {"title": "Дела", "action_items": ["Купить молоко"], "tags": []},
+        fallback_transcript="Купить молоко",
+    )
+    assert res_task["kind"] == "task"
+
+    res_idea = _normalize_structured_payload(
+        {"title": "Мысль", "action_items": [], "tags": ["идея"]},
+        fallback_transcript="Идея для стартапа",
+    )
+    assert res_idea["kind"] == "idea"
+
+    res_note = _normalize_structured_payload(
+        {"title": "Заметка", "action_items": [], "tags": ["работа"]},
+        fallback_transcript="Просто факт",
+    )
+    assert res_note["kind"] == "note"
 
 
 def test_normalize_due_at_handles_invalid_and_empty_values():

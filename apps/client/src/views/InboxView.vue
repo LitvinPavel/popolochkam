@@ -3,6 +3,7 @@ import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Loader2, Users } from 'lucide-vue-next'
 import InboxFilters, {
+  type KindFilter,
   type SyncStatusFilter,
   type TaskFilter
 } from '@/components/inbox/InboxFilters.vue'
@@ -10,13 +11,15 @@ import NoteCard from '@/components/inbox/NoteCard.vue'
 import NoteDetailPanel from '@/components/inbox/NoteDetailPanel.vue'
 import { useNotesStore } from '@/stores/notesStore'
 import { useSpacesStore } from '@/stores/spacesStore'
-import { pluralizeNotes } from '@/utils/formatters'
+import type { NoteKind } from '@/types/note'
+import { pluralizeNotes, resolveNoteKind } from '@/utils/formatters'
 
 const route = useRoute()
 const store = useNotesStore()
 const spacesStore = useSpacesStore()
 
 const search = shallowRef('')
+const kindFilter = shallowRef<KindFilter>('all')
 const taskFilter = shallowRef<TaskFilter>('all')
 const syncFilter = shallowRef<SyncStatusFilter>('all')
 const tagFilter = shallowRef<string | null>(null)
@@ -30,6 +33,7 @@ let semanticSearchTimer: ReturnType<typeof setTimeout> | null = null
 const hasActiveFilters = computed(() =>
   Boolean(
     search.value.trim() ||
+      kindFilter.value !== 'all' ||
       taskFilter.value !== 'all' ||
       syncFilter.value !== 'all' ||
       tagFilter.value ||
@@ -51,6 +55,14 @@ const spaceScopedNotes = computed(() =>
   })
 )
 
+const kindCounts = computed<Record<NoteKind, number>>(() => {
+  const counts: Record<NoteKind, number> = { task: 0, idea: 0, event: 0, note: 0 }
+  for (const note of spaceScopedNotes.value) {
+    counts[resolveNoteKind(note)] += 1
+  }
+  return counts
+})
+
 const inProgressCount = computed(
   () => spaceScopedNotes.value.filter((n) => n.action_items.some((a) => !a.done)).length
 )
@@ -68,6 +80,7 @@ const failedCount = computed(
 
 function resetFilters() {
   search.value = ''
+  kindFilter.value = 'all'
   taskFilter.value = 'all'
   syncFilter.value = 'all'
   tagFilter.value = null
@@ -102,6 +115,9 @@ const filteredNotes = computed(() => {
   const q = search.value.trim().toLowerCase()
   const ranks = semanticHitRanks.value
   const base = spaceScopedNotes.value.filter((note) => {
+    if (kindFilter.value !== 'all' && resolveNoteKind(note) !== kindFilter.value) {
+      return false
+    }
     if (taskFilter.value === 'in_progress') {
       if (!note.action_items.some((a) => !a.done)) return false
     } else if (taskFilter.value === 'done') {
@@ -276,9 +292,11 @@ function handleDelete(noteId: string) {
 
     <InboxFilters
       v-model:search="search"
+      v-model:kind-filter="kindFilter"
       v-model:task-filter="taskFilter"
       v-model:sync-filter="syncFilter"
       v-model:tag-filter="tagFilter"
+      :kind-counts="kindCounts"
       :available-tags="store.allTags"
       :in-progress-count="inProgressCount"
       :pending-count="pendingSyncCount"

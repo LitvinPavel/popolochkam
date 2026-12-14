@@ -44,6 +44,7 @@ class Note(Base):
     action_items = Column(JSONB, nullable=False, default=list, server_default="[]")
     ai_questions = Column(JSONB, nullable=False, default=list, server_default="[]")
     tags = Column(JSONB, nullable=False, default=list, server_default="[]")
+    kind = Column(String(16), nullable=False, default="note", server_default="note", index=True)
     status = Column(String(24), nullable=False, server_default="queued", index=True)
     due_at = Column(DateTime(timezone=True), nullable=True, index=True)
     error_message = Column(Text, nullable=True)

@@ -403,6 +403,7 @@ export const useNotesStore = defineStore('notes', () => {
       summary: 'Сохранено локально и ждёт отправки на сервер.',
       action_items: [],
       tags: item.hint_tag ? [item.hint_tag] : [],
+      kind: item.hint_tag === 'идея' ? 'idea' : 'note',
       status: item.permanent_error ? 'failed' : 'pending_sync',
       due_at: null,
       space_id: item.space_id ?? null,
@@ -751,6 +752,7 @@ export const useNotesStore = defineStore('notes', () => {
     if (!note) return
     if (patch.title !== undefined) note.title = patch.title
     if (patch.summary !== undefined) note.summary = patch.summary
+    if (patch.kind !== undefined) note.kind = patch.kind
     if (patch.tags !== undefined) note.tags = patch.tags
     if (patch.action_items !== undefined) note.action_items = patch.action_items
     if (patch.due_at !== undefined) note.due_at = patch.due_at

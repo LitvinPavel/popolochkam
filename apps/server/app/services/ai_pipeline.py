@@ -66,7 +66,13 @@ SYSTEM_PROMPT = (
     "- Во всех остальных случаях или при малейшем сомнении возвращай target_note_id: null.\n"
     "Правила для поля target_space_id:\n"
     "- Если в блоке [AVAILABLE_SPACES] есть общие пространства с подходящей темой или подсказкой ai_routing_hint, "
-    "и заметка явно относится к одному из них, верни его UUID в target_space_id. Иначе верни target_space_id: null."
+    "и заметка явно относится к одному из них, верни его UUID в target_space_id. Иначе верни target_space_id: null.\n"
+    "Правила для поля kind (тип входящей мысли):\n"
+    "- Классифицируй заметку ровно в один из 4 типов: \"task\", \"idea\", \"event\", \"note\".\n"
+    "- \"task\" — конкретная задача, поручение или список дел/покупок, которые нужно выполнить.\n"
+    "- \"event\" — встреча, событие, приём, поездка или напоминание с конкретной датой/временем.\n"
+    "- \"idea\" — идея, задумка, гипотеза, концепция, которую стоит сохранить и развивать.\n"
+    "- \"note\" — справочная информация, наблюдение, факт или конспект для базы знаний."
 )
 
 
@@ -165,6 +171,7 @@ class _StructuredResponseModel(BaseModel):
     action_items: list[str | _StructuredActionItemModel] = Field(default_factory=list)
     due_at: str | None = None
     tags: list[str] = Field(default_factory=list)
+    kind: str | None = None
     ambiguity_note: str | None = None
 
 
@@ -194,6 +201,28 @@ def _normalize_ai_questions(raw_ambiguity: Any) -> list[dict[str, Any]]:
     return [{"id": f"q-{uuid4().hex[:8]}", "text": cleaned[:280], "resolved": False}]
 
 
+_VALID_NOTE_KINDS = {"task", "idea", "event", "note"}
+
+
+def _normalize_note_kind(
+    raw_kind: Any,
+    action_items: list[dict[str, Any]],
+    due_at: datetime | None,
+    tags: list[str],
+) -> str:
+    if isinstance(raw_kind, str):
+        cleaned = raw_kind.strip().lower()
+        if cleaned in _VALID_NOTE_KINDS:
+            return cleaned
+    if due_at is not None:
+        return "event"
+    if action_items:
+        return "task"
+    if "идея" in tags:
+        return "idea"
+    return "note"
+
+
 def _normalize_structured_payload(
     data: dict[str, Any],
     fallback_transcript: str,
@@ -213,17 +242,21 @@ def _normalize_structured_payload(
         item.model_dump() if isinstance(item, _StructuredActionItemModel) else item
         for item in validated.action_items
     ]
+    normalized_actions = _normalize_action_items(raw_actions)
+    normalized_tags = _normalize_tags(validated.tags, existing_tags=existing_tags)
+    normalized_due_at = _normalize_due_at(validated.due_at, transcript=transcript)
 
     return {
         "raw_transcript": transcript,
         "title": title,
         "summary": summary,
-        "action_items": _normalize_action_items(raw_actions),
+        "action_items": normalized_actions,
         "ai_questions": _normalize_ai_questions(validated.ambiguity_note),
-        "tags": _normalize_tags(validated.tags, existing_tags=existing_tags),
+        "tags": normalized_tags,
+        "kind": _normalize_note_kind(validated.kind, normalized_actions, normalized_due_at, normalized_tags),
         "target_note_id": _normalize_target_note_id(validated.target_note_id),
         "target_space_id": _normalize_target_note_id(validated.target_space_id),
-        "due_at": _normalize_due_at(validated.due_at, transcript=transcript),
+        "due_at": normalized_due_at,
     }
 
 
@@ -301,6 +334,7 @@ def _build_text_prompt(
         '- "action_items": массив строк с конкретными следующими шагами/пунктами списка (пустой массив, если нет)\n'
         '- "due_at": ISO 8601 дата и время события/напоминания, если указано явно (не выдумывай из «скоро»/«потом»/«на следующей неделе»), иначе null\n'
         '- "tags": 1-4 коротких тега в нижнем регистре без # (например: ["работа", "идея", "дом", "покупки", "разработка"])\n'
+        '- "kind": одно из 4 значений: "task" (задача), "idea" (идея), "event" (событие), "note" (заметка)\n'
         '- "ambiguity_note": короткий уточняющий вопрос на русском, если заметка неоднозначна или неполна, иначе null\n\n'
         f"Текст заметки:\n{transcript}"
     )
@@ -754,6 +788,7 @@ async def structure_text_with_ai(
                 }
             ],
             "tags": _normalize_tags([], existing_tags=existing_tags),
+            "kind": "note",
             "target_note_id": None,
             "target_space_id": None,
             "due_at": None,

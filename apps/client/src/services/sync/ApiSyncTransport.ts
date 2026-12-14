@@ -18,6 +18,7 @@ export interface NotePatchPayload {
   title?: string
   summary?: string
   tags?: string[]
+  kind?: Note['kind']
   action_items?: ActionItem[]
   due_at?: string | null
   space_id?: string | null

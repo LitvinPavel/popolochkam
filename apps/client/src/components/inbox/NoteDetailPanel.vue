@@ -3,14 +3,18 @@ import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import {
   AlertTriangle,
   ArrowUpRight,
+  Calendar,
   CalendarPlus,
   Check,
+  CheckSquare,
   ChevronDown,
   ChevronUp,
   Copy,
   Download,
+  FileText,
   GitBranch,
   History,
+  Lightbulb,
   ListChecks,
   Loader2,
   Mic,
@@ -33,14 +37,16 @@ import type { RecordedAudio } from '@/services/audio/RecorderService'
 import type { NotePatchPayload, RelatedNoteRef } from '@/services/sync/ApiSyncTransport'
 import { useNotesStore, type NoteProcessingStep } from '@/stores/notesStore'
 import { useSpacesStore } from '@/stores/spacesStore'
-import type { ActionItem, Note, NoteActivityItem } from '@/types/note'
+import type { ActionItem, Note, NoteActivityItem, NoteKind } from '@/types/note'
 import {
   downloadNoteIcs,
   formatDuration,
   formatRecordedAt,
   getNoteLifecycleStages,
+  NOTE_KIND_OPTIONS,
   noteListToClipboardText,
   noteToMarkdown,
+  resolveNoteKind,
   sourceLabel,
   statusLabel
 } from '@/utils/formatters'
@@ -135,6 +141,13 @@ const statusTone = computed(() => {
 const lifecycleStages = computed(() =>
   getNoteLifecycleStages(props.note.status, props.processingStep)
 )
+
+const activeKind = computed<NoteKind>(() => resolveNoteKind(props.note))
+
+function setNoteKind(kind: NoteKind) {
+  if (activeKind.value === kind) return
+  emit('updateNote', props.note.id, { kind })
+}
 
 const unresolvedQuestions = computed(() =>
   (props.note.ai_questions ?? []).filter((q) => !q.resolved && q.text?.trim())
@@ -579,6 +592,27 @@ function downloadMarkdown() {
 
       <div v-if="note.tags.length > 0" class="detail-tags">
         <span v-for="tag in note.tags" :key="tag" class="tag-pill">#{{ tag }}</span>
+      </div>
+
+      <div class="kind-switcher" role="group" aria-label="Тип мысли">
+        <button
+          v-for="opt in NOTE_KIND_OPTIONS"
+          :key="opt.id"
+          type="button"
+          class="kind-switch-btn"
+          :class="[
+            `kind-switch-btn--${opt.id}`,
+            { 'kind-switch-btn--active': activeKind === opt.id }
+          ]"
+          :title="opt.hint"
+          @click="setNoteKind(opt.id)"
+        >
+          <CheckSquare v-if="opt.id === 'task'" :size="13" />
+          <Lightbulb v-else-if="opt.id === 'idea'" :size="13" />
+          <Calendar v-else-if="opt.id === 'event'" :size="13" />
+          <FileText v-else :size="13" />
+          <span>{{ opt.label }}</span>
+        </button>
       </div>
     </template>
 
@@ -1130,6 +1164,60 @@ function downloadMarkdown() {
   background: var(--bg-surface-muted);
   color: var(--text-secondary);
   font-size: 0.78rem;
+}
+
+.kind-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.kind-switch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.kind-switch-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-surface-hover);
+}
+
+.kind-switch-btn--active.kind-switch-btn--task {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+  font-weight: 600;
+}
+
+.kind-switch-btn--active.kind-switch-btn--idea {
+  border-color: var(--status-warning);
+  background: var(--status-warning-soft);
+  color: var(--status-warning);
+  font-weight: 600;
+}
+
+.kind-switch-btn--active.kind-switch-btn--event {
+  border-color: #7c3aed;
+  background: rgba(124, 58, 237, 0.12);
+  color: #6d28d9;
+  font-weight: 600;
+}
+
+.kind-switch-btn--active.kind-switch-btn--note {
+  border-color: var(--border-strong);
+  background: var(--bg-surface-muted);
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 .edit-quick-tags {

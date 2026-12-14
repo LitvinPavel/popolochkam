@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Calendar, CheckSquare, Mic, Users } from 'lucide-vue-next'
+import { Calendar, CheckSquare, FileText, Lightbulb, Mic, Users } from 'lucide-vue-next'
 import type { Note } from '@/types/note'
-import { formatDuration, formatRecordedAt, statusLabel } from '@/utils/formatters'
+import { formatDuration, formatRecordedAt, noteKindLabel, resolveNoteKind, statusLabel } from '@/utils/formatters'
 
 interface Props {
   note: Note
@@ -28,6 +28,9 @@ const allTasksDone = computed(
   () => totalTasks.value > 0 && doneTasks.value === totalTasks.value
 )
 
+const noteKind = computed(() => resolveNoteKind(props.note))
+const kindLabel = computed(() => noteKindLabel(noteKind.value))
+
 const formattedDueAt = computed(() => {
   if (!props.note.due_at) return null
   return formatRecordedAt(props.note.due_at)
@@ -50,7 +53,7 @@ const statusTone = computed(() => {
 <template>
   <article
     class="note-card"
-    :class="{ 'note-card--selected': selected }"
+    :class="[{ 'note-card--selected': selected }, `note-card--kind-${noteKind}`]"
     tabindex="0"
     role="button"
     @click="emit('select', note.id)"
@@ -59,6 +62,13 @@ const statusTone = computed(() => {
   >
     <div class="card-top">
       <div class="card-meta">
+        <span class="kind-pill" :class="`kind-pill--${noteKind}`">
+          <CheckSquare v-if="noteKind === 'task'" :size="11" />
+          <Lightbulb v-else-if="noteKind === 'idea'" :size="11" />
+          <Calendar v-else-if="noteKind === 'event'" :size="11" />
+          <FileText v-else :size="11" />
+          <span>{{ kindLabel }}</span>
+        </span>
         <span class="meta-time">{{ formatRecordedAt(note.recorded_at) }}</span>
         <span v-if="note.space_name" class="space-pill">
           <Users :size="11" />
@@ -115,6 +125,7 @@ const statusTone = computed(() => {
   padding: 13px 15px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
+  border-left-width: 3px;
   background: var(--bg-surface);
   box-shadow: var(--shadow-sm);
   display: flex;
@@ -122,6 +133,22 @@ const statusTone = computed(() => {
   gap: 7px;
   cursor: pointer;
   transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.note-card--kind-task {
+  border-left-color: var(--accent-primary);
+}
+
+.note-card--kind-idea {
+  border-left-color: var(--status-warning);
+}
+
+.note-card--kind-event {
+  border-left-color: #7c3aed;
+}
+
+.note-card--kind-note {
+  border-left-color: var(--border-strong);
 }
 
 .note-card:hover {
@@ -150,6 +177,38 @@ const statusTone = computed(() => {
   gap: 6px;
   font-size: 0.76rem;
   color: var(--text-muted);
+}
+
+.kind-pill {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: var(--radius-full);
+  font-size: 0.71rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.kind-pill--task {
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+}
+
+.kind-pill--idea {
+  background: var(--status-warning-soft);
+  color: var(--status-warning);
+}
+
+.kind-pill--event {
+  background: rgba(124, 58, 237, 0.12);
+  color: #6d28d9;
+}
+
+.kind-pill--note {
+  background: var(--bg-surface-muted);
+  color: var(--text-secondary);
 }
 
 .space-pill {
