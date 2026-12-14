@@ -288,7 +288,7 @@ function toggleTask(task: FlatTask) {
                   </span>
 
                   <RouterLink
-                    :to="{ path: '/inbox', query: { note: task.noteId } }"
+                    :to="{ name: 'note-detail', params: { id: task.noteId } }"
                     class="task-source-link"
                     title="Открыть исходную заметку"
                   >

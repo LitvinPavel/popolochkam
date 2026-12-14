@@ -76,7 +76,7 @@ function actionLabel(action: string): string {
 function handleNotificationClick(id: string, noteId: string) {
   notificationsStore.markRead(id)
   notifOpen.value = false
-  void router.push({ path: '/inbox', query: { note: noteId } })
+  void router.push({ name: 'note-detail', params: { id: noteId } })
 }
 </script>
 
@@ -94,7 +94,12 @@ function handleNotificationClick(id: string, noteId: string) {
           :key="item.to"
           :to="item.to"
           class="nav-pill"
-          :class="{ 'nav-pill--active': route.path === item.to }"
+          :class="{
+            'nav-pill--active':
+              item.to === '/inbox'
+                ? route.path === '/inbox' || route.path.startsWith('/inbox/')
+                : route.path === item.to
+          }"
         >
           <component :is="item.icon" :size="16" />
           <span>{{ item.label }}</span>

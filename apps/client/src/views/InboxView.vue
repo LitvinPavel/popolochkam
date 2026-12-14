@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { Loader2, Users } from 'lucide-vue-next'
 import InboxFilters, {
   type DueFilter,
@@ -16,6 +16,7 @@ import type { NoteKind } from '@/types/note'
 import { pluralizeNotes, resolveNoteKind } from '@/utils/formatters'
 
 const route = useRoute()
+const router = useRouter()
 const store = useNotesStore()
 const spacesStore = useSpacesStore()
 
@@ -27,7 +28,10 @@ const syncFilter = shallowRef<SyncStatusFilter>('all')
 const tagFilter = shallowRef<string | null>(null)
 const spaceFilter = shallowRef<'all' | 'personal' | string>('all')
 const selectedId = shallowRef<string | null>(null)
-const mobileDetailOpen = shallowRef(false)
+
+function isMobileViewport(): boolean {
+  return typeof window !== 'undefined' && window.innerWidth < 960
+}
 
 const semanticHitRanks = ref<Map<string, number>>(new Map())
 let semanticSearchTimer: ReturnType<typeof setTimeout> | null = null
@@ -198,20 +202,9 @@ const selectedNote = computed(() => {
   )
 })
 
-const isMobileSheetVisible = computed(() => mobileDetailOpen.value && Boolean(selectedNote.value))
-
-watch(isMobileSheetVisible, (open) => {
-  if (typeof document !== 'undefined') {
-    document.body.style.overflow = open ? 'hidden' : ''
-  }
-})
-
 onUnmounted(() => {
   if (semanticSearchTimer !== null) {
     clearTimeout(semanticSearchTimer)
-  }
-  if (typeof document !== 'undefined') {
-    document.body.style.overflow = ''
   }
 })
 
@@ -219,8 +212,11 @@ watch(
   () => route.query.note,
   (noteId) => {
     if (typeof noteId === 'string' && noteId) {
-      selectedId.value = noteId
-      mobileDetailOpen.value = true
+      if (isMobileViewport()) {
+        void router.replace({ name: 'note-detail', params: { id: noteId } })
+      } else {
+        selectedId.value = noteId
+      }
     }
   },
   { immediate: true }
@@ -237,8 +233,11 @@ watch(
 )
 
 function handleSelect(noteId: string) {
+  if (isMobileViewport()) {
+    void router.push({ name: 'note-detail', params: { id: noteId } })
+    return
+  }
   selectedId.value = noteId
-  mobileDetailOpen.value = true
 }
 
 function openNoteFromSource(noteId: string) {
@@ -246,13 +245,15 @@ function openNoteFromSource(noteId: string) {
   if (!visible) {
     resetFilters()
   }
+  if (isMobileViewport()) {
+    void router.push({ name: 'note-detail', params: { id: noteId } })
+    return
+  }
   selectedId.value = noteId
-  mobileDetailOpen.value = true
 }
 
 function handleDelete(noteId: string) {
   store.deleteNote(noteId)
-  mobileDetailOpen.value = false
   if (selectedId.value === noteId) {
     selectedId.value = null
   }
@@ -384,32 +385,6 @@ function handleDelete(noteId: string) {
       </div>
     </div>
 
-    <Teleport to="body">
-      <div
-        v-if="isMobileSheetVisible && selectedNote"
-        class="mobile-sheet-backdrop"
-        @click.self="mobileDetailOpen = false"
-      >
-        <div class="mobile-sheet" role="dialog" aria-modal="true" :aria-label="selectedNote.title">
-          <NoteDetailPanel
-            :note="selectedNote"
-            :processing-step="store.processingSteps[selectedNote.id] ?? null"
-            :resolve-audio="store.getPlayableAudioUrl"
-            show-close
-            @close="mobileDetailOpen = false"
-            @toggle-action="store.toggleActionItem"
-            @add-action="store.addActionItem"
-            @append="store.appendToNote"
-            @update-note="store.updateNoteFields"
-            @transcribe="store.transcribeNote"
-            @structure="store.structureNote"
-            @reprocess="store.reprocessNote"
-            @delete="handleDelete"
-            @select-note="openNoteFromSource"
-          />
-        </div>
-      </div>
-    </Teleport>
   </main>
 </template>
 
@@ -569,27 +544,6 @@ function handleDelete(noteId: string) {
   background: var(--bg-surface-hover);
 }
 
-.mobile-sheet-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 70;
-  background: rgba(9, 12, 16, 0.62);
-  backdrop-filter: blur(4px);
-  display: flex;
-  align-items: flex-end;
-  padding: calc(12px + var(--safe-top)) 10px calc(12px + var(--safe-bottom));
-}
-
-.mobile-sheet {
-  width: 100%;
-  max-height: calc(100dvh - 24px - var(--safe-top) - var(--safe-bottom));
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
-  overscroll-behavior: contain;
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-md);
-}
-
 .spin-icon {
   animation: spin 1s linear infinite;
 }
@@ -614,10 +568,6 @@ function handleDelete(noteId: string) {
     display: block;
     position: sticky;
     top: 76px;
-  }
-
-  .mobile-sheet-backdrop {
-    display: none;
   }
 }
 </style>

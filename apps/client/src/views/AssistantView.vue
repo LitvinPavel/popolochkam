@@ -74,7 +74,7 @@ function selectSpace(space: string) {
 }
 
 function openNote(noteId: string) {
-  void router.push({ path: '/inbox', query: { note: noteId } })
+  void router.push({ name: 'note-detail', params: { id: noteId } })
 }
 
 function openTag(tag: string) {

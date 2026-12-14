@@ -28,7 +28,7 @@ const { open: openSettingsDrawer } = useSettingsDrawer()
     <RouterLink
       to="/inbox"
       class="mobile-tab"
-      :class="{ 'mobile-tab--active': route.path === '/inbox' }"
+      :class="{ 'mobile-tab--active': route.path === '/inbox' || route.path.startsWith('/inbox/') }"
     >
       <span class="tab-icon-wrap">
         <Inbox :size="20" />

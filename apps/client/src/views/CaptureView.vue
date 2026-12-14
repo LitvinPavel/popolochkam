@@ -316,7 +316,7 @@ onUnmounted(() => {
           :key="note.id"
           type="button"
           class="recent-card"
-          @click="router.push({ path: '/inbox', query: { note: note.id } })"
+          @click="router.push({ name: 'note-detail', params: { id: note.id } })"
         >
           <div class="recent-card-main">
             <span class="recent-card-title">{{ note.title }}</span>
