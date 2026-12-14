@@ -7,8 +7,10 @@ android {
         applicationId "ru.pvlitvin.popolochkam"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode (System.getenv("APK_VERSION_CODE") ?: "1").toInteger()
-        versionName (System.getenv("APK_VERSION_NAME") ?: "0.1.0")
+        def envVersionCode = System.getenv("APK_VERSION_CODE")
+        def envVersionName = System.getenv("APK_VERSION_NAME")
+        versionCode (envVersionCode ? envVersionCode.toInteger() : 1)
+        versionName (envVersionName ?: "0.1.0")
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
