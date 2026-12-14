@@ -22,12 +22,21 @@ app = FastAPI(
     openapi_url="/api/openapi.json",
 )
 
+CAPACITOR_ORIGINS = [
+    "https://localhost",
+    "http://localhost",
+    "capacitor://localhost",
+]
+
 cors_origins = [
     origin.strip()
     for origin in (os.getenv("CORS_ORIGINS") or "").split(",")
     if origin.strip()
 ]
 if cors_origins:
+    for cap_origin in CAPACITOR_ORIGINS:
+        if cap_origin not in cors_origins:
+            cors_origins.append(cap_origin)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_origins,

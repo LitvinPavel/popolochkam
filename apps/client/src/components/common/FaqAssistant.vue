@@ -99,6 +99,10 @@ async function submitQuestion(textOverride?: string) {
 <template>
   <div class="chat-shell" :class="`chat-shell--${props.variant}`">
     <div ref="scrollContainer" class="chat-messages">
+      <div v-if="$slots.intro" class="chat-intro-slot">
+        <slot name="intro" />
+      </div>
+
       <div v-if="messages.length === 0" class="chat-empty">
         <div class="chat-empty-badge">
           <Sparkles :size="22" />
@@ -212,6 +216,13 @@ async function submitQuestion(textOverride?: string) {
   padding: 20px 16px 16px;
   display: flex;
   flex-direction: column;
+}
+
+.chat-intro-slot {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto 20px;
+  flex-shrink: 0;
 }
 
 .chat-empty {

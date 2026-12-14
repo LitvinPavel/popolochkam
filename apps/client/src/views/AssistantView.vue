@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { ref, shallowRef } from 'vue'
+import { nextTick, ref, shallowRef } from 'vue'
 import { useRouter } from 'vue-router'
 import {
+  AlertCircle,
+  ArrowUp,
   ArrowUpRight,
   CalendarRange,
   Loader2,
   RotateCcw,
-  Send,
   Sparkles,
   Users
 } from 'lucide-vue-next'
@@ -20,6 +21,14 @@ import { formatRecordedAt } from '@/utils/formatters'
 
 type AssistantTab = 'ask' | 'digest'
 
+interface AssistantChatMessage {
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  sources?: NotesAskResponse['sources']
+  isError?: boolean
+}
+
 const router = useRouter()
 const store = useNotesStore()
 const spacesStore = useSpacesStore()
@@ -29,8 +38,8 @@ const spaceFilter = shallowRef<'all' | 'personal' | string>('all')
 
 const askQuestion = shallowRef('')
 const askLoading = shallowRef(false)
-const askError = shallowRef<string | null>(null)
-const askResult = ref<NotesAskResponse | null>(null)
+const chatMessages = ref<AssistantChatMessage[]>([])
+const scrollContainer = ref<HTMLElement | null>(null)
 
 const digestDays = shallowRef<7 | 14 | 30>(7)
 const digestLoading = shallowRef(false)
@@ -42,6 +51,13 @@ const QUICK_ASK_PROMPTS = [
   'Что нового по проектам?',
   'Какие идеи я недавно записывал?'
 ]
+
+async function scrollToBottom() {
+  await nextTick()
+  if (scrollContainer.value) {
+    scrollContainer.value.scrollTop = scrollContainer.value.scrollHeight
+  }
+}
 
 function switchTab(tab: AssistantTab) {
   activeTab.value = tab
@@ -67,19 +83,35 @@ function openTag(tag: string) {
 
 async function submitAsk(preset?: string) {
   const q = (preset ?? askQuestion.value).trim()
-  if (preset) {
-    askQuestion.value = preset
-  }
   if (q.length < 2 || askLoading.value) return
 
+  askQuestion.value = ''
+  chatMessages.value.push({
+    id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    role: 'user',
+    text: q
+  })
+  await scrollToBottom()
+
   askLoading.value = true
-  askError.value = null
   try {
-    askResult.value = await store.askKnowledgeBase(q, spaceFilter.value)
+    const res = await store.askKnowledgeBase(q, spaceFilter.value)
+    chatMessages.value.push({
+      id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      role: 'assistant',
+      text: res.answer,
+      sources: res.sources
+    })
   } catch (err) {
-    askError.value = err instanceof Error ? err.message : 'Не удалось получить ответ'
+    chatMessages.value.push({
+      id: `e-${Date.now()}`,
+      role: 'assistant',
+      text: err instanceof Error ? err.message : 'Не удалось получить ответ',
+      isError: true
+    })
   } finally {
     askLoading.value = false
+    await scrollToBottom()
   }
 }
 
@@ -99,268 +131,319 @@ async function loadDigest(days = digestDays.value) {
 
 <template>
   <main class="assistant-page">
-    <div class="assistant-header">
-      <div class="assistant-title-row">
-        <Sparkles :size="20" class="accent-icon" />
-        <h1 class="page-title">Ассистент</h1>
+    <header class="assistant-topbar">
+      <div class="assistant-topbar-main">
+        <div class="assistant-title-row">
+          <Sparkles :size="19" class="accent-icon" />
+          <h1 class="page-title">Ассистент</h1>
+        </div>
+
+        <div class="mode-tabs" role="tablist" aria-label="Режим ассистента">
+          <button
+            type="button"
+            role="tab"
+            class="mode-tab"
+            :class="{ 'mode-tab--active': activeTab === 'ask' }"
+            :aria-selected="activeTab === 'ask'"
+            @click="switchTab('ask')"
+          >
+            <Sparkles :size="15" />
+            <span>Вопросы</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="mode-tab"
+            :class="{ 'mode-tab--active': activeTab === 'digest' }"
+            :aria-selected="activeTab === 'digest'"
+            @click="switchTab('digest')"
+          >
+            <CalendarRange :size="15" />
+            <span>Обзор недели</span>
+          </button>
+        </div>
       </div>
 
-      <div class="mode-tabs" role="tablist" aria-label="Режим ассистента">
-        <button
-          type="button"
-          role="tab"
-          class="mode-tab"
-          :class="{ 'mode-tab--active': activeTab === 'ask' }"
-          :aria-selected="activeTab === 'ask'"
-          @click="switchTab('ask')"
-        >
-          <Sparkles :size="15" />
-          <span>Вопросы</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          class="mode-tab"
-          :class="{ 'mode-tab--active': activeTab === 'digest' }"
-          :aria-selected="activeTab === 'digest'"
-          @click="switchTab('digest')"
-        >
-          <CalendarRange :size="15" />
-          <span>Обзор недели</span>
-        </button>
+      <div v-if="spacesStore.spaces.length > 0" class="space-tabs-wrap">
+        <div class="space-tabs" role="tablist" aria-label="Область поиска">
+          <button
+            type="button"
+            class="space-tab"
+            :class="{ 'space-tab--active': spaceFilter === 'all' }"
+            @click="selectSpace('all')"
+          >
+            Все
+          </button>
+          <button
+            type="button"
+            class="space-tab"
+            :class="{ 'space-tab--active': spaceFilter === 'personal' }"
+            @click="selectSpace('personal')"
+          >
+            Личное
+          </button>
+          <button
+            v-for="space in spacesStore.spaces"
+            :key="space.id"
+            type="button"
+            class="space-tab"
+            :class="{ 'space-tab--active': spaceFilter === space.id }"
+            @click="selectSpace(space.id)"
+          >
+            <Users :size="13" />
+            <span>{{ space.name }}</span>
+          </button>
+        </div>
       </div>
-    </div>
+    </header>
 
-    <div v-if="spacesStore.spaces.length > 0" class="space-tabs-wrap">
-      <div class="space-tabs" role="tablist" aria-label="Область поиска">
-        <button
-          type="button"
-          class="space-tab"
-          :class="{ 'space-tab--active': spaceFilter === 'all' }"
-          @click="selectSpace('all')"
-        >
-          Все
-        </button>
-        <button
-          type="button"
-          class="space-tab"
-          :class="{ 'space-tab--active': spaceFilter === 'personal' }"
-          @click="selectSpace('personal')"
-        >
-          Личное
-        </button>
-        <button
-          v-for="space in spacesStore.spaces"
-          :key="space.id"
-          type="button"
-          class="space-tab"
-          :class="{ 'space-tab--active': spaceFilter === space.id }"
-          @click="selectSpace(space.id)"
-        >
-          <Users :size="13" />
-          <span>{{ space.name }}</span>
-        </button>
-      </div>
-    </div>
+    <section v-if="activeTab === 'ask'" class="assistant-workspace" aria-label="Спросить у заметок">
+      <div ref="scrollContainer" class="chat-messages">
+        <div v-if="chatMessages.length === 0" class="chat-empty">
+          <div class="chat-empty-badge">
+            <Sparkles :size="22" />
+          </div>
+          <h2 class="chat-empty-title">Спросить у заметок</h2>
+          <p class="chat-empty-subtitle">
+            Ищет по смыслу в ваших заметках и формирует ответ со ссылками на источники.
+          </p>
 
-    <section v-if="activeTab === 'ask'" class="assistant-card" aria-label="Спросить у заметок">
-      <header class="card-head">
-        <h2 class="card-title">Спросить у заметок</h2>
-        <p class="card-subtitle">
-          Ищет по смыслу в ваших заметках и формирует ответ со ссылками на источники
-        </p>
-      </header>
-
-      <form class="ask-form" @submit.prevent="submitAsk()">
-        <input
-          v-model="askQuestion"
-          type="text"
-          class="ask-input"
-          placeholder="Например: что купить к даче или какие задачи открыты?"
-          :disabled="askLoading"
-        />
-        <button
-          type="submit"
-          class="ask-submit-btn"
-          :disabled="askLoading || askQuestion.trim().length < 2"
-        >
-          <Loader2 v-if="askLoading" :size="15" class="spin-icon" />
-          <Send v-else :size="15" />
-          <span>{{ askLoading ? 'Думаю…' : 'Спросить' }}</span>
-        </button>
-      </form>
-
-      <div class="ask-suggestions">
-        <button
-          v-for="prompt in QUICK_ASK_PROMPTS"
-          :key="prompt"
-          type="button"
-          class="ask-chip"
-          :disabled="askLoading"
-          @click="submitAsk(prompt)"
-        >
-          {{ prompt }}
-        </button>
-      </div>
-
-      <p v-if="askError" class="ask-error">{{ askError }}</p>
-
-      <div v-if="askResult" class="ask-answer-box">
-        <p class="ask-answer-text">{{ askResult.answer }}</p>
-
-        <div v-if="askResult.sources.length > 0" class="ask-sources">
-          <span class="section-label">Источники</span>
-          <div class="sources-grid">
+          <div class="chat-suggestions" aria-label="Примеры вопросов">
             <button
-              v-for="(src, idx) in askResult.sources"
-              :key="src.id"
+              v-for="prompt in QUICK_ASK_PROMPTS"
+              :key="prompt"
               type="button"
-              class="source-card"
-              @click="openNote(src.id)"
+              class="suggestion-card"
+              :disabled="askLoading"
+              @click="submitAsk(prompt)"
             >
-              <div class="source-top">
-                <span class="source-num">[{{ idx + 1 }}]</span>
-                <span class="source-title">{{ src.title }}</span>
-                <ArrowUpRight :size="14" class="source-arrow" />
-              </div>
-              <span class="source-date">{{ formatRecordedAt(src.recorded_at) }}</span>
-              <span v-if="src.snippet" class="source-snippet">{{ src.snippet }}</span>
+              {{ prompt }}
             </button>
           </div>
         </div>
+
+        <div v-else class="chat-thread">
+          <div
+            v-for="msg in chatMessages"
+            :key="msg.id"
+            class="chat-msg"
+            :class="[`chat-msg--${msg.role}`, { 'chat-msg--error': msg.isError }]"
+          >
+            <div v-if="msg.role === 'assistant'" class="msg-avatar" aria-hidden="true">
+              <AlertCircle v-if="msg.isError" :size="15" />
+              <Sparkles v-else :size="15" />
+            </div>
+
+            <div class="msg-bubble">
+              <p class="msg-text">{{ msg.text }}</p>
+
+              <div v-if="msg.sources && msg.sources.length > 0" class="ask-sources">
+                <span class="section-label">Источники</span>
+                <div class="sources-grid">
+                  <button
+                    v-for="(src, idx) in msg.sources"
+                    :key="src.id"
+                    type="button"
+                    class="source-card"
+                    @click="openNote(src.id)"
+                  >
+                    <div class="source-top">
+                      <span class="source-num">[{{ idx + 1 }}]</span>
+                      <span class="source-title">{{ src.title }}</span>
+                      <ArrowUpRight :size="14" class="source-arrow" />
+                    </div>
+                    <span class="source-date">{{ formatRecordedAt(src.recorded_at) }}</span>
+                    <span v-if="src.snippet" class="source-snippet">{{ src.snippet }}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="askLoading" class="chat-msg chat-msg--assistant">
+            <div class="msg-avatar" aria-hidden="true">
+              <Loader2 :size="15" class="spin-icon" />
+            </div>
+            <div class="msg-bubble msg-bubble--thinking">
+              <span>Ищу по заметкам…</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="chat-composer-wrap">
+        <form class="chat-composer" @submit.prevent="submitAsk()">
+          <input
+            v-model="askQuestion"
+            type="text"
+            class="chat-input"
+            placeholder="Например: что купить к даче или какие задачи открыты?"
+            :disabled="askLoading"
+          />
+          <button
+            type="submit"
+            class="chat-send-btn"
+            :disabled="askLoading || askQuestion.trim().length < 2"
+            aria-label="Спросить"
+          >
+            <Loader2 v-if="askLoading" :size="17" class="spin-icon" />
+            <ArrowUp v-else :size="18" />
+          </button>
+        </form>
       </div>
     </section>
 
-    <section v-else class="assistant-card" aria-label="Обзор недели">
-      <header class="digest-head">
-        <div>
-          <h2 class="card-title">Обзор за {{ digestDays }} дн.</h2>
-          <p class="card-subtitle">Сводка по заметкам, идеям и незавершённым задачам</p>
-        </div>
+    <section v-else class="digest-scroll" aria-label="Обзор недели">
+      <div class="digest-container">
+        <section class="assistant-card">
+          <header class="digest-head">
+            <div>
+              <h2 class="card-title">Обзор за {{ digestDays }} дн.</h2>
+              <p class="card-subtitle">Сводка по заметкам, идеям и незавершённым задачам</p>
+            </div>
 
-        <div class="digest-controls">
-          <div class="digest-period-tabs">
-            <button
-              v-for="d in ([7, 14, 30] as const)"
-              :key="d"
-              type="button"
-              class="digest-period-btn"
-              :class="{ 'digest-period-btn--active': digestDays === d }"
-              :disabled="digestLoading"
-              @click="loadDigest(d)"
-            >
-              {{ d }}д
-            </button>
-          </div>
-          <button
-            type="button"
-            class="icon-refresh-btn"
-            title="Обновить обзор"
-            aria-label="Обновить обзор"
-            :disabled="digestLoading"
-            @click="loadDigest(digestDays)"
-          >
-            <RotateCcw :size="15" :class="{ 'spin-icon': digestLoading }" />
-          </button>
-        </div>
-      </header>
-
-      <div v-if="digestLoading && !digestData" class="digest-loading">
-        <Loader2 :size="18" class="spin-icon" />
-        <span>Собираем статистику и идеи недели…</span>
-      </div>
-
-      <p v-else-if="digestError" class="ask-error">{{ digestError }}</p>
-
-      <template v-else-if="digestData">
-        <div class="digest-stats-grid">
-          <div class="digest-stat">
-            <span class="digest-stat-val">{{ digestData.total_notes }}</span>
-            <span class="digest-stat-label">заметок</span>
-          </div>
-          <div class="digest-stat">
-            <span class="digest-stat-val">{{ digestData.ideas_count }}</span>
-            <span class="digest-stat-label">идей</span>
-          </div>
-          <div class="digest-stat">
-            <span class="digest-stat-val">{{ digestData.open_tasks_count }}</span>
-            <span class="digest-stat-label">открыто задач</span>
-          </div>
-          <div class="digest-stat">
-            <span class="digest-stat-val">{{ digestData.completed_tasks_count }}</span>
-            <span class="digest-stat-label">выполнено</span>
-          </div>
-        </div>
-
-        <p class="ask-answer-text">{{ digestData.ai_summary }}</p>
-
-        <div v-if="digestData.top_topics.length > 0" class="digest-subsection">
-          <span class="section-label">Частые темы</span>
-          <div class="ask-suggestions">
-            <button
-              v-for="topic in digestData.top_topics"
-              :key="topic.tag"
-              type="button"
-              class="ask-chip"
-              @click="openTag(topic.tag)"
-            >
-              #{{ topic.tag }} ({{ topic.count }})
-            </button>
-          </div>
-        </div>
-
-        <div v-if="digestData.open_tasks.length > 0" class="digest-subsection">
-          <span class="section-label">Незавершённые задачи</span>
-          <div class="digest-tasks-list">
-            <button
-              v-for="(task, idx) in digestData.open_tasks.slice(0, 8)"
-              :key="`${task.note_id}-${idx}`"
-              type="button"
-              class="digest-task-btn"
-              @click="openNote(task.note_id)"
-            >
-              <span class="digest-task-text">{{ task.text }}</span>
-              <span class="digest-task-note">{{ task.note_title }}</span>
-            </button>
-          </div>
-        </div>
-
-        <div v-if="digestData.highlight_notes.length > 0" class="digest-subsection">
-          <span class="section-label">Заметки периода</span>
-          <div class="sources-grid">
-            <button
-              v-for="(item, idx) in digestData.highlight_notes"
-              :key="item.id"
-              type="button"
-              class="source-card"
-              @click="openNote(item.id)"
-            >
-              <div class="source-top">
-                <span class="source-num">[{{ idx + 1 }}]</span>
-                <span class="source-title">{{ item.title }}</span>
-                <ArrowUpRight :size="14" class="source-arrow" />
+            <div class="digest-controls">
+              <div class="digest-period-tabs">
+                <button
+                  v-for="d in ([7, 14, 30] as const)"
+                  :key="d"
+                  type="button"
+                  class="digest-period-btn"
+                  :class="{ 'digest-period-btn--active': digestDays === d }"
+                  :disabled="digestLoading"
+                  @click="loadDigest(d)"
+                >
+                  {{ d }}д
+                </button>
               </div>
-              <span class="source-date">{{ formatRecordedAt(item.recorded_at) }}</span>
-            </button>
+              <button
+                type="button"
+                class="icon-refresh-btn"
+                title="Обновить обзор"
+                aria-label="Обновить обзор"
+                :disabled="digestLoading"
+                @click="loadDigest(digestDays)"
+              >
+                <RotateCcw :size="15" :class="{ 'spin-icon': digestLoading }" />
+              </button>
+            </div>
+          </header>
+
+          <div v-if="digestLoading && !digestData" class="digest-loading">
+            <Loader2 :size="18" class="spin-icon" />
+            <span>Собираем статистику и идеи недели…</span>
           </div>
-        </div>
-      </template>
+
+          <p v-else-if="digestError" class="ask-error">{{ digestError }}</p>
+
+          <template v-else-if="digestData">
+            <div class="digest-stats-grid">
+              <div class="digest-stat">
+                <span class="digest-stat-val">{{ digestData.total_notes }}</span>
+                <span class="digest-stat-label">заметок</span>
+              </div>
+              <div class="digest-stat">
+                <span class="digest-stat-val">{{ digestData.ideas_count }}</span>
+                <span class="digest-stat-label">идей</span>
+              </div>
+              <div class="digest-stat">
+                <span class="digest-stat-val">{{ digestData.open_tasks_count }}</span>
+                <span class="digest-stat-label">открыто задач</span>
+              </div>
+              <div class="digest-stat">
+                <span class="digest-stat-val">{{ digestData.completed_tasks_count }}</span>
+                <span class="digest-stat-label">выполнено</span>
+              </div>
+            </div>
+
+            <p class="ask-answer-text">{{ digestData.ai_summary }}</p>
+
+            <div v-if="digestData.top_topics.length > 0" class="digest-subsection">
+              <span class="section-label">Частые темы</span>
+              <div class="ask-suggestions">
+                <button
+                  v-for="topic in digestData.top_topics"
+                  :key="topic.tag"
+                  type="button"
+                  class="ask-chip"
+                  @click="openTag(topic.tag)"
+                >
+                  #{{ topic.tag }} ({{ topic.count }})
+                </button>
+              </div>
+            </div>
+
+            <div v-if="digestData.open_tasks.length > 0" class="digest-subsection">
+              <span class="section-label">Незавершённые задачи</span>
+              <div class="digest-tasks-list">
+                <button
+                  v-for="(task, idx) in digestData.open_tasks.slice(0, 8)"
+                  :key="`${task.note_id}-${idx}`"
+                  type="button"
+                  class="digest-task-btn"
+                  @click="openNote(task.note_id)"
+                >
+                  <span class="digest-task-text">{{ task.text }}</span>
+                  <span class="digest-task-note">{{ task.note_title }}</span>
+                </button>
+              </div>
+            </div>
+
+            <div v-if="digestData.highlight_notes.length > 0" class="digest-subsection">
+              <span class="section-label">Заметки периода</span>
+              <div class="sources-grid">
+                <button
+                  v-for="(item, idx) in digestData.highlight_notes"
+                  :key="item.id"
+                  type="button"
+                  class="source-card"
+                  @click="openNote(item.id)"
+                >
+                  <div class="source-top">
+                    <span class="source-num">[{{ idx + 1 }}]</span>
+                    <span class="source-title">{{ item.title }}</span>
+                    <ArrowUpRight :size="14" class="source-arrow" />
+                  </div>
+                  <span class="source-date">{{ formatRecordedAt(item.recorded_at) }}</span>
+                </button>
+              </div>
+            </div>
+          </template>
+        </section>
+      </div>
     </section>
   </main>
 </template>
 
 <style scoped>
 .assistant-page {
-  max-width: 820px;
   width: 100%;
-  margin: 0 auto;
-  padding: 16px 16px 32px;
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  overflow: hidden;
+  background: var(--bg-canvas);
 }
 
-.assistant-header {
+.assistant-topbar {
+  width: 100%;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+@media (min-width: 820px) {
+  .assistant-topbar {
+    padding: 12px 24px;
+  }
+}
+
+.assistant-topbar-main {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -371,7 +454,7 @@ async function loadDigest(days = digestDays.value) {
 .assistant-title-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-shrink: 0;
 }
 
@@ -382,10 +465,15 @@ async function loadDigest(days = digestDays.value) {
 
 .page-title {
   margin: 0;
-  font-size: 1.3rem;
+  font-size: 1.2rem;
   font-weight: 700;
-  letter-spacing: -0.02em;
   white-space: nowrap;
+}
+
+@media (max-width: 480px) {
+  .page-title {
+    font-size: 1.05rem;
+  }
 }
 
 .mode-tabs {
@@ -404,7 +492,7 @@ async function loadDigest(days = digestDays.value) {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 6px 12px;
+  padding: 5px 12px;
   border: none;
   border-radius: var(--radius-full);
   background: transparent;
@@ -444,12 +532,12 @@ async function loadDigest(days = digestDays.value) {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 5px 12px;
+  padding: 4px 11px;
   border-radius: var(--radius-full);
   border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  background: var(--bg-canvas);
   color: var(--text-secondary);
-  font-size: 0.8125rem;
+  font-size: 0.8rem;
   font-weight: 500;
   white-space: nowrap;
 }
@@ -461,8 +549,239 @@ async function loadDigest(days = digestDays.value) {
   font-weight: 600;
 }
 
+.assistant-workspace {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-canvas);
+}
+
+.chat-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px 16px 16px;
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-empty {
+  margin: auto;
+  max-width: 580px;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 12px 0;
+}
+
+.chat-empty-badge {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-full);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+  display: grid;
+  place-items: center;
+}
+
+.chat-empty-title {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 700;
+}
+
+.chat-empty-subtitle {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  max-width: 460px;
+}
+
+.chat-suggestions {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.suggestion-card {
+  padding: 11px 13px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.83rem;
+  line-height: 1.4;
+  text-align: left;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.suggestion-card:hover:not(:disabled) {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+}
+
+.chat-thread {
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.chat-msg {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.chat-msg--user {
+  justify-content: flex-end;
+}
+
+.chat-msg--assistant {
+  justify-content: flex-start;
+}
+
+.msg-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-full);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.chat-msg--error .msg-avatar {
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+}
+
+.msg-bubble {
+  max-width: min(640px, 88%);
+  padding: 11px 14px;
+  border-radius: var(--radius-lg);
+  font-size: 0.92rem;
+  line-height: 1.55;
+}
+
+.chat-msg--user .msg-bubble {
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  border-bottom-right-radius: 4px;
+}
+
+.chat-msg--assistant .msg-bubble {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  border-top-left-radius: 4px;
+}
+
+.chat-msg--error .msg-bubble {
+  background: var(--status-danger-soft);
+  border-color: color-mix(in srgb, var(--status-danger) 35%, transparent);
+  color: var(--status-danger);
+}
+
+.msg-bubble--thinking {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.msg-text {
+  margin: 0;
+  white-space: pre-line;
+}
+
+.ask-sources {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chat-composer-wrap {
+  position: sticky;
+  bottom: 0;
+  padding: 10px 16px calc(12px + var(--safe-bottom));
+  background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.chat-composer {
+  max-width: 720px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 14px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  box-shadow: var(--shadow-sm);
+}
+
+.chat-composer:focus-within {
+  border-color: var(--accent-primary);
+}
+
+.chat-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 0.94rem;
+  padding: 6px 0;
+}
+
+.chat-send-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-full);
+  border: none;
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.chat-send-btn:disabled {
+  background: var(--bg-surface-muted);
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+.digest-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px 16px 32px;
+}
+
+.digest-container {
+  max-width: 760px;
+  margin: 0 auto;
+}
+
 .assistant-card {
-  padding: 16px;
+  padding: 18px;
   border-radius: var(--radius-lg);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
@@ -470,12 +789,6 @@ async function loadDigest(days = digestDays.value) {
   display: flex;
   flex-direction: column;
   gap: 14px;
-}
-
-.card-head {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
 }
 
 .card-title {
@@ -486,51 +799,10 @@ async function loadDigest(days = digestDays.value) {
 }
 
 .card-subtitle {
-  margin: 0;
+  margin: 2px 0 0;
   font-size: 0.84rem;
   color: var(--text-secondary);
   line-height: 1.4;
-}
-
-.ask-form {
-  display: flex;
-  gap: 8px;
-}
-
-.ask-input {
-  flex: 1;
-  min-width: 0;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface-muted);
-  color: var(--text-primary);
-  font-size: 0.92rem;
-  outline: none;
-}
-
-.ask-input:focus {
-  border-color: var(--accent-primary);
-  background: var(--bg-surface);
-}
-
-.ask-submit-btn {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 14px;
-  border-radius: var(--radius-md);
-  border: none;
-  background: var(--accent-primary);
-  color: var(--text-on-accent);
-  font-size: 0.85rem;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.ask-submit-btn:disabled {
-  opacity: 0.5;
 }
 
 .ask-suggestions {
@@ -559,14 +831,6 @@ async function loadDigest(days = digestDays.value) {
   font-size: 0.85rem;
 }
 
-.ask-answer-box {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border-subtle);
-}
-
 .ask-answer-text {
   margin: 0;
   font-size: 0.92rem;
@@ -574,7 +838,6 @@ async function loadDigest(days = digestDays.value) {
   white-space: pre-line;
 }
 
-.ask-sources,
 .digest-subsection {
   display: flex;
   flex-direction: column;
@@ -591,7 +854,7 @@ async function loadDigest(days = digestDays.value) {
 
 .sources-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
   gap: 8px;
 }
 
@@ -794,13 +1057,6 @@ async function loadDigest(days = digestDays.value) {
 @keyframes spin {
   to {
     transform: rotate(360deg);
-  }
-}
-
-@media (min-width: 820px) {
-  .assistant-page {
-    padding: 24px;
-    gap: 16px;
   }
 }
 </style>

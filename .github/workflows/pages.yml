@@ -104,9 +104,9 @@ jobs:
         env:
           VITE_CAPACITOR: 'true'
           VITE_APP_VERSION: ${{ steps.version.outputs.app_version }}
-          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || format('https://{0}/api', 'popolochkam-main.layero.app') }}
           VITE_ANDROID_APK_URL: ${{ vars.VITE_ANDROID_APK_URL || format('{0}/{1}/releases/latest/download/popolochkam.apk', github.server_url, github.repository) }}
-          VITE_APK_VERSION_URL: ${{ vars.VITE_APK_VERSION_URL || '/downloads/apk-version.json' }}
+          VITE_APK_VERSION_URL: ${{ vars.VITE_APK_VERSION_URL || format('https://{0}/downloads/apk-version.json', 'pvlitvin.ru') }}
         run: pnpm --filter @popolochkam/client exec vite build
 
       - name: Sync Capacitor Android

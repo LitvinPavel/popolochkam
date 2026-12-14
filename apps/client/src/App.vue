@@ -98,7 +98,14 @@ async function handleLogout() {
 </script>
 
 <template>
-  <div class="app-shell" :class="{ 'app-shell--chat-lock': route.path === '/settings/faq' }">
+  <div
+    class="app-shell"
+    :class="{
+      'app-shell--chat-lock':
+        route.path === '/settings/faq' || route.path === '/welcome' || route.path === '/assistant',
+      'app-shell--no-nav': route.path === '/welcome' || route.path === '/login'
+    }"
+  >
     <AppHeader
       :health="store.syncHealth"
       :pending-count="store.pendingCount"
@@ -217,6 +224,10 @@ async function handleLogout() {
 .app-content {
   flex: 1;
   padding-bottom: calc(var(--nav-height) + var(--safe-bottom));
+}
+
+.app-shell--no-nav .app-content {
+  padding-bottom: 0;
 }
 
 .app-shell--chat-lock .app-content {
