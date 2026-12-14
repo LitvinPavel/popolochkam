@@ -111,7 +111,7 @@ jobs:
 
       - name: Sync Capacitor Android
         working-directory: apps/client
-        run: pnpm exec cap sync android
+        run: ./node_modules/.bin/cap sync android
 
       - name: Build Android APK
         working-directory: apps/client/android
