@@ -13,6 +13,7 @@ static test token is used.
 import os
 
 os.environ.setdefault("API_TOKEN", "TEST_TOKEN")
+os.environ.setdefault("AI_SYNC_PROCESS", "false")
 
 TEST_DATABASE_URL = (
     os.getenv("TEST_DATABASE_URL")
