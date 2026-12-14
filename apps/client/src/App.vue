@@ -9,6 +9,7 @@ import SettingsDrawer from '@/components/layout/SettingsDrawer.vue'
 import { usePwaUpdate } from '@/composables/usePwaUpdate'
 import { useTheme } from '@/composables/useTheme'
 import { useToast } from '@/composables/useToast'
+import { registerNotificationClickHandler } from '@/services/notifications/LocalNotificationService'
 import { useAuthStore } from '@/stores/authStore'
 import { useNotesStore } from '@/stores/notesStore'
 import { useNotificationsStore } from '@/stores/notificationsStore'
@@ -25,6 +26,9 @@ const { theme, toggleTheme } = useTheme()
 const { needRefresh, isUpdating, checkForUpdate, applyUpdateAndClearCache } = usePwaUpdate()
 
 onMounted(async () => {
+  registerNotificationClickHandler((targetRoute) => {
+    void router.push(targetRoute)
+  })
   await authStore.init()
   await Promise.all([
     store.init(),

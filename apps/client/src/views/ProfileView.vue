@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
+  Bell,
   Calendar,
   Check,
   ChevronDown,
@@ -32,6 +33,15 @@ import { usePwaUpdate } from '@/composables/usePwaUpdate'
 import { useSettingsDrawer } from '@/composables/useSettingsDrawer'
 import { useTheme } from '@/composables/useTheme'
 import { useToast } from '@/composables/useToast'
+import {
+  dispatchSystemNotification,
+  getSystemNotificationPermission,
+  isSystemNotificationsEnabled,
+  isSystemNotificationsSupported,
+  requestSystemNotificationPermission,
+  setSystemNotificationsEnabled,
+  type SystemNotificationPermission
+} from '@/services/notifications/LocalNotificationService'
 import {
   ApiSyncTransport,
   type TelegramIntegrationStatus
@@ -507,10 +517,78 @@ async function handleExport(kind: 'zip' | 'single' | 'ics') {
   }
 }
 
+const systemNotifSupported = isSystemNotificationsSupported()
+const systemNotifEnabled = shallowRef(isSystemNotificationsEnabled())
+const systemNotifPermission = shallowRef<SystemNotificationPermission>('prompt')
+const systemNotifBusy = shallowRef(false)
+
+const androidApkUrl = computed(() => {
+  const custom = import.meta.env.VITE_ANDROID_APK_URL?.trim()
+  return custom || '/downloads/popolochkam.apk'
+})
+
+const systemNotifStatusLabel = computed(() => {
+  if (!systemNotifSupported || systemNotifPermission.value === 'unsupported') {
+    return 'Не поддерживаются'
+  }
+  if (systemNotifPermission.value === 'denied') return 'Заблокированы в системе'
+  if (systemNotifPermission.value === 'granted' && systemNotifEnabled.value) {
+    return 'Включены'
+  }
+  if (systemNotifPermission.value === 'granted') return 'Выключены'
+  return 'Требуется разрешение'
+})
+
+async function refreshSystemNotifPermission() {
+  systemNotifPermission.value = await getSystemNotificationPermission()
+}
+
+async function handleEnableSystemNotifications() {
+  if (systemNotifBusy.value) return
+  systemNotifBusy.value = true
+  try {
+    const perm = await requestSystemNotificationPermission()
+    systemNotifPermission.value = perm
+    if (perm === 'granted') {
+      setSystemNotificationsEnabled(true)
+      systemNotifEnabled.value = true
+      toast.success('Системные уведомления включены')
+    } else if (perm === 'denied') {
+      toast.error('Доступ к уведомлениям заблокирован в настройках')
+    } else {
+      toast.info('Разрешение на уведомления не выдано')
+    }
+  } finally {
+    systemNotifBusy.value = false
+  }
+}
+
+function handleToggleSystemNotifications() {
+  const next = !systemNotifEnabled.value
+  setSystemNotificationsEnabled(next)
+  systemNotifEnabled.value = next
+  toast.info(next ? 'Уведомления в ленту телефона включены' : 'Уведомления в ленту телефона выключены')
+}
+
+async function handleTestSystemNotification() {
+  const sent = await dispatchSystemNotification({
+    id: `test-${Date.now()}`,
+    title: 'По полочкам',
+    body: 'Уведомления работают — новые события появятся в ленте телефона',
+    route: '/notifications'
+  })
+  if (sent) {
+    toast.success('Тестовое уведомление отправлено')
+  } else {
+    toast.error('Не удалось отправить уведомление')
+  }
+}
+
 onMounted(() => {
   void loadProfile()
   void loadUserContext()
   void loadTelegramStatus()
+  void refreshSystemNotifPermission()
   if (spacesStore.isSupported && authStore.isAuthenticated) {
     void spacesStore.loadSpaces()
   }
@@ -653,6 +731,103 @@ onMounted(() => {
           </li>
         </ul>
       </section>
+
+      <section class="profile-card">
+        <header class="card-header card-header--between">
+          <div>
+            <h2 class="card-title">
+              <Bell :size="17" class="accent-icon inline-title-icon" />
+              Уведомления на телефоне
+            </h2>
+            <p class="card-subtitle">
+              Дублировать новые события в системную ленту уведомлений, даже когда раздел уведомлений закрыт
+            </p>
+          </div>
+          <span
+            class="integration-badge"
+            :class="{ 'integration-badge--ok': systemNotifPermission === 'granted' && systemNotifEnabled }"
+          >
+            {{ systemNotifStatusLabel }}
+          </span>
+        </header>
+
+        <div class="integration-actions">
+          <button
+            v-if="systemNotifSupported && systemNotifPermission !== 'granted'"
+            type="button"
+            class="btn-primary"
+            :disabled="systemNotifBusy || systemNotifPermission === 'denied'"
+            @click="handleEnableSystemNotifications"
+          >
+            <Loader2 v-if="systemNotifBusy" :size="14" class="spin-icon" />
+            <Bell v-else :size="14" />
+            <span>Разрешить уведомления</span>
+          </button>
+
+          <template v-else-if="systemNotifPermission === 'granted'">
+            <button
+              type="button"
+              class="btn-outline"
+              @click="handleToggleSystemNotifications"
+            >
+              <span>{{ systemNotifEnabled ? 'Выключить дублирование' : 'Включить дублирование' }}</span>
+            </button>
+            <button
+              v-if="systemNotifEnabled"
+              type="button"
+              class="btn-outline"
+              @click="handleTestSystemNotification"
+            >
+              <span>Проверить</span>
+            </button>
+          </template>
+        </div>
+
+        <p v-if="systemNotifPermission === 'denied'" class="card-subtitle">
+          Разрешение отклонено. Включите уведомления для «По полочкам» в настройках Android или браузера.
+        </p>
+      </section>
+
+      <section class="profile-card">
+        <header class="card-header card-header--between">
+          <div>
+            <h2 class="card-title">
+              <Smartphone :size="17" class="accent-icon inline-title-icon" />
+              Мобильное приложение (Android)
+            </h2>
+            <p class="card-subtitle">
+              Пока официальные магазины приложений недоступны, актуальную сборку для Android можно скачать напрямую в формате APK
+            </p>
+          </div>
+          <span class="integration-badge">Только Android</span>
+        </header>
+
+        <div class="integration-actions">
+          <a
+            :href="androidApkUrl"
+            download="popolochkam.apk"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn-primary apk-download-btn"
+          >
+            <Download :size="15" />
+            <span>Скачать актуальный APK</span>
+          </a>
+          <button
+            type="button"
+            class="btn-outline"
+            @click="copyText(androidApkUrl, 'Ссылка на APK скопирована')"
+          >
+            <Copy :size="14" />
+            <span>Копировать ссылку</span>
+          </button>
+        </div>
+
+        <p class="card-subtitle">
+          На iPhone и десктопе используйте веб-версию (PWA) и интеграцию с Apple Shortcuts. Для установки APK на Android разрешите установку из неизвестных источников для браузера.
+        </p>
+      </section>
+
       <section class="profile-card">
         <header class="card-header">
           <div>
@@ -1787,5 +1962,17 @@ onMounted(() => {
 .btn-copy-sm {
   padding: 4px 8px;
   font-size: 0.76rem;
+}
+
+.inline-title-icon {
+  vertical-align: -3px;
+  margin-right: 4px;
+}
+
+.apk-download-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
 }
 </style>

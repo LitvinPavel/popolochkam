@@ -1,29 +1,37 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
+import {
+  dispatchSystemNotification,
+  formatSpaceNotificationText
+} from '@/services/notifications/LocalNotificationService'
 import { ApiSyncTransport } from '@/services/sync/ApiSyncTransport'
 import { useAuthStore } from '@/stores/authStore'
 import type { SpaceNotification } from '@/types/note'
 
 const READ_IDS_KEY = 'popolochkam_read_notification_ids_v1'
+const NOTIFIED_IDS_KEY = 'popolochkam_notified_notification_ids_v1'
 const POLL_INTERVAL_MS = 30_000
 
-function loadReadIds(): Set<string> {
+function loadIdSet(key: string): { ids: Set<string>; initialized: boolean } {
   try {
-    const raw = localStorage.getItem(READ_IDS_KEY)
-    if (!raw) return new Set()
+    const raw = localStorage.getItem(key)
+    if (raw === null) return { ids: new Set(), initialized: false }
     const parsed = JSON.parse(raw)
     if (Array.isArray(parsed)) {
-      return new Set(parsed.filter((v): v is string => typeof v === 'string'))
+      return {
+        ids: new Set(parsed.filter((v): v is string => typeof v === 'string')),
+        initialized: true
+      }
     }
   } catch {
     // ignore storage errors
   }
-  return new Set()
+  return { ids: new Set(), initialized: false }
 }
 
-function saveReadIds(ids: Set<string>): void {
+function saveIdSet(key: string, ids: Set<string>): void {
   try {
-    localStorage.setItem(READ_IDS_KEY, JSON.stringify([...ids].slice(-200)))
+    localStorage.setItem(key, JSON.stringify([...ids].slice(-200)))
   } catch {
     // ignore storage errors
   }
@@ -32,7 +40,10 @@ function saveReadIds(ids: Set<string>): void {
 export const useNotificationsStore = defineStore('notifications', () => {
   const authStore = useAuthStore()
   const items = ref<SpaceNotification[]>([])
-  const readIds = ref<Set<string>>(loadReadIds())
+  const readIds = ref<Set<string>>(loadIdSet(READ_IDS_KEY).ids)
+  const initialNotified = loadIdSet(NOTIFIED_IDS_KEY)
+  let notifiedIds = initialNotified.ids
+  let hasNotifiedBaseline = initialNotified.initialized
   const loading = ref(false)
   let pollTimer: ReturnType<typeof setInterval> | null = null
 
@@ -56,11 +67,45 @@ export const useNotificationsStore = defineStore('notifications', () => {
     return !readIds.value.has(id)
   }
 
+  async function notifyNewItems(list: SpaceNotification[]): Promise<void> {
+    if (!hasNotifiedBaseline) {
+      for (const item of list) {
+        notifiedIds.add(item.id)
+      }
+      hasNotifiedBaseline = true
+      saveIdSet(NOTIFIED_IDS_KEY, notifiedIds)
+      return
+    }
+
+    const freshUnread = list.filter(
+      (item) => !readIds.value.has(item.id) && !notifiedIds.has(item.id)
+    )
+    if (freshUnread.length === 0) return
+
+    for (const item of freshUnread) {
+      notifiedIds.add(item.id)
+    }
+    saveIdSet(NOTIFIED_IDS_KEY, notifiedIds)
+
+    for (const item of freshUnread.slice(0, 3)) {
+      const { title, body } = formatSpaceNotificationText(item)
+      await dispatchSystemNotification({
+        id: item.id,
+        title,
+        body,
+        route: '/notifications',
+        tag: `space-notif-${item.id}`
+      })
+    }
+  }
+
   async function loadNotifications(): Promise<void> {
     if (!apiTransport || !authStore.isAuthenticated) return
     loading.value = true
     try {
-      items.value = await apiTransport.listSpaceNotifications(30)
+      const fetched = await apiTransport.listSpaceNotifications(30)
+      items.value = fetched
+      await notifyNewItems(fetched)
     } catch {
       // ignore temporary network errors
     } finally {
@@ -73,7 +118,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     const next = new Set(readIds.value)
     next.add(id)
     readIds.value = next
-    saveReadIds(next)
+    saveIdSet(READ_IDS_KEY, next)
   }
 
   function markAllRead(): void {
@@ -82,7 +127,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
       next.add(item.id)
     }
     readIds.value = next
-    saveReadIds(next)
+    saveIdSet(READ_IDS_KEY, next)
   }
 
   function startPolling(): void {
