@@ -66,8 +66,11 @@ const {
   currentAppVersion,
   hasApkUpdate,
   checkingApkUpdate,
+  apkFileAvailable,
   latestApkVersion,
   latestApkUrl,
+  resolveAbsoluteApkUrl,
+  checkApkFileAvailability,
   checkForApkUpdate,
   startApkUpdate
 } = useApkUpdate()
@@ -594,8 +597,13 @@ async function handleTestSystemNotification() {
   }
 }
 
+const resolvedApkUrl = computed(() =>
+  resolveAbsoluteApkUrl(latestApkUrl.value || androidApkUrl.value)
+)
+
 async function handleCheckApkUpdate() {
   const hasUpdate = await checkForApkUpdate({ forceNotify: true })
+  await checkApkFileAvailability(resolvedApkUrl.value)
   if (hasUpdate && latestApkVersion.value) {
     toast.info(`Доступна новая версия APK: v${latestApkVersion.value}`)
   } else {
@@ -608,6 +616,7 @@ onMounted(() => {
   void loadUserContext()
   void loadTelegramStatus()
   void refreshSystemNotifPermission()
+  void checkApkFileAvailability(resolvedApkUrl.value)
   if (spacesStore.isSupported && authStore.isAuthenticated) {
     void spacesStore.loadSpaces()
   }
@@ -820,25 +829,41 @@ onMounted(() => {
           </div>
           <span
             class="integration-badge"
-            :class="{ 'integration-badge--ok': hasApkUpdate }"
+            :class="{ 'integration-badge--ok': hasApkUpdate && apkFileAvailable !== false }"
           >
-            {{ hasApkUpdate && latestApkVersion ? `Доступна v${latestApkVersion}` : 'Только Android' }}
+            {{
+              hasApkUpdate && latestApkVersion
+                ? `Доступна v${latestApkVersion}`
+                : apkFileAvailable === false
+                  ? 'Файл не загружен'
+                  : 'Только Android'
+            }}
           </span>
         </header>
 
         <div class="integration-actions">
           <button
-            v-if="hasApkUpdate"
+            v-if="apkFileAvailable === false"
             type="button"
             class="btn-primary apk-download-btn"
-            @click="startApkUpdate()"
+            disabled
+            title="Сборка APK ещё не выложена по указанному адресу"
+          >
+            <Download :size="15" />
+            <span>APK пока не выложен</span>
+          </button>
+          <button
+            v-else-if="hasApkUpdate"
+            type="button"
+            class="btn-primary apk-download-btn"
+            @click="startApkUpdate(resolvedApkUrl)"
           >
             <Download :size="15" />
             <span>Обновить до v{{ latestApkVersion }}</span>
           </button>
           <a
             v-else
-            :href="latestApkUrl || androidApkUrl"
+            :href="resolvedApkUrl"
             download="popolochkam.apk"
             target="_blank"
             rel="noopener noreferrer"
@@ -859,12 +884,16 @@ onMounted(() => {
           <button
             type="button"
             class="btn-outline"
-            @click="copyText(latestApkUrl || androidApkUrl, 'Ссылка на APK скопирована')"
+            @click="copyText(resolvedApkUrl, 'Ссылка на APK скопирована')"
           >
             <Copy :size="14" />
             <span>Копировать ссылку</span>
           </button>
         </div>
+
+        <p v-if="apkFileAvailable === false" class="card-subtitle">
+          Файл сборки ещё не загружен по адресу <code>{{ resolvedApkUrl }}</code>. Положите собранный файл в <code>apps/client/public/downloads/popolochkam.apk</code> или укажите URL в <code>VITE_ANDROID_APK_URL</code>.
+        </p>
 
         <p class="card-subtitle">
           На iPhone и десктопе используйте веб-версию (PWA) и интеграцию с Apple Shortcuts. Для установки APK на Android разрешите установку из неизвестных источников для браузера.

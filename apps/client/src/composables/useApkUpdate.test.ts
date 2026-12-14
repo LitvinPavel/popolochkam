@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  checkApkFileAvailability,
   checkForApkUpdate,
   compareSemver,
   dismissApkBanner,
   resetApkUpdateStateForTests,
+  resolveAbsoluteApkUrl,
   useApkUpdate
 } from './useApkUpdate'
 
@@ -35,6 +37,7 @@ describe('useApkUpdate', () => {
   beforeEach(() => {
     vi.stubGlobal('localStorage', createMemoryStorage())
     vi.stubGlobal('window', globalThis)
+    vi.stubGlobal('location', { origin: 'http://localhost:5173' })
     resetApkUpdateStateForTests()
     vi.restoreAllMocks()
   })
@@ -44,6 +47,33 @@ describe('useApkUpdate', () => {
     expect(compareSemver('v1.0.0', '0.9.9')).toBe(1)
     expect(compareSemver('0.1.0', '0.1.0')).toBe(0)
     expect(compareSemver('0.1.0', '0.1.1')).toBe(-1)
+  })
+
+  it('resolves relative APK path to full absolute URL', () => {
+    expect(resolveAbsoluteApkUrl('/downloads/popolochkam.apk')).toBe(
+      'http://localhost:5173/downloads/popolochkam.apk'
+    )
+    expect(resolveAbsoluteApkUrl('http://localhost:8000/files/app.apk')).toBe(
+      'http://localhost:8000/files/app.apk'
+    )
+  })
+
+  it('checks APK file availability and rejects HTML 404 fallback', async () => {
+    const htmlFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      headers: new Headers({ 'content-type': 'text/html; charset=utf-8' })
+    })
+    expect(
+      await checkApkFileAvailability('/downloads/popolochkam.apk', htmlFetch as unknown as typeof fetch)
+    ).toBe(false)
+
+    const apkFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      headers: new Headers({ 'content-type': 'application/vnd.android.package-archive' })
+    })
+    expect(
+      await checkApkFileAvailability('/downloads/popolochkam.apk', apkFetch as unknown as typeof fetch)
+    ).toBe(true)
   })
 
   it('detects newer APK version and dispatches system notification once', async () => {
@@ -75,7 +105,6 @@ describe('useApkUpdate', () => {
       })
     )
 
-    // Second check for same version should not spam notification
     await checkForApkUpdate({ fetchFn: fetchMock as unknown as typeof fetch })
     expect(notifSpy).toHaveBeenCalledTimes(1)
   })

@@ -19,6 +19,7 @@ export interface ApkVersionManifest {
 const hasApkUpdate = shallowRef(false)
 const apkUpdateDismissed = shallowRef(false)
 const checkingApkUpdate = shallowRef(false)
+const apkFileAvailable = shallowRef<boolean | null>(null)
 const latestApkVersion = shallowRef<string | null>(null)
 const latestApkUrl = shallowRef<string>(resolveDefaultApkUrl())
 const releaseNotes = shallowRef<string>('')
@@ -31,6 +32,20 @@ function resolveDefaultApkUrl(): string {
 function resolveApkVersionUrl(): string {
   const custom = import.meta.env.VITE_APK_VERSION_URL?.trim()
   return custom || DEFAULT_APK_VERSION_URL
+}
+
+export function resolveAbsoluteApkUrl(rawUrl?: string): string {
+  const target = (rawUrl || latestApkUrl.value || resolveDefaultApkUrl()).trim()
+  if (!target) return ''
+  if (/^https?:\/\//i.test(target)) return target
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    try {
+      return new URL(target, window.location.origin).toString()
+    } catch {
+      return target
+    }
+  }
+  return target
 }
 
 export function getCurrentAppVersion(): string {
@@ -83,8 +98,32 @@ function writeStorage(key: string, value: string): void {
   }
 }
 
+export async function checkApkFileAvailability(
+  overrideUrl?: string,
+  fetchFn: typeof fetch = fetch
+): Promise<boolean> {
+  const url = resolveAbsoluteApkUrl(overrideUrl)
+  if (!url) {
+    apkFileAvailable.value = false
+    return false
+  }
+  try {
+    const response = await fetchFn(url, { method: 'HEAD', cache: 'no-store' })
+    const contentType = response.headers?.get?.('content-type') || ''
+    const isHtmlFallback = contentType.toLowerCase().includes('text/html')
+    const ok = response.ok && !isHtmlFallback
+    apkFileAvailable.value = ok
+    return ok
+  } catch {
+    // На сторонних доменах без CORS HEAD может падать — не блокируем внешние URL
+    const isExternal = /^https?:\/\//i.test(overrideUrl || latestApkUrl.value || '')
+    apkFileAvailable.value = isExternal ? true : false
+    return apkFileAvailable.value
+  }
+}
+
 export function startApkUpdate(overrideUrl?: string): void {
-  const url = (overrideUrl || latestApkUrl.value || resolveDefaultApkUrl()).trim()
+  const url = resolveAbsoluteApkUrl(overrideUrl)
   if (!url || typeof window === 'undefined') return
 
   if (typeof document !== 'undefined') {
@@ -123,6 +162,10 @@ export async function checkForApkUpdate(options?: {
     const remoteVersion = typeof manifest.version === 'string' ? manifest.version.trim() : ''
     if (!remoteVersion) return false
 
+    const nextApkUrl =
+      (typeof manifest.apkUrl === 'string' && manifest.apkUrl.trim()) || resolveDefaultApkUrl()
+    latestApkUrl.value = nextApkUrl
+
     const currentVersion = getCurrentAppVersion()
     if (compareSemver(remoteVersion, currentVersion) <= 0) {
       hasApkUpdate.value = false
@@ -130,12 +173,9 @@ export async function checkForApkUpdate(options?: {
       return false
     }
 
-    const nextApkUrl =
-      (typeof manifest.apkUrl === 'string' && manifest.apkUrl.trim()) || resolveDefaultApkUrl()
     const notes = typeof manifest.notes === 'string' ? manifest.notes.trim() : ''
 
     latestApkVersion.value = remoteVersion
-    latestApkUrl.value = nextApkUrl
     releaseNotes.value = notes
     hasApkUpdate.value = true
     apkUpdateDismissed.value = readStorage(DISMISSED_APK_VERSION_KEY) === remoteVersion
@@ -183,6 +223,7 @@ export function resetApkUpdateStateForTests(): void {
   hasApkUpdate.value = false
   apkUpdateDismissed.value = false
   checkingApkUpdate.value = false
+  apkFileAvailable.value = null
   latestApkVersion.value = null
   latestApkUrl.value = resolveDefaultApkUrl()
   releaseNotes.value = ''
@@ -194,9 +235,12 @@ export function useApkUpdate() {
     hasApkUpdate,
     apkUpdateDismissed,
     checkingApkUpdate,
+    apkFileAvailable,
     latestApkVersion,
     latestApkUrl,
     releaseNotes,
+    resolveAbsoluteApkUrl,
+    checkApkFileAvailability,
     checkForApkUpdate,
     startApkUpdate,
     dismissApkBanner
