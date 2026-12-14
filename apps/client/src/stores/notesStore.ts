@@ -8,6 +8,11 @@ import type {
   PendingQueueItem,
   StorageAdapter
 } from '@/services/storage/StorageAdapter'
+import {
+  NativeStorageAdapter,
+  isNativeCapacitorPlatform,
+  subscribeCapacitorNetwork
+} from '@/services/storage/NativeStorageAdapter'
 import { WebStorageAdapter } from '@/services/storage/WebStorageAdapter'
 import {
   ApiSyncTransport,
@@ -54,7 +59,10 @@ export const useNotesStore = defineStore('notes', () => {
   const authStore = useAuthStore()
   const spacesStore = useSpacesStore()
   const toast = useToast()
-  const storage: StorageAdapter = new WebStorageAdapter()
+  const isNativePlatform = isNativeCapacitorPlatform()
+  const storage: StorageAdapter = isNativePlatform
+    ? new NativeStorageAdapter()
+    : new WebStorageAdapter()
 
   const configuredBaseUrl = (
     import.meta.env.VITE_API_BASE_URL || (import.meta.env.PROD ? '/api' : '')
@@ -331,7 +339,15 @@ export const useNotesStore = defineStore('notes', () => {
     if (initialized.value) return
     initialized.value = true
 
-    if (typeof window !== 'undefined') {
+    if (isNativePlatform) {
+      void subscribeCapacitorNetwork((connected) => {
+        if (connected) {
+          if (!browserOnline.value) handleOnline()
+        } else if (browserOnline.value) {
+          handleOffline()
+        }
+      })
+    } else if (typeof window !== 'undefined') {
       window.addEventListener('online', handleOnline)
       window.addEventListener('offline', handleOffline)
     }
