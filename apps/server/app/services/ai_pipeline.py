@@ -25,6 +25,11 @@ GIGACHAT_CHAT_URL = "https://api.giga.chat/v1/chat/completions"
 
 DEFAULT_GIGACHAT_MODEL = "GigaChat-3-Ultra"
 DEFAULT_GIGACHAT_SCOPE = "GIGACHAT_API_PERS"
+DEFAULT_GIGACHAT_TEMPERATURE = 0.05
+DEFAULT_GIGACHAT_MAX_TOKENS = 700
+MAX_EXISTING_TAGS_IN_PROMPT = 20
+MAX_CUSTOM_INSTRUCTIONS_CHARS = 2000
+MAX_TRANSCRIPT_CHARS = 12000
 
 YANDEX_PCM_SAMPLE_RATE = 16_000
 YANDEX_PCM_BYTES_PER_SEC = YANDEX_PCM_SAMPLE_RATE * 2  # mono, s16le (2 bytes/sample)
@@ -314,6 +319,21 @@ def _resolve_current_time_str(user_timezone: str | None = None) -> str:
     return f"{datetime.now(timezone.utc).isoformat()} (UTC)"
 
 
+def _compact_existing_tags(existing_tags: list[str] | None, limit: int = MAX_EXISTING_TAGS_IN_PROMPT) -> list[str]:
+    compact: list[str] = []
+    seen: set[str] = set()
+    for raw_tag in existing_tags or []:
+        if not isinstance(raw_tag, str):
+            continue
+        cleaned = raw_tag.strip().lstrip("#").lower()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            compact.append(cleaned)
+        if len(compact) >= limit:
+            break
+    return compact
+
+
 def _build_text_prompt(
     transcript: str,
     existing_tags: list[str] | None = None,
@@ -322,11 +342,17 @@ def _build_text_prompt(
     dynamic_context: list[dict[str, Any]] | None = None,
     user_timezone: str | None = None,
 ) -> str:
-    tags_hint = f"Текущие теги пользователя: {', '.join(existing_tags)}.\n" if existing_tags else ""
+    compact_tags = _compact_existing_tags(existing_tags)
+    tags_hint = f"Текущие теги пользователя: {', '.join(compact_tags)}.\n" if compact_tags else ""
     existing_block = _format_existing_notes_block(existing_notes)
     spaces_block = _format_available_spaces_block(available_spaces)
     dynamic_block = _format_dynamic_context_block(dynamic_context)
     now_str = _resolve_current_time_str(user_timezone)
+    bounded_transcript = (transcript or "").strip()
+    if len(bounded_transcript) > MAX_TRANSCRIPT_CHARS:
+        bounded_transcript = (
+            bounded_transcript[:MAX_TRANSCRIPT_CHARS] + "\n...[текст сокращён для лимита токенов]"
+        )
     space_field_line = (
         '- "target_space_id": UUID подходящего общего пространства из [AVAILABLE_SPACES], иначе null\n'
         if available_spaces
@@ -349,12 +375,12 @@ def _build_text_prompt(
         '- "tags": 1-4 коротких тега в нижнем регистре без # (например: ["работа", "идея", "дом", "покупки", "разработка"])\n'
         '- "kind": одно из 4 значений: "task" (задача), "idea" (идея), "event" (событие), "note" (заметка)\n'
         '- "ambiguity_note": короткий уточняющий вопрос на русском, если заметка неоднозначна или неполна, иначе null\n\n'
-        f"Текст заметки:\n{transcript}"
+        f"Текст заметки:\n{bounded_transcript}"
     )
 
 
 def _build_system_prompt(custom_instructions: str | None = None) -> str:
-    cleaned = (custom_instructions or "").strip()
+    cleaned = (custom_instructions or "").strip()[:MAX_CUSTOM_INSTRUCTIONS_CHARS]
     profile_block = cleaned if cleaned else "Не заданы"
     return (
         f"{SYSTEM_PROMPT}\n\n"
@@ -657,7 +683,8 @@ async def _call_gigachat_json(
         for attempt in range(2):
             payload = {
                 "model": model,
-                "temperature": 0.05,
+                "temperature": DEFAULT_GIGACHAT_TEMPERATURE,
+                "max_tokens": DEFAULT_GIGACHAT_MAX_TOKENS,
                 "messages": messages,
             }
             response = await client.post(GIGACHAT_CHAT_URL, headers=headers, json=payload)

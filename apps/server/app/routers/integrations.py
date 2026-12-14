@@ -16,11 +16,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..deps import get_db
 from ..models import Note, NoteStatus, UserProfile
+from ..services.rate_limit import SlidingWindowRateLimiter
 from ..services.spaces_service import record_note_activity
 from ..worker import structure_note, transcribe_note
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+telegram_rate_limiter = SlidingWindowRateLimiter(max_requests=20, window_seconds=60)
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
@@ -86,7 +88,7 @@ async def telegram_webhook(
     chat = message.get("chat") or {}
     chat_id = str(chat.get("id") or "").strip()
     message_id = str(message.get("message_id") or "").strip()
-    if not chat_id:
+    if not chat_id or not message_id:
         return {"ok": True, "ignored": True}
 
     text_body = str(message.get("text") or message.get("caption") or "").strip()
@@ -144,6 +146,13 @@ async def telegram_webhook(
     ).scalar_one_or_none()
     if existing:
         return {"ok": True, "note_id": str(existing.id), "duplicate": True}
+
+    if not telegram_rate_limiter.allow(f"tg:{user_id}"):
+        await _send_telegram_reply(
+            chat_id,
+            "Слишком много сообщений подряд. Подождите минуту перед следующей заметкой.",
+        )
+        return {"ok": False, "rate_limited": True}
 
     voice = message.get("voice") or message.get("audio")
     if isinstance(voice, dict) and voice.get("file_id"):

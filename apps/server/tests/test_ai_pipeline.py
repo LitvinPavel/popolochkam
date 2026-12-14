@@ -3,14 +3,22 @@ import struct
 
 from app.auth import create_jwt_token, decode_jwt_token, hash_password, verify_password
 from app.services.ai_pipeline import (
+    DEFAULT_GIGACHAT_MAX_TOKENS,
+    DEFAULT_GIGACHAT_TEMPERATURE,
+    MAX_CUSTOM_INSTRUCTIONS_CHARS,
+    MAX_EXISTING_TAGS_IN_PROMPT,
+    MAX_TRANSCRIPT_CHARS,
     SYSTEM_PROMPT,
     YANDEX_PCM_BYTES_PER_SEC,
+    _build_system_prompt,
     _build_text_prompt,
+    _compact_existing_tags,
     _guess_audio_mime,
     _normalize_due_at,
     _normalize_structured_payload,
     _split_pcm_chunks,
 )
+from app.services.rate_limit import SlidingWindowRateLimiter
 from app.worker import _merge_dict_items
 
 
@@ -122,3 +130,32 @@ def test_merge_dict_items_deduplicates_action_items():
     assert len(merged) == 2
     assert merged[0]["done"] is True
     assert merged[1]["text"] == "Купить хлеб"
+
+
+def test_gigachat_limits_and_prompt_bounds():
+    assert 600 <= DEFAULT_GIGACHAT_MAX_TOKENS <= 800
+    assert 0.0 <= DEFAULT_GIGACHAT_TEMPERATURE <= 0.2
+
+    many_tags = [f"#Tag{i}" for i in range(35)] + ["tag0", "  "]
+    compact = _compact_existing_tags(many_tags)
+    assert len(compact) == MAX_EXISTING_TAGS_IN_PROMPT
+    assert compact[0] == "tag0"
+    assert compact[-1] == f"tag{MAX_EXISTING_TAGS_IN_PROMPT - 1}"
+
+    long_transcript = "а" * (MAX_TRANSCRIPT_CHARS + 500)
+    prompt = _build_text_prompt(long_transcript, existing_tags=many_tags)
+    assert "tag20" not in prompt
+    assert "[текст сокращён для лимита токенов]" in prompt
+
+    long_instructions = "б" * (MAX_CUSTOM_INSTRUCTIONS_CHARS + 300)
+    sys_prompt = _build_system_prompt(long_instructions)
+    assert len(sys_prompt) < len(SYSTEM_PROMPT) + MAX_CUSTOM_INSTRUCTIONS_CHARS + 300
+
+
+def test_sliding_window_rate_limiter():
+    limiter = SlidingWindowRateLimiter(max_requests=2, window_seconds=60)
+    assert limiter.allow("user-1", now=100.0) is True
+    assert limiter.allow("user-1", now=110.0) is True
+    assert limiter.allow("user-1", now=120.0) is False
+    assert limiter.allow("user-2", now=120.0) is True
+    assert limiter.allow("user-1", now=161.0) is True
