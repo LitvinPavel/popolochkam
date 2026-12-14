@@ -56,30 +56,33 @@ export function hashStringToPositiveInt32(value: string): number {
   return positive === 0 ? 1 : positive
 }
 
-async function resolveLocalNotificationsPlugin(): Promise<CapacitorLocalNotificationsPlugin | null> {
-  if (!isNativeCapacitorPlatform()) return null
+async function resolveLocalNotificationsPlugin(): Promise<{
+  plugin: CapacitorLocalNotificationsPlugin | null
+}> {
+  if (!isNativeCapacitorPlatform()) return { plugin: null }
+
+  if (typeof window !== 'undefined') {
+    const winPlugin = (window as CapacitorWindow).Capacitor?.Plugins?.LocalNotifications as
+      | CapacitorLocalNotificationsPlugin
+      | undefined
+    if (winPlugin) return { plugin: winPlugin }
+  }
+
   try {
     const mod = (await import(/* @vite-ignore */ '@capacitor/local-notifications')) as {
       LocalNotifications?: CapacitorLocalNotificationsPlugin
     }
-    if (mod?.LocalNotifications) return mod.LocalNotifications
+    if (mod?.LocalNotifications) return { plugin: mod.LocalNotifications }
   } catch {
-    // fallback to window.Capacitor.Plugins
+    // ignore missing module in web-only builds
   }
 
-  if (typeof window !== 'undefined') {
-    const plugin = (window as CapacitorWindow).Capacitor?.Plugins?.LocalNotifications as
-      | CapacitorLocalNotificationsPlugin
-      | undefined
-    if (plugin) return plugin
-  }
-
-  return null
+  return { plugin: null }
 }
 
 async function ensureCapacitorClickListener(): Promise<void> {
   if (clickListenerRegistered) return
-  const plugin = await resolveLocalNotificationsPlugin()
+  const { plugin } = await resolveLocalNotificationsPlugin()
   if (!plugin || typeof plugin.addListener !== 'function') return
 
   clickListenerRegistered = true
@@ -126,7 +129,7 @@ function mapCapacitorPermission(display: string | undefined): SystemNotification
 
 export async function getSystemNotificationPermission(): Promise<SystemNotificationPermission> {
   if (isNativeCapacitorPlatform()) {
-    const plugin = await resolveLocalNotificationsPlugin()
+    const { plugin } = await resolveLocalNotificationsPlugin()
     if (!plugin) return 'unsupported'
     try {
       const res = await plugin.checkPermissions()
@@ -147,7 +150,7 @@ export async function getSystemNotificationPermission(): Promise<SystemNotificat
 
 export async function requestSystemNotificationPermission(): Promise<SystemNotificationPermission> {
   if (isNativeCapacitorPlatform()) {
-    const plugin = await resolveLocalNotificationsPlugin()
+    const { plugin } = await resolveLocalNotificationsPlugin()
     if (!plugin) return 'unsupported'
     try {
       const res = await plugin.requestPermissions()
@@ -197,7 +200,7 @@ export async function dispatchSystemNotification(
   const route = payload.route ?? '/notifications'
 
   if (isNativeCapacitorPlatform()) {
-    const plugin = await resolveLocalNotificationsPlugin()
+    const { plugin } = await resolveLocalNotificationsPlugin()
     if (!plugin) return false
     try {
       await ensureCapacitorClickListener()

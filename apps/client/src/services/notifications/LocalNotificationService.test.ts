@@ -9,26 +9,55 @@ import {
   setSystemNotificationsEnabled
 } from './LocalNotificationService'
 
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>()
+  return {
+    get length() {
+      return store.size
+    },
+    clear() {
+      store.clear()
+    },
+    getItem(key: string) {
+      return store.get(key) ?? null
+    },
+    key(index: number) {
+      return [...store.keys()][index] ?? null
+    },
+    removeItem(key: string) {
+      store.delete(key)
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value))
+    }
+  }
+}
+
 describe('LocalNotificationService', () => {
   const originalNotification = globalThis.Notification
-  const originalCapacitor = (globalThis as Record<string, unknown>).Capacitor
+  const originalLocalStorage = globalThis.localStorage
+  const originalWindow = (globalThis as Record<string, unknown>).window
 
   beforeEach(() => {
-    localStorage.clear()
+    const storage = createMemoryStorage()
+    vi.stubGlobal('localStorage', storage)
+    if (typeof originalWindow === 'undefined') {
+      vi.stubGlobal('window', globalThis)
+    }
     vi.restoreAllMocks()
   })
 
   afterEach(() => {
+    vi.unstubAllGlobals()
     if (originalNotification) {
       globalThis.Notification = originalNotification
     } else {
       delete (globalThis as Record<string, unknown>).Notification
     }
-    if (originalCapacitor !== undefined) {
-      ;(globalThis as Record<string, unknown>).Capacitor = originalCapacitor
-    } else {
-      delete (globalThis as Record<string, unknown>).Capacitor
+    if (originalLocalStorage) {
+      globalThis.localStorage = originalLocalStorage
     }
+    delete (globalThis as Record<string, unknown>).Capacitor
   })
 
   it('persists notification enabled preference', () => {
@@ -73,7 +102,7 @@ describe('LocalNotificationService', () => {
     ;(ctorSpy as unknown as { requestPermission: () => Promise<string> }).requestPermission =
       vi.fn().mockResolvedValue('granted')
 
-    globalThis.Notification = ctorSpy as unknown as typeof Notification
+    vi.stubGlobal('Notification', ctorSpy)
 
     expect(await getSystemNotificationPermission()).toBe('granted')
     expect(await requestSystemNotificationPermission()).toBe('granted')
@@ -93,7 +122,7 @@ describe('LocalNotificationService', () => {
   it('skips dispatch when disabled by user', async () => {
     const ctorSpy = vi.fn()
     ;(ctorSpy as unknown as { permission: string }).permission = 'granted'
-    globalThis.Notification = ctorSpy as unknown as typeof Notification
+    vi.stubGlobal('Notification', ctorSpy)
 
     setSystemNotificationsEnabled(false)
     const sent = await dispatchSystemNotification({
@@ -110,7 +139,7 @@ describe('LocalNotificationService', () => {
     const checkSpy = vi.fn().mockResolvedValue({ display: 'granted' })
     const addListenerSpy = vi.fn().mockResolvedValue({ remove: vi.fn() })
 
-    ;(globalThis as Record<string, unknown>).Capacitor = {
+    vi.stubGlobal('Capacitor', {
       isNativePlatform: () => true,
       Plugins: {
         LocalNotifications: {
@@ -120,7 +149,7 @@ describe('LocalNotificationService', () => {
           addListener: addListenerSpy
         }
       }
-    }
+    })
 
     const sent = await dispatchSystemNotification({
       id: 'cap-1',
