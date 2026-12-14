@@ -211,7 +211,7 @@ async def create_audio_note(
     if IS_SYNC_AI or not auto_structure:
         note = await transcribe_note(db, note, audio_bytes=content, audio_mime=file.content_type)
         if auto_structure and note.status == NoteStatus.transcribed.value:
-            note = await structure_note(db, note, allow_merge=True)
+            note = await structure_note(db, note, allow_merge=True, user_timezone=request.headers.get("X-Timezone"))
     return await _single_note_schema(db, note)
 
 
@@ -266,7 +266,7 @@ async def create_text_note(
         raise
     await db.refresh(note)
     if IS_SYNC_AI:
-        note = await structure_note(db, note, allow_merge=True)
+        note = await structure_note(db, note, allow_merge=True, user_timezone=request.headers.get("X-Timezone"))
     return await _single_note_schema(db, note)
 
 
@@ -318,7 +318,7 @@ async def structure_existing_note(
     await db.commit()
     await db.refresh(note)
 
-    note = await structure_note(db, note, allow_merge=True)
+    note = await structure_note(db, note, allow_merge=True, user_timezone=request.headers.get("X-Timezone"))
     return await _single_note_schema(db, note)
 
 
@@ -359,6 +359,7 @@ async def append_to_note(
         note.tags or [],
         custom_instructions=custom_instructions,
         dynamic_context=dynamic_context,
+        user_timezone=request.headers.get("X-Timezone"),
     )
 
     note = await get_accessible_note(db, note_id, current_user.user_id, for_update=True)
@@ -915,7 +916,7 @@ async def reprocess_note(
     await db.commit()
     await db.refresh(note)
     if IS_SYNC_AI:
-        note = await structure_note(db, note, allow_merge=False)
+        note = await structure_note(db, note, allow_merge=False, user_timezone=request.headers.get("X-Timezone"))
     return await _single_note_schema(db, note)
 
 

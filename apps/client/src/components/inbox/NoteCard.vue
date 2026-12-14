@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { Calendar, CheckSquare, FileText, GitMerge, Lightbulb, Mic, Users } from 'lucide-vue-next'
 import type { Note } from '@/types/note'
-import { formatDuration, formatRecordedAt, noteKindLabel, resolveNoteKind, statusLabel } from '@/utils/formatters'
+import { formatDueAt, formatDuration, formatRecordedAt, isDueOverdue, noteKindLabel, resolveNoteKind, statusLabel } from '@/utils/formatters'
 
 interface Props {
   note: Note
@@ -33,7 +33,13 @@ const kindLabel = computed(() => noteKindLabel(noteKind.value))
 
 const formattedDueAt = computed(() => {
   if (!props.note.due_at) return null
-  return formatRecordedAt(props.note.due_at)
+  return formatDueAt(props.note.due_at) || formatRecordedAt(props.note.due_at)
+})
+
+const isOverdue = computed(() => {
+  if (!props.note.due_at) return false
+  if (totalTasks.value > 0 && allTasksDone.value) return false
+  return isDueOverdue(props.note.due_at)
 })
 
 const statusTone = computed(() => {
@@ -117,7 +123,7 @@ const statusTone = computed(() => {
         <span>Похожая заметка</span>
       </span>
 
-      <span v-if="formattedDueAt" class="due-pill" title="Срок / событие">
+      <span v-if="formattedDueAt" class="due-pill" :class="{ 'due-pill--overdue': isOverdue }" title="Срок / событие">
         <Calendar :size="12" />
         {{ formattedDueAt }}
       </span>
@@ -383,8 +389,17 @@ const statusTone = computed(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 0.75rem;
+  padding: 2px 7px;
+  border-radius: var(--radius-full);
+  background: var(--accent-primary-soft);
+  font-size: 0.74rem;
   color: var(--accent-primary-text);
-  font-weight: 500;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.due-pill--overdue {
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
 }
 </style>

@@ -41,15 +41,19 @@ import { useSpacesStore } from '@/stores/spacesStore'
 import type { ActionItem, Note, NoteActivityItem, NoteKind } from '@/types/note'
 import {
   downloadNoteIcs,
+  formatDueAt,
   formatDuration,
   formatRecordedAt,
+  fromDatetimeLocalValue,
   getNoteLifecycleStages,
+  isDueOverdue,
   NOTE_KIND_OPTIONS,
   noteListToClipboardText,
   noteToMarkdown,
   resolveNoteKind,
   sourceLabel,
-  statusLabel
+  statusLabel,
+  toDatetimeLocalValue
 } from '@/utils/formatters'
 
 interface Props {
@@ -108,6 +112,7 @@ const draftTitle = shallowRef('')
 const draftSummary = shallowRef('')
 const draftTagsInput = shallowRef('')
 const draftSpaceId = shallowRef<string | null>(null)
+const draftDueAt = shallowRef('')
 const draftActions = ref<ActionItem[]>([])
 
 let audioEl: HTMLAudioElement | null = null
@@ -274,6 +279,7 @@ function startEditing() {
   draftSummary.value = props.note.summary
   draftTagsInput.value = props.note.tags.join(', ')
   draftSpaceId.value = props.note.space_id ?? null
+  draftDueAt.value = toDatetimeLocalValue(props.note.due_at)
   draftActions.value = props.note.action_items.map((a) => ({ ...a }))
   isEditing.value = true
 }
@@ -319,6 +325,7 @@ function saveEdits() {
     summary: draftSummary.value.trim(),
     tags: [...new Set(tags)],
     action_items: actionItems,
+    due_at: fromDatetimeLocalValue(draftDueAt.value),
     ...(spacesStore.spaces.length > 0 ? { space_id: draftSpaceId.value } : {})
   })
   isEditing.value = false
@@ -555,6 +562,21 @@ function downloadMarkdown() {
           </select>
         </label>
 
+        <div class="edit-field">
+          <div class="edit-label-row">
+            <span class="edit-label">Срок / событие</span>
+            <button
+              v-if="draftDueAt"
+              type="button"
+              class="add-task-btn"
+              @click="draftDueAt = ''"
+            >
+              Очистить
+            </button>
+          </div>
+          <input v-model="draftDueAt" type="datetime-local" class="edit-input" />
+        </div>
+
         <label class="edit-field">
           <span class="edit-label">Теги (через запятую)</span>
           <input
@@ -620,7 +642,15 @@ function downloadMarkdown() {
       <!-- 2. Короткая выжимка, теги и аудиоплеер -->
       <p v-if="note.summary" class="detail-summary">{{ note.summary }}</p>
 
-      <div v-if="note.tags.length > 0" class="detail-tags">
+      <div v-if="note.tags.length > 0 || note.due_at" class="detail-tags">
+        <span
+          v-if="note.due_at"
+          class="due-badge"
+          :class="{ 'due-badge--overdue': isDueOverdue(note.due_at) && (totalTasks === 0 || doneTasks < totalTasks) }"
+        >
+          <Calendar :size="12" />
+          <span>{{ formatDueAt(note.due_at) || formatRecordedAt(note.due_at) }}</span>
+        </span>
         <span v-for="tag in note.tags" :key="tag" class="tag-pill">#{{ tag }}</span>
       </div>
 
@@ -1258,6 +1288,24 @@ function downloadMarkdown() {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.due-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: var(--radius-full);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+  font-size: 0.78rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.due-badge--overdue {
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
 }
 
 .tag-pill {

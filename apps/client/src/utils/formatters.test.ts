@@ -2,9 +2,13 @@ import { describe, expect, it } from 'vitest'
 import type { Note } from '@/types/note'
 import {
   buildNoteIcs,
+  formatDueAt,
+  fromDatetimeLocalValue,
   getNoteLifecycleStages,
+  isDueOverdue,
   noteListToClipboardText,
-  statusLabel
+  statusLabel,
+  toDatetimeLocalValue
 } from './formatters'
 
 function makeNote(overrides: Partial<Note> = {}): Note {
@@ -62,5 +66,24 @@ describe('quick action formatters', () => {
       'Готово'
     ])
     expect(failedStages.find((s) => s.key === 'transcribing')?.state).toBe('error')
+  })
+
+  it('formats due_at labels, detects overdue dates, and roundtrips datetime-local values', () => {
+    const now = new Date(2026, 11, 14, 10, 0, 0)
+    const today = new Date(2026, 11, 14, 15, 30, 0).toISOString()
+    const tomorrow = new Date(2026, 11, 15, 9, 0, 0).toISOString()
+    const yesterday = new Date(2026, 11, 13, 18, 0, 0).toISOString()
+
+    expect(formatDueAt(today, now)).toMatch(/^Сегодня, 15:30$/)
+    expect(formatDueAt(tomorrow, now)).toMatch(/^Завтра, 09:00$/)
+    expect(formatDueAt(yesterday, now)).toMatch(/^Вчера, 18:00$/)
+
+    expect(isDueOverdue(yesterday, now)).toBe(true)
+    expect(isDueOverdue(tomorrow, now)).toBe(false)
+
+    const localVal = toDatetimeLocalValue(today)
+    expect(localVal).toBe('2026-12-14T15:30')
+    expect(fromDatetimeLocalValue(localVal)).toBe(today)
+    expect(fromDatetimeLocalValue('')).toBeNull()
   })
 })

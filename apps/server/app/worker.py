@@ -300,6 +300,7 @@ async def structure_note(
     session: AsyncSession,
     note: Note,
     allow_merge: bool = True,
+    user_timezone: str | None = None,
 ) -> Note:
     """Step 2: Structure note.raw_transcript via Sber GigaChat-3-Ultra."""
     try:
@@ -333,6 +334,7 @@ async def structure_note(
             existing_notes=existing_notes,
             available_spaces=available_spaces,
             dynamic_context=dynamic_context,
+            user_timezone=user_timezone,
         )
 
         merge_candidate_id: UUID | None = None

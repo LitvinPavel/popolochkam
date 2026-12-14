@@ -3,6 +3,7 @@ import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Loader2, Users } from 'lucide-vue-next'
 import InboxFilters, {
+  type DueFilter,
   type KindFilter,
   type SyncStatusFilter,
   type TaskFilter
@@ -20,6 +21,7 @@ const spacesStore = useSpacesStore()
 
 const search = shallowRef('')
 const kindFilter = shallowRef<KindFilter>('all')
+const dueFilter = shallowRef<DueFilter>('all')
 const taskFilter = shallowRef<TaskFilter>('all')
 const syncFilter = shallowRef<SyncStatusFilter>('all')
 const tagFilter = shallowRef<string | null>(null)
@@ -34,6 +36,7 @@ const hasActiveFilters = computed(() =>
   Boolean(
     search.value.trim() ||
       kindFilter.value !== 'all' ||
+      dueFilter.value !== 'all' ||
       taskFilter.value !== 'all' ||
       syncFilter.value !== 'all' ||
       tagFilter.value ||
@@ -78,9 +81,18 @@ const failedCount = computed(
   () => spaceScopedNotes.value.filter((n) => n.status === 'failed').length
 )
 
+const withDueCount = computed(
+  () => spaceScopedNotes.value.filter((n) => Boolean(n.due_at)).length
+)
+
+const withoutDueCount = computed(
+  () => spaceScopedNotes.value.filter((n) => !n.due_at).length
+)
+
 function resetFilters() {
   search.value = ''
   kindFilter.value = 'all'
+  dueFilter.value = 'all'
   taskFilter.value = 'all'
   syncFilter.value = 'all'
   tagFilter.value = null
@@ -116,6 +128,12 @@ const filteredNotes = computed(() => {
   const ranks = semanticHitRanks.value
   const base = spaceScopedNotes.value.filter((note) => {
     if (kindFilter.value !== 'all' && resolveNoteKind(note) !== kindFilter.value) {
+      return false
+    }
+    if (dueFilter.value === 'with_due' && !note.due_at) {
+      return false
+    }
+    if (dueFilter.value === 'without_due' && note.due_at) {
       return false
     }
     if (taskFilter.value === 'in_progress') {
@@ -160,6 +178,13 @@ const filteredNotes = computed(() => {
       const ra = ranks.get(a.id) ?? Number.MAX_SAFE_INTEGER
       const rb = ranks.get(b.id) ?? Number.MAX_SAFE_INTEGER
       return ra - rb
+    })
+  }
+  if (dueFilter.value === 'with_due') {
+    return [...base].sort((a, b) => {
+      const ta = a.due_at ? new Date(a.due_at).getTime() : Number.MAX_SAFE_INTEGER
+      const tb = b.due_at ? new Date(b.due_at).getTime() : Number.MAX_SAFE_INTEGER
+      return ta - tb
     })
   }
   return base
@@ -293,10 +318,13 @@ function handleDelete(noteId: string) {
     <InboxFilters
       v-model:search="search"
       v-model:kind-filter="kindFilter"
+      v-model:due-filter="dueFilter"
       v-model:task-filter="taskFilter"
       v-model:sync-filter="syncFilter"
       v-model:tag-filter="tagFilter"
       :kind-counts="kindCounts"
+      :with-due-count="withDueCount"
+      :without-due-count="withoutDueCount"
       :available-tags="store.allTags"
       :in-progress-count="inProgressCount"
       :pending-count="pendingSyncCount"

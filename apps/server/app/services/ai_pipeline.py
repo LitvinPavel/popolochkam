@@ -12,6 +12,7 @@ import subprocess
 import time
 from typing import Any
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -302,25 +303,37 @@ def _format_dynamic_context_block(dynamic_context: list[dict[str, Any]] | None) 
     return "\n".join(lines) + "\n\n"
 
 
+def _resolve_current_time_str(user_timezone: str | None = None) -> str:
+    tz_name = (user_timezone or "").strip()
+    if tz_name:
+        try:
+            tz = ZoneInfo(tz_name)
+            return f"{datetime.now(tz).isoformat()} ({tz_name})"
+        except ZoneInfoNotFoundError:
+            pass
+    return f"{datetime.now(timezone.utc).isoformat()} (UTC)"
+
+
 def _build_text_prompt(
     transcript: str,
     existing_tags: list[str] | None = None,
     existing_notes: list[dict[str, Any]] | None = None,
     available_spaces: list[dict[str, Any]] | None = None,
     dynamic_context: list[dict[str, Any]] | None = None,
+    user_timezone: str | None = None,
 ) -> str:
     tags_hint = f"Текущие теги пользователя: {', '.join(existing_tags)}.\n" if existing_tags else ""
     existing_block = _format_existing_notes_block(existing_notes)
     spaces_block = _format_available_spaces_block(available_spaces)
     dynamic_block = _format_dynamic_context_block(dynamic_context)
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_str = _resolve_current_time_str(user_timezone)
     space_field_line = (
         '- "target_space_id": UUID подходящего общего пространства из [AVAILABLE_SPACES], иначе null\n'
         if available_spaces
         else ""
     )
     return (
-        f"[CURRENT_TIME]\n{now_iso}\n\n"
+        f"[CURRENT_TIME]\n{now_str}\n\n"
         f"{dynamic_block}"
         f"{spaces_block}"
         f"{existing_block}"
@@ -332,7 +345,7 @@ def _build_text_prompt(
         '- "title": короткий заголовок до 60 символов от лица автора заметки\n'
         '- "summary": ёмкое резюме сути (1-3 предложения) от лица автора (без «У пользователя...»)\n'
         '- "action_items": массив строк с конкретными следующими шагами/пунктами списка (пустой массив, если нет)\n'
-        '- "due_at": ISO 8601 дата и время события/напоминания, если указано явно (не выдумывай из «скоро»/«потом»/«на следующей неделе»), иначе null\n'
+        '- "due_at": ISO 8601 дата и время события/напоминания с часовым поясом из [CURRENT_TIME], если указано явно (не выдумывай из «скоро»/«потом»/«на следующей неделе»), иначе null\n'
         '- "tags": 1-4 коротких тега в нижнем регистре без # (например: ["работа", "идея", "дом", "покупки", "разработка"])\n'
         '- "kind": одно из 4 значений: "task" (задача), "idea" (идея), "event" (событие), "note" (заметка)\n'
         '- "ambiguity_note": короткий уточняющий вопрос на русском, если заметка неоднозначна или неполна, иначе null\n\n'
@@ -747,6 +760,7 @@ async def structure_text_with_ai(
     existing_notes: list[dict[str, Any]] | None = None,
     available_spaces: list[dict[str, Any]] | None = None,
     dynamic_context: list[dict[str, Any]] | None = None,
+    user_timezone: str | None = None,
 ) -> dict[str, Any]:
     auth_key = (
         os.getenv("GIGACHAT_AUTH_KEY")
@@ -764,6 +778,7 @@ async def structure_text_with_ai(
         existing_notes=existing_notes,
         available_spaces=available_spaces,
         dynamic_context=dynamic_context,
+        user_timezone=user_timezone,
     )
     try:
         raw = await _call_gigachat_json(
@@ -802,6 +817,7 @@ async def process_audio_with_ai(
     existing_tags: list[str] | None = None,
     custom_instructions: str | None = None,
     existing_notes: list[dict[str, Any]] | None = None,
+    user_timezone: str | None = None,
 ) -> dict[str, Any]:
     transcript = await transcribe_audio_with_ai(
         audio_bytes=audio_bytes,
@@ -813,4 +829,5 @@ async def process_audio_with_ai(
         existing_tags=existing_tags,
         custom_instructions=custom_instructions,
         existing_notes=existing_notes,
+        user_timezone=user_timezone,
     )

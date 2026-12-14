@@ -193,6 +193,15 @@ export class ApiSyncTransport implements SyncTransport {
     }
   }
 
+  private getClientTimezone(): string | null {
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
+      return tz && tz.trim() ? tz.trim() : null
+    } catch {
+      return null
+    }
+  }
+
   private async requestJson<T>(
     path: string,
     init: RequestInit = {},
@@ -203,6 +212,10 @@ export class ApiSyncTransport implements SyncTransport {
     const headers = new Headers(init.headers)
     for (const [k, v] of Object.entries(await this.getAuthHeaders(false))) {
       headers.set(k, v)
+    }
+    const tz = this.getClientTimezone()
+    if (tz && !headers.has('X-Timezone')) {
+      headers.set('X-Timezone', tz)
     }
 
     let response = await this.fetchWithTimeout(url, { ...init, headers }, timeoutMs)

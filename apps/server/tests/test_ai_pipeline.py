@@ -71,8 +71,10 @@ def test_build_text_prompt_includes_existing_notes_and_current_time():
                 "date": "2026-12-01",
             }
         ],
+        user_timezone="Europe/Moscow",
     )
     assert "[CURRENT_TIME]" in prompt
+    assert "(Europe/Moscow)" in prompt
     assert "[EXISTING_NOTES]" in prompt
     assert target_id in prompt
     assert "Список покупок" in prompt

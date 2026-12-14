@@ -15,6 +15,7 @@ import type { NoteKind, Space } from '@/types/note'
 import { NOTE_KIND_OPTIONS } from '@/utils/formatters'
 
 export type KindFilter = 'all' | NoteKind
+export type DueFilter = 'all' | 'with_due' | 'without_due'
 export type TaskFilter = 'all' | 'in_progress' | 'done'
 export type SyncStatusFilter = 'all' | 'pending' | 'failed'
 
@@ -22,6 +23,9 @@ interface Props {
   search: string
   kindFilter?: KindFilter
   kindCounts?: Partial<Record<NoteKind, number>>
+  dueFilter?: DueFilter
+  withDueCount?: number
+  withoutDueCount?: number
   taskFilter: TaskFilter
   syncFilter: SyncStatusFilter
   tagFilter: string | null
@@ -36,6 +40,7 @@ interface Props {
 interface Emits {
   'update:search': [value: string]
   'update:kindFilter': [value: KindFilter]
+  'update:dueFilter': [value: DueFilter]
   'update:taskFilter': [value: TaskFilter]
   'update:syncFilter': [value: SyncStatusFilter]
   'update:tagFilter': [value: string | null]
@@ -45,6 +50,9 @@ interface Emits {
 const props = withDefaults(defineProps<Props>(), {
   kindFilter: 'all',
   kindCounts: () => ({}),
+  dueFilter: 'all',
+  withDueCount: 0,
+  withoutDueCount: 0,
   spaceFilter: 'all',
   spaces: () => [],
   inProgressCount: 0,
@@ -151,6 +159,38 @@ function resetPanelFilters() {
           <span v-if="(kindCounts[opt.id] ?? 0) > 0" class="kind-count">
             {{ kindCounts[opt.id] }}
           </span>
+        </button>
+      </div>
+    </div>
+
+    <div class="scroll-fade-wrap">
+      <div class="chip-row chip-row--due" role="group" aria-label="Фильтр по сроку">
+        <button
+          type="button"
+          class="filter-chip"
+          :class="{ 'filter-chip--active': dueFilter === 'all' }"
+          @click="emit('update:dueFilter', 'all')"
+        >
+          Все по сроку
+        </button>
+        <button
+          type="button"
+          class="filter-chip filter-chip--kind"
+          :class="{ 'filter-chip--active': dueFilter === 'with_due' }"
+          @click="emit('update:dueFilter', dueFilter === 'with_due' ? 'all' : 'with_due')"
+        >
+          <Calendar :size="12" />
+          <span>Со сроком</span>
+          <span v-if="withDueCount > 0" class="kind-count">{{ withDueCount }}</span>
+        </button>
+        <button
+          type="button"
+          class="filter-chip filter-chip--kind"
+          :class="{ 'filter-chip--active': dueFilter === 'without_due' }"
+          @click="emit('update:dueFilter', dueFilter === 'without_due' ? 'all' : 'without_due')"
+        >
+          <span>Без срока</span>
+          <span v-if="withoutDueCount > 0" class="kind-count">{{ withoutDueCount }}</span>
         </button>
       </div>
     </div>
