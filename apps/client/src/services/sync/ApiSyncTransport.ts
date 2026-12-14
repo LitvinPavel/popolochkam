@@ -383,6 +383,22 @@ export class ApiSyncTransport implements SyncTransport {
     })
   }
 
+  async confirmNoteMerge(noteId: string, targetNoteId?: string): Promise<Note> {
+    return this.requestJson<Note>(`/notes/${encodeURIComponent(noteId)}/merge/confirm`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(targetNoteId ? { target_note_id: targetNoteId } : {})
+    })
+  }
+
+  async dismissNoteMerge(noteId: string): Promise<Note> {
+    return this.requestJson<Note>(`/notes/${encodeURIComponent(noteId)}/merge/dismiss`, {
+      method: 'POST'
+    })
+  }
+
   async transcribeNote(
     noteId: string,
     blob?: Blob | null,

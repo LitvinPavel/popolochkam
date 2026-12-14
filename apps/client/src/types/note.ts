@@ -27,6 +27,16 @@ export interface AiQuestion {
   resolved: boolean
 }
 
+export interface MergeCandidatePreview {
+  id: string
+  title: string
+  summary: string
+  recorded_at: string
+  tags: string[]
+  action_items: ActionItem[]
+  raw_transcript?: string | null
+}
+
 export interface Note {
   id: string
   client_id: string
@@ -41,6 +51,8 @@ export interface Note {
   ai_questions?: AiQuestion[]
   tags: string[]
   kind?: NoteKind
+  merge_candidate_note_id?: string | null
+  merge_candidate?: MergeCandidatePreview | null
   status: NoteStatus
   due_at?: string | null
   space_id?: string | null

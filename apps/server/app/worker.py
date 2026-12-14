@@ -335,6 +335,7 @@ async def structure_note(
             dynamic_context=dynamic_context,
         )
 
+        merge_candidate_id: UUID | None = None
         if allow_merge:
             target_note = await _find_merge_target(
                 session,
@@ -342,9 +343,7 @@ async def structure_note(
                 ai_result.get("target_note_id"),
             )
             if target_note is not None:
-                merged_note = await _merge_into_target_note(session, note, target_note, ai_result)
-                await extract_and_update_user_context(session, merged_note, actor_id)
-                return merged_note
+                merge_candidate_id = target_note.id
 
         routed_space_id = ai_result.get("target_space_id")
         if note.space_id is None and routed_space_id:
@@ -358,6 +357,7 @@ async def structure_note(
         note.ai_questions = ai_result.get("ai_questions") or []
         note.tags = ai_result["tags"]
         note.kind = ai_result.get("kind") or "note"
+        note.merge_candidate_note_id = merge_candidate_id
         note.due_at = ai_result.get("due_at")
         note.updated_by = actor_id
         note.status = NoteStatus.structured.value

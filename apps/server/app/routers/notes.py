@@ -27,6 +27,7 @@ from ..schemas import (
     ActionToggleRequest,
     NoteActivityRead,
     NoteCreateText,
+    NoteMergeConfirmRequest,
     NoteRead,
     NoteReprocessRequest,
     NotesAskRequest,
@@ -62,6 +63,7 @@ from ..services.spaces_service import (
 from ..worker import (
     _load_custom_instructions,
     _merge_dict_items,
+    _merge_into_target_note,
     _merge_tags,
     _stamp_action_items,
     structure_note,
@@ -836,6 +838,62 @@ async def update_note(
     await db.refresh(note)
     if "title" in update_data or "summary" in update_data:
         await extract_and_update_user_context(db, note, current_user.user_id)
+    return await _single_note_schema(db, note)
+
+
+@router.post("/{note_id}/merge/confirm", response_model=NoteRead)
+async def confirm_note_merge(
+    note_id: UUID,
+    payload: NoteMergeConfirmRequest | None = Body(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
+):
+    note = await get_accessible_note(db, note_id, current_user.user_id, for_update=True)
+    target_id = (
+        payload.target_note_id
+        if payload and payload.target_note_id
+        else note.merge_candidate_note_id
+    )
+    if not target_id:
+        raise HTTPException(status_code=422, detail="Нет заметки-кандидата для объединения")
+    if target_id == note.id:
+        raise HTTPException(status_code=422, detail="Нельзя объединить заметку саму с собой")
+
+    target_note = await get_accessible_note(db, target_id, current_user.user_id, for_update=True)
+    merged = await _merge_into_target_note(
+        db,
+        note,
+        target_note,
+        {
+            "raw_transcript": note.raw_transcript,
+            "summary": note.summary,
+            "action_items": note.action_items or [],
+            "tags": note.tags or [],
+            "due_at": note.due_at,
+        },
+    )
+    await extract_and_update_user_context(db, merged, current_user.user_id)
+    return await _single_note_schema(db, merged)
+
+
+@router.post("/{note_id}/merge/dismiss", response_model=NoteRead)
+async def dismiss_note_merge(
+    note_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: AuthUser = Depends(get_current_user),
+):
+    note = await get_accessible_note(db, note_id, current_user.user_id, for_update=True)
+    note.merge_candidate_note_id = None
+    note.updated_by = current_user.user_id
+    record_note_activity(
+        db,
+        note.id,
+        current_user.user_id,
+        "merge_dismissed",
+        details=note.title or "",
+    )
+    await db.commit()
+    await db.refresh(note)
     return await _single_note_schema(db, note)
 
 

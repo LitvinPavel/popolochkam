@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Note, NoteActivity, Space, SpaceMember, User
-from ..schemas import ActionItemSchema, NoteRead
+from ..schemas import ActionItemSchema, MergeCandidatePreview, NoteRead
 
 
 def format_user_label(email: str | None, user_id: str | None) -> str:
@@ -175,6 +175,18 @@ async def enrich_notes_to_schemas(db: AsyncSession, notes: list[Note]) -> list[N
 
     labels = await resolve_user_labels(db, _collect_note_user_ids(notes))
 
+    candidate_ids = {
+        n.merge_candidate_note_id
+        for n in notes
+        if getattr(n, "merge_candidate_note_id", None) is not None
+    }
+    candidates_by_id: dict[UUID, Note] = {}
+    if candidate_ids:
+        cand_rows = (
+            await db.execute(select(Note).where(Note.id.in_(candidate_ids)))
+        ).scalars().all()
+        candidates_by_id = {c.id: c for c in cand_rows}
+
     schemas: list[NoteRead] = []
     for note in notes:
         created_by = note.created_by or note.user_id
@@ -234,6 +246,32 @@ async def enrich_notes_to_schemas(db: AsyncSession, notes: list[Note]) -> list[N
                 ai_questions=note.ai_questions or [],
                 tags=note.tags or [],
                 kind=resolved_kind,
+                merge_candidate_note_id=(
+                    note.merge_candidate_note_id
+                    if note.merge_candidate_note_id in candidates_by_id
+                    else None
+                ),
+                merge_candidate=(
+                    MergeCandidatePreview(
+                        id=candidates_by_id[note.merge_candidate_note_id].id,
+                        title=candidates_by_id[note.merge_candidate_note_id].title or "Заметка",
+                        summary=candidates_by_id[note.merge_candidate_note_id].summary or "",
+                        recorded_at=candidates_by_id[note.merge_candidate_note_id].recorded_at,
+                        tags=candidates_by_id[note.merge_candidate_note_id].tags or [],
+                        action_items=[
+                            ActionItemSchema(
+                                id=str(a.get("id") or ""),
+                                text=str(a.get("text") or ""),
+                                done=bool(a.get("done", False)),
+                            )
+                            for a in (candidates_by_id[note.merge_candidate_note_id].action_items or [])
+                            if isinstance(a, dict)
+                        ],
+                        raw_transcript=candidates_by_id[note.merge_candidate_note_id].raw_transcript,
+                    )
+                    if note.merge_candidate_note_id in candidates_by_id
+                    else None
+                ),
                 status=note.status,
                 due_at=note.due_at,
                 space_id=note.space_id,

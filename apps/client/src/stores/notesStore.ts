@@ -881,6 +881,86 @@ export const useNotesStore = defineStore('notes', () => {
     await transcribeNote(noteId)
   }
 
+  async function confirmNoteMerge(noteId: string): Promise<Note | null> {
+    const note = notes.value.find((n) => n.id === noteId)
+    if (!note) return null
+
+    if (apiTransport && !isOffline.value && !note.id.startsWith('local-')) {
+      try {
+        const merged = await apiTransport.confirmNoteMerge(note.id)
+        const remaining = notes.value.filter(
+          (n) => n.id !== note.id && n.id !== merged.id && n.client_id !== merged.client_id
+        )
+        notes.value = dedupeNotes([merged, ...remaining])
+        await storage.deleteCachedNote(note.id)
+        await storage.upsertCachedNote(merged)
+        await storage.deleteLocalAudio(note.client_id)
+        toast.success('Заметки объединены')
+        return merged
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Не удалось объединить заметки')
+        return null
+      }
+    }
+
+    const targetId = note.merge_candidate_note_id
+    const target = targetId ? notes.value.find((n) => n.id === targetId) : undefined
+    if (!target) {
+      toast.error('Исходная заметка не найдена')
+      return null
+    }
+
+    if (note.summary && !target.summary.includes(note.summary)) {
+      target.summary = target.summary ? `${target.summary}\n${note.summary}` : note.summary
+    }
+    if (note.raw_transcript) {
+      target.raw_transcript = target.raw_transcript
+        ? `${target.raw_transcript}\n\n${note.raw_transcript}`
+        : note.raw_transcript
+    }
+    const existingTexts = new Set(target.action_items.map((a) => a.text.trim().toLowerCase()))
+    for (const item of note.action_items) {
+      if (!existingTexts.has(item.text.trim().toLowerCase())) {
+        target.action_items.push({ ...item })
+        existingTexts.add(item.text.trim().toLowerCase())
+      }
+    }
+    target.tags = [...new Set([...target.tags, ...note.tags])].slice(0, 8)
+    target.updated_at = new Date().toISOString()
+    notes.value = notes.value.filter((n) => n.id !== note.id)
+    await storage.deleteCachedNote(note.id)
+    await storage.upsertCachedNote(target)
+    toast.success('Заметки объединены')
+    return target
+  }
+
+  async function dismissNoteMerge(noteId: string): Promise<void> {
+    const note = notes.value.find((n) => n.id === noteId)
+    if (!note) return
+
+    if (apiTransport && !isOffline.value && !note.id.startsWith('local-')) {
+      try {
+        const updated = await apiTransport.dismissNoteMerge(note.id)
+        const idx = notes.value.findIndex((n) => n.id === note.id)
+        if (idx !== -1) {
+          notes.value[idx] = updated
+        }
+        await storage.upsertCachedNote(updated)
+        toast.info('Заметка сохранена отдельно', 2000)
+        return
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Не удалось отклонить слияние')
+        return
+      }
+    }
+
+    note.merge_candidate_note_id = null
+    note.merge_candidate = null
+    note.updated_at = new Date().toISOString()
+    await storage.upsertCachedNote(note)
+    toast.info('Заметка сохранена отдельно', 2000)
+  }
+
   async function deleteNote(noteId: string): Promise<void> {
     const note = notes.value.find((n) => n.id === noteId)
     delete processingSteps.value[noteId]
@@ -1157,6 +1237,8 @@ export const useNotesStore = defineStore('notes', () => {
     transcribeNote,
     structureNote,
     reprocessNote,
+    confirmNoteMerge,
+    dismissNoteMerge,
     deleteNote,
     searchNotesSemantic,
     askKnowledgeBase,

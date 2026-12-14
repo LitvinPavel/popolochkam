@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Calendar, CheckSquare, FileText, Lightbulb, Mic, Users } from 'lucide-vue-next'
+import { Calendar, CheckSquare, FileText, GitMerge, Lightbulb, Mic, Users } from 'lucide-vue-next'
 import type { Note } from '@/types/note'
 import { formatDuration, formatRecordedAt, noteKindLabel, resolveNoteKind, statusLabel } from '@/utils/formatters'
 
@@ -111,6 +111,11 @@ const statusTone = computed(() => {
           +{{ note.tags.length - 4 }}
         </span>
       </div>
+
+      <span v-if="note.merge_candidate_note_id" class="merge-pill" title="Найдена похожая заметка">
+        <GitMerge :size="11" />
+        <span>Похожая заметка</span>
+      </span>
 
       <span v-if="formattedDueAt" class="due-pill" title="Срок / событие">
         <Calendar :size="12" />
@@ -357,6 +362,20 @@ const statusTone = computed(() => {
 
 .tag-pill--more {
   color: var(--text-muted);
+}
+
+.merge-pill {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--radius-full);
+  background: var(--status-warning-soft);
+  color: var(--status-warning);
+  font-size: 0.71rem;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .due-pill {

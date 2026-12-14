@@ -83,6 +83,13 @@ async def ensure_schema_initialized(force: bool = False) -> None:
             await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_due_at ON notes (due_at)"))
             await conn.execute(text("ALTER TABLE notes ADD COLUMN IF NOT EXISTS kind VARCHAR(16) NOT NULL DEFAULT 'note'"))
             await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_kind ON notes (kind)"))
+            await conn.execute(text("ALTER TABLE notes ADD COLUMN IF NOT EXISTS merge_candidate_note_id UUID"))
+            await conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_notes_merge_candidate_note_id "
+                    "ON notes (merge_candidate_note_id)"
+                )
+            )
             await conn.execute(text("ALTER TABLE notes ADD COLUMN IF NOT EXISTS space_id UUID"))
             await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_space_id ON notes (space_id)"))
             await conn.execute(text("ALTER TABLE notes ADD COLUMN IF NOT EXISTS created_by VARCHAR(64)"))

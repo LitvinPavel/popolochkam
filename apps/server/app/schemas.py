@@ -67,6 +67,8 @@ class NoteRead(BaseModel):
     ai_questions: list[AiQuestionSchema] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
     kind: NoteKind = "note"
+    merge_candidate_note_id: Optional[UUID] = None
+    merge_candidate: Optional["MergeCandidatePreview"] = None
     status: str
     due_at: Optional[datetime] = None
     space_id: Optional[UUID] = None
@@ -88,6 +90,20 @@ class NoteUpdate(BaseModel):
     kind: Optional[NoteKind] = None
     due_at: Optional[datetime] = None
     space_id: Optional[UUID] = None
+
+
+class MergeCandidatePreview(BaseModel):
+    id: UUID
+    title: str
+    summary: str = ""
+    recorded_at: datetime
+    tags: list[str] = Field(default_factory=list)
+    action_items: list[ActionItemSchema] = Field(default_factory=list)
+    raw_transcript: Optional[str] = None
+
+
+class NoteMergeConfirmRequest(BaseModel):
+    target_note_id: Optional[UUID] = None
 
 
 class NoteReprocessRequest(BaseModel):

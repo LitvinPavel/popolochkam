@@ -13,6 +13,7 @@ import {
   Download,
   FileText,
   GitBranch,
+  GitMerge,
   History,
   Lightbulb,
   ListChecks,
@@ -84,6 +85,8 @@ const appendRecorder = useRecorder()
 
 const showSecondary = shallowRef(false)
 const showTranscript = shallowRef(false)
+const showMergeComparison = shallowRef(false)
+const mergeBusy = shallowRef(false)
 const showActivity = shallowRef(false)
 const activityLoading = shallowRef(false)
 const activityItems = ref<NoteActivityItem[]>([])
@@ -147,6 +150,31 @@ const activeKind = computed<NoteKind>(() => resolveNoteKind(props.note))
 function setNoteKind(kind: NoteKind) {
   if (activeKind.value === kind) return
   emit('updateNote', props.note.id, { kind })
+}
+
+async function handleConfirmMerge() {
+  if (mergeBusy.value) return
+  mergeBusy.value = true
+  try {
+    const merged = await notesStore.confirmNoteMerge(props.note.id)
+    if (merged) {
+      showMergeComparison.value = false
+      emit('selectNote', merged.id)
+    }
+  } finally {
+    mergeBusy.value = false
+  }
+}
+
+async function handleDismissMerge() {
+  if (mergeBusy.value) return
+  mergeBusy.value = true
+  try {
+    await notesStore.dismissNoteMerge(props.note.id)
+    showMergeComparison.value = false
+  } finally {
+    mergeBusy.value = false
+  }
 }
 
 const unresolvedQuestions = computed(() =>
@@ -217,6 +245,8 @@ watch(
     clearDeleteConfirm()
     showSecondary.value = false
     showTranscript.value = false
+    showMergeComparison.value = false
+    mergeBusy.value = false
     showActivity.value = false
     activityItems.value = []
     relatedNotes.value = []
@@ -615,6 +645,78 @@ function downloadMarkdown() {
         </button>
       </div>
     </template>
+
+    <div
+      v-if="!isEditing && (note.merge_candidate || note.merge_candidate_note_id)"
+      class="merge-suggestion-banner"
+      role="region"
+      aria-label="Предложение объединить заметки"
+    >
+      <div class="merge-suggestion-head">
+        <GitMerge :size="16" />
+        <span>
+          Найдена похожая заметка:
+          <strong>{{ note.merge_candidate?.title || 'Существующая запись' }}</strong>
+        </span>
+      </div>
+      <div class="merge-suggestion-actions">
+        <button
+          type="button"
+          class="merge-btn merge-btn--primary"
+          :disabled="mergeBusy || isBusy"
+          @click="handleConfirmMerge"
+        >
+          <Loader2 v-if="mergeBusy" :size="13" class="spin-icon" />
+          <span>Объединить</span>
+        </button>
+        <button
+          type="button"
+          class="merge-btn"
+          :disabled="mergeBusy || isBusy"
+          @click="handleDismissMerge"
+        >
+          Сохранить отдельно
+        </button>
+        <button
+          v-if="note.merge_candidate"
+          type="button"
+          class="merge-btn merge-btn--ghost"
+          @click="showMergeComparison = !showMergeComparison"
+        >
+          {{ showMergeComparison ? 'Скрыть сравнение' : 'Посмотреть сравнение' }}
+        </button>
+      </div>
+
+      <div v-if="showMergeComparison && note.merge_candidate" class="merge-compare-grid">
+        <div class="merge-compare-card">
+          <div class="merge-compare-label">
+            Исходная заметка · {{ formatRecordedAt(note.merge_candidate.recorded_at) }}
+          </div>
+          <div class="merge-compare-title">{{ note.merge_candidate.title }}</div>
+          <p v-if="note.merge_candidate.summary" class="merge-compare-text">
+            {{ note.merge_candidate.summary }}
+          </p>
+          <ul v-if="note.merge_candidate.action_items.length > 0" class="merge-compare-tasks">
+            <li v-for="item in note.merge_candidate.action_items.slice(0, 4)" :key="item.id">
+              {{ item.done ? '☑' : '☐' }} {{ item.text }}
+            </li>
+          </ul>
+        </div>
+
+        <div class="merge-compare-card merge-compare-card--new">
+          <div class="merge-compare-label">
+            Новая мысль · {{ formatRecordedAt(note.recorded_at) }}
+          </div>
+          <div class="merge-compare-title">{{ note.title }}</div>
+          <p v-if="note.summary" class="merge-compare-text">{{ note.summary }}</p>
+          <ul v-if="note.action_items.length > 0" class="merge-compare-tasks">
+            <li v-for="item in note.action_items.slice(0, 4)" :key="item.id">
+              {{ item.done ? '☑' : '☐' }} {{ item.text }}
+            </li>
+          </ul>
+        </div>
+      </div>
+    </div>
 
     <div v-if="unresolvedQuestions.length > 0 && !isEditing" class="ambiguity-banner">
       <div class="ambiguity-header">
@@ -1959,6 +2061,117 @@ function downloadMarkdown() {
 
 .lifecycle-arrow {
   opacity: 0.45;
+}
+
+.merge-suggestion-banner {
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--status-warning) 35%, transparent);
+  background: var(--status-warning-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.merge-suggestion-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 0.86rem;
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+
+.merge-suggestion-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.merge-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.merge-btn--primary {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  font-weight: 600;
+}
+
+.merge-btn--ghost {
+  background: transparent;
+}
+
+.merge-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.merge-compare-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+@media (min-width: 640px) {
+  .merge-compare-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.merge-compare-card {
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.merge-compare-card--new {
+  border-color: color-mix(in srgb, var(--accent-primary) 40%, transparent);
+}
+
+.merge-compare-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.merge-compare-title {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.merge-compare-text {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.merge-compare-tasks {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .ambiguity-banner {

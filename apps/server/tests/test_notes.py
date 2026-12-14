@@ -122,3 +122,102 @@ async def test_text_note_crud_and_worker(
 
     get_resp = await db_client.get(f"/api/v1/notes/{note['id']}", headers=auth_headers)
     assert get_resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_explicit_merge_confirm_and_dismiss(
+    db_client: httpx.AsyncClient,
+    db_session_factory,
+    auth_headers,
+    monkeypatch,
+):
+    target_resp = await db_client.post(
+        "/api/v1/notes/text",
+        json={"client_id": str(uuid.uuid4()), "text": "Список покупок: молоко"},
+        headers=auth_headers,
+    )
+    assert target_resp.status_code == 201
+    target_id = target_resp.json()["id"]
+
+    async with db_session_factory() as session:
+        t_note = await session.get(Note, uuid.UUID(target_id))
+        assert t_note is not None
+        t_note.title = "Список покупок"
+        t_note.summary = "Купить молоко"
+        t_note.status = NoteStatus.structured.value
+        await session.commit()
+
+    async def fake_structure_with_candidate(
+        transcript,
+        existing_tags=None,
+        custom_instructions=None,
+        existing_notes=None,
+        available_spaces=None,
+        dynamic_context=None,
+    ):
+        return {
+            "raw_transcript": transcript,
+            "title": "Хлеб и сыр",
+            "summary": "Добавить хлеб и сыр",
+            "action_items": [{"id": "a-2", "text": "Купить хлеб", "done": False}],
+            "ai_questions": [],
+            "tags": ["покупки"],
+            "kind": "task",
+            "target_note_id": target_id,
+            "target_space_id": None,
+            "due_at": None,
+        }
+
+    monkeypatch.setattr("app.worker.structure_text_with_ai", fake_structure_with_candidate)
+
+    # 1. Создаём новую заметку: она НЕ должна молча слиться, а должна получить merge_candidate_note_id
+    cand_resp = await db_client.post(
+        "/api/v1/notes/text",
+        json={"client_id": str(uuid.uuid4()), "text": "Допиши хлеб и сыр"},
+        headers=auth_headers,
+    )
+    assert cand_resp.status_code == 201
+    cand_id = cand_resp.json()["id"]
+
+    async with db_session_factory() as session:
+        c_note = await session.get(Note, uuid.UUID(cand_id))
+        assert c_note is not None
+        await process_note(session, c_note)
+        assert c_note.status == NoteStatus.structured.value
+        assert str(c_note.merge_candidate_note_id) == target_id
+
+    get_cand = await db_client.get(f"/api/v1/notes/{cand_id}", headers=auth_headers)
+    assert get_cand.status_code == 200
+    assert get_cand.json()["merge_candidate"]["id"] == target_id
+
+    # 2. Подтверждаем слияние -> target обновляется, candidate удаляется
+    confirm_resp = await db_client.post(
+        f"/api/v1/notes/{cand_id}/merge/confirm", headers=auth_headers
+    )
+    assert confirm_resp.status_code == 200
+    merged = confirm_resp.json()
+    assert merged["id"] == target_id
+    assert any(a["text"] == "Купить хлеб" for a in merged["action_items"])
+
+    gone_resp = await db_client.get(f"/api/v1/notes/{cand_id}", headers=auth_headers)
+    assert gone_resp.status_code == 404
+
+    # 3. Отклонение слияния ("Сохранить отдельно") очищает merge_candidate_note_id
+    cand2_resp = await db_client.post(
+        "/api/v1/notes/text",
+        json={"client_id": str(uuid.uuid4()), "text": "Ещё одна мысль про покупки"},
+        headers=auth_headers,
+    )
+    assert cand2_resp.status_code == 201
+    cand2_id = cand2_resp.json()["id"]
+    async with db_session_factory() as session:
+        c2 = await session.get(Note, uuid.UUID(cand2_id))
+        assert c2 is not None
+        await process_note(session, c2)
+
+    dismiss_resp = await db_client.post(
+        f"/api/v1/notes/{cand2_id}/merge/dismiss", headers=auth_headers
+    )
+    assert dismiss_resp.status_code == 200
+    assert dismiss_resp.json()["merge_candidate_note_id"] is None
+    assert dismiss_resp.json()["merge_candidate"] is None
