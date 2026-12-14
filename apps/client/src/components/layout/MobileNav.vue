@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { RouterLink, useRoute } from 'vue-router'
-import { Inbox, Mic, Settings, Sparkles } from 'lucide-vue-next'
+import { CheckSquare, Inbox, Mic, Settings, Sparkles } from 'lucide-vue-next'
 import { useSettingsDrawer } from '@/composables/useSettingsDrawer'
 
 interface Props {
@@ -38,6 +38,17 @@ const { open: openSettingsDrawer } = useSettingsDrawer()
     </RouterLink>
 
     <RouterLink
+      to="/tasks"
+      class="mobile-tab"
+      :class="{ 'mobile-tab--active': route.path === '/tasks' }"
+    >
+      <span class="tab-icon-wrap">
+        <CheckSquare :size="20" />
+      </span>
+      <span class="tab-label">Задачи</span>
+    </RouterLink>
+
+    <RouterLink
       to="/assistant"
       class="mobile-tab"
       :class="{ 'mobile-tab--active': route.path === '/assistant' }"
@@ -70,7 +81,7 @@ const { open: openSettingsDrawer } = useSettingsDrawer()
   bottom: 0;
   z-index: 30;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   padding: 6px 4px calc(6px + var(--safe-bottom));
   background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
   backdrop-filter: blur(14px);

@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import AssistantView from '@/views/AssistantView.vue'
 import CaptureView from '@/views/CaptureView.vue'
 import InboxView from '@/views/InboxView.vue'
+import TasksView from '@/views/TasksView.vue'
 import ProfileView from '@/views/ProfileView.vue'
 import AuthView from '@/views/AuthView.vue'
 import InviteView from '@/views/InviteView.vue'
@@ -16,6 +17,7 @@ export const router = createRouter({
     { path: '/invite/:token', name: 'invite', component: InviteView },
     { path: '/', name: 'capture', component: CaptureView },
     { path: '/inbox', name: 'inbox', component: InboxView },
+    { path: '/tasks', name: 'tasks', component: TasksView },
     { path: '/assistant', name: 'assistant', component: AssistantView },
     { path: '/settings', redirect: '/settings/profile' },
     { path: '/settings/:section(profile|spaces|ai|faq)', name: 'settings', component: ProfileView },
