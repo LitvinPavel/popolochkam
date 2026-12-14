@@ -2,8 +2,15 @@ import { isNativeCapacitorPlatform } from '@/services/storage/NativeStorageAdapt
 import type { SpaceNotification } from '@/types/note'
 
 const ENABLED_KEY = 'popolochkam_native_notifications_enabled_v1'
+export const APK_UPDATE_ACTION_TYPE_ID = 'apk-update'
+export const APK_UPDATE_ACTION_ID = 'update-apk'
 
 export type SystemNotificationPermission = 'granted' | 'denied' | 'prompt' | 'unsupported'
+
+export interface SystemNotificationAction {
+  action: string
+  title: string
+}
 
 export interface SystemNotificationPayload {
   id: string
@@ -11,23 +18,42 @@ export interface SystemNotificationPayload {
   body: string
   route?: string
   tag?: string
+  actionTypeId?: string
+  actions?: SystemNotificationAction[]
+  extra?: Record<string, unknown>
+}
+
+export interface NotificationClickInfo {
+  route: string
+  actionId?: string
+  extra?: Record<string, unknown>
 }
 
 export interface CapacitorLocalNotificationsPlugin {
   checkPermissions(): Promise<{ display: string }>
   requestPermissions(): Promise<{ display: string }>
+  registerActionTypes?(options: {
+    types: Array<{
+      id: string
+      actions: Array<{ id: string; title: string }>
+    }>
+  }): Promise<void>
   schedule(options: {
     notifications: Array<{
       id: number
       title: string
       body: string
       schedule?: { at: Date }
+      actionTypeId?: string
       extra?: Record<string, unknown>
     }>
   }): Promise<unknown>
   addListener?(
     eventName: 'localNotificationActionPerformed',
-    listenerFunc: (event: { notification?: { extra?: Record<string, unknown> } }) => void
+    listenerFunc: (event: {
+      actionId?: string
+      notification?: { extra?: Record<string, unknown> }
+    }) => void
   ): Promise<{ remove: () => Promise<void> }>
 }
 
@@ -39,9 +65,12 @@ interface CapacitorWindow extends Window {
 }
 
 let clickListenerRegistered = false
-let clickHandler: ((route: string) => void) | null = null
+let actionTypesRegistered = false
+let clickHandler: ((info: NotificationClickInfo) => void) | null = null
 
-export function registerNotificationClickHandler(handler: (route: string) => void): void {
+export function registerNotificationClickHandler(
+  handler: (info: NotificationClickInfo) => void
+): void {
   clickHandler = handler
   void ensureCapacitorClickListener()
 }
@@ -80,6 +109,25 @@ async function resolveLocalNotificationsPlugin(): Promise<{
   return { plugin: null }
 }
 
+async function ensureCapacitorActionTypes(
+  plugin: CapacitorLocalNotificationsPlugin
+): Promise<void> {
+  if (actionTypesRegistered || typeof plugin.registerActionTypes !== 'function') return
+  actionTypesRegistered = true
+  try {
+    await plugin.registerActionTypes({
+      types: [
+        {
+          id: APK_UPDATE_ACTION_TYPE_ID,
+          actions: [{ id: APK_UPDATE_ACTION_ID, title: 'Обновить' }]
+        }
+      ]
+    })
+  } catch {
+    actionTypesRegistered = false
+  }
+}
+
 async function ensureCapacitorClickListener(): Promise<void> {
   if (clickListenerRegistered) return
   const { plugin } = await resolveLocalNotificationsPlugin()
@@ -88,9 +136,14 @@ async function ensureCapacitorClickListener(): Promise<void> {
   clickListenerRegistered = true
   try {
     await plugin.addListener('localNotificationActionPerformed', (event) => {
-      const route = event?.notification?.extra?.route
-      if (typeof route === 'string' && route && clickHandler) {
-        clickHandler(route)
+      const extra = event?.notification?.extra
+      const route = typeof extra?.route === 'string' && extra.route ? extra.route : '/notifications'
+      if (clickHandler) {
+        clickHandler({
+          route,
+          actionId: event?.actionId,
+          extra
+        })
       }
     })
   } catch {
@@ -203,6 +256,7 @@ export async function dispatchSystemNotification(
     const { plugin } = await resolveLocalNotificationsPlugin()
     if (!plugin) return false
     try {
+      await ensureCapacitorActionTypes(plugin)
       await ensureCapacitorClickListener()
       await plugin.schedule({
         notifications: [
@@ -211,7 +265,8 @@ export async function dispatchSystemNotification(
             title: payload.title,
             body: payload.body,
             schedule: { at: new Date(Date.now() + 150) },
-            extra: { route }
+            ...(payload.actionTypeId ? { actionTypeId: payload.actionTypeId } : {}),
+            extra: { route, ...(payload.extra ?? {}) }
           }
         ]
       })
@@ -237,8 +292,9 @@ export async function dispatchSystemNotification(
           icon: '/pwa-192x192.png',
           badge: '/pwa-192x192.png',
           tag: payload.tag ?? payload.id,
-          data: { route }
-        })
+          ...(payload.actions ? { actions: payload.actions } : {}),
+          data: { route, ...(payload.extra ?? {}) }
+        } as NotificationOptions)
         return true
       }
     }
@@ -255,7 +311,10 @@ export async function dispatchSystemNotification(
         // ignore focus error
       }
       if (clickHandler) {
-        clickHandler(route)
+        clickHandler({
+          route,
+          extra: payload.extra
+        })
       }
       notif.close()
     }

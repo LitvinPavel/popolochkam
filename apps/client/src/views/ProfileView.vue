@@ -29,6 +29,7 @@ import {
 } from 'lucide-vue-next'
 import FaqAssistant from '@/components/common/FaqAssistant.vue'
 import SyncBadge from '@/components/common/SyncBadge.vue'
+import { useApkUpdate } from '@/composables/useApkUpdate'
 import { usePwaUpdate } from '@/composables/usePwaUpdate'
 import { useSettingsDrawer } from '@/composables/useSettingsDrawer'
 import { useTheme } from '@/composables/useTheme'
@@ -61,6 +62,15 @@ const spacesStore = useSpacesStore()
 const toast = useToast()
 const { theme, setTheme } = useTheme()
 const { isUpdating, applyUpdateAndClearCache } = usePwaUpdate()
+const {
+  currentAppVersion,
+  hasApkUpdate,
+  checkingApkUpdate,
+  latestApkVersion,
+  latestApkUrl,
+  checkForApkUpdate,
+  startApkUpdate
+} = useApkUpdate()
 const { open: openSettingsDrawer } = useSettingsDrawer()
 
 const activeSection = computed<SettingsSection>(() => {
@@ -584,6 +594,15 @@ async function handleTestSystemNotification() {
   }
 }
 
+async function handleCheckApkUpdate() {
+  const hasUpdate = await checkForApkUpdate({ forceNotify: true })
+  if (hasUpdate && latestApkVersion.value) {
+    toast.info(`Доступна новая версия APK: v${latestApkVersion.value}`)
+  } else {
+    toast.success(`У вас актуальная версия (v${currentAppVersion})`)
+  }
+}
+
 onMounted(() => {
   void loadProfile()
   void loadUserContext()
@@ -796,15 +815,30 @@ onMounted(() => {
               Мобильное приложение (Android)
             </h2>
             <p class="card-subtitle">
-              Пока официальные магазины приложений недоступны, актуальную сборку для Android можно скачать напрямую в формате APK
+              Текущая версия: <strong>v{{ currentAppVersion }}</strong>. Пока официальные магазины приложений недоступны, актуальную сборку для Android можно скачать напрямую в формате APK
             </p>
           </div>
-          <span class="integration-badge">Только Android</span>
+          <span
+            class="integration-badge"
+            :class="{ 'integration-badge--ok': hasApkUpdate }"
+          >
+            {{ hasApkUpdate && latestApkVersion ? `Доступна v${latestApkVersion}` : 'Только Android' }}
+          </span>
         </header>
 
         <div class="integration-actions">
+          <button
+            v-if="hasApkUpdate"
+            type="button"
+            class="btn-primary apk-download-btn"
+            @click="startApkUpdate()"
+          >
+            <Download :size="15" />
+            <span>Обновить до v{{ latestApkVersion }}</span>
+          </button>
           <a
-            :href="androidApkUrl"
+            v-else
+            :href="latestApkUrl || androidApkUrl"
             download="popolochkam.apk"
             target="_blank"
             rel="noopener noreferrer"
@@ -816,7 +850,16 @@ onMounted(() => {
           <button
             type="button"
             class="btn-outline"
-            @click="copyText(androidApkUrl, 'Ссылка на APK скопирована')"
+            :disabled="checkingApkUpdate"
+            @click="handleCheckApkUpdate"
+          >
+            <RefreshCw :size="14" :class="{ 'spin-icon': checkingApkUpdate }" />
+            <span>{{ checkingApkUpdate ? 'Проверка…' : 'Проверить обновление' }}</span>
+          </button>
+          <button
+            type="button"
+            class="btn-outline"
+            @click="copyText(latestApkUrl || androidApkUrl, 'Ссылка на APK скопирована')"
           >
             <Copy :size="14" />
             <span>Копировать ссылку</span>

@@ -40,6 +40,7 @@ jobs:
         env:
           VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
           VITE_ANDROID_APK_URL: ${{ vars.VITE_ANDROID_APK_URL }}
+          VITE_APK_VERSION_URL: ${{ vars.VITE_APK_VERSION_URL }}
         run: pnpm --filter @popolochkam/client build
 
       - name: Add SPA 404 fallback

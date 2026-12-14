@@ -1,15 +1,19 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { onMounted, onUnmounted } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
-import { RefreshCw } from 'lucide-vue-next'
+import { Download, RefreshCw, X } from 'lucide-vue-next'
 import ToastContainer from '@/components/common/ToastContainer.vue'
 import AppHeader from '@/components/layout/AppHeader.vue'
 import MobileNav from '@/components/layout/MobileNav.vue'
 import SettingsDrawer from '@/components/layout/SettingsDrawer.vue'
+import { useApkUpdate } from '@/composables/useApkUpdate'
 import { usePwaUpdate } from '@/composables/usePwaUpdate'
 import { useTheme } from '@/composables/useTheme'
 import { useToast } from '@/composables/useToast'
-import { registerNotificationClickHandler } from '@/services/notifications/LocalNotificationService'
+import {
+  APK_UPDATE_ACTION_ID,
+  registerNotificationClickHandler
+} from '@/services/notifications/LocalNotificationService'
 import { useAuthStore } from '@/stores/authStore'
 import { useNotesStore } from '@/stores/notesStore'
 import { useNotificationsStore } from '@/stores/notificationsStore'
@@ -24,19 +28,48 @@ const notificationsStore = useNotificationsStore()
 const toast = useToast()
 const { theme, toggleTheme } = useTheme()
 const { needRefresh, isUpdating, checkForUpdate, applyUpdateAndClearCache } = usePwaUpdate()
+const {
+  hasApkUpdate,
+  apkUpdateDismissed,
+  latestApkVersion,
+  checkForApkUpdate,
+  startApkUpdate,
+  dismissApkBanner
+} = useApkUpdate()
+
+function handleVisibilityChange() {
+  if (document.visibilityState === 'visible') {
+    void checkForApkUpdate()
+  }
+}
 
 onMounted(async () => {
-  registerNotificationClickHandler((targetRoute) => {
-    void router.push(targetRoute)
+  registerNotificationClickHandler((info) => {
+    if (info.actionId === APK_UPDATE_ACTION_ID || info.extra?.action === APK_UPDATE_ACTION_ID) {
+      const overrideUrl = typeof info.extra?.apkUrl === 'string' ? info.extra.apkUrl : undefined
+      startApkUpdate(overrideUrl)
+      return
+    }
+    void router.push(info.route)
   })
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+  }
   await authStore.init()
   await Promise.all([
     store.init(),
     spacesStore.loadSpaces(),
-    notificationsStore.loadNotifications()
+    notificationsStore.loadNotifications(),
+    checkForApkUpdate()
   ])
   if (authStore.isAuthenticated) {
     notificationsStore.startPolling()
+  }
+})
+
+onUnmounted(() => {
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', handleVisibilityChange)
   }
 })
 
@@ -52,6 +85,7 @@ async function handleSyncOnly() {
     toast.success('Заметки синхронизированы')
   }
   void checkForUpdate()
+  void checkForApkUpdate()
 }
 
 async function handleLogout() {
@@ -87,6 +121,24 @@ async function handleLogout() {
       >
         <RefreshCw :size="14" :class="{ 'spin-icon': isUpdating }" />
         <span>{{ isUpdating ? 'Обновление…' : 'Обновить' }}</span>
+      </button>
+    </div>
+
+    <div v-else-if="hasApkUpdate && !apkUpdateDismissed" class="pwa-update-banner" role="status">
+      <span class="pwa-update-text">
+        Доступно обновление APK (v{{ latestApkVersion }})
+      </span>
+      <button type="button" class="pwa-update-btn" @click="startApkUpdate()">
+        <Download :size="14" />
+        <span>Обновить</span>
+      </button>
+      <button
+        type="button"
+        class="pwa-dismiss-btn"
+        aria-label="Скрыть уведомление об обновлении"
+        @click="dismissApkBanner"
+      >
+        <X :size="14" />
       </button>
     </div>
 
@@ -149,6 +201,17 @@ async function handleLogout() {
 .pwa-update-btn:disabled {
   opacity: 0.65;
   cursor: wait;
+}
+
+.pwa-dismiss-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  border: none;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--text-secondary);
 }
 
 .app-content {
