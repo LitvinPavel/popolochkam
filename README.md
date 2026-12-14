@@ -56,6 +56,7 @@ pnpm dev
 
 ```env
 VITE_API_BASE_URL=http://localhost:8000/api
+VITE_ANDROID_APK_URL=/downloads/popolochkam.apk
 ```
 
 Проверка типов, тестов и сборки:
