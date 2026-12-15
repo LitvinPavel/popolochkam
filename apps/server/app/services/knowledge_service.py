@@ -13,7 +13,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Note, NoteStatus
-from .ai_pipeline import call_gigachat_text
+from .ai_pipeline import _GENERIC_STRUCTURAL_TAGS, call_gigachat_text
 from .rag_service import tokenize
 from .spaces_service import get_user_space_ids
 
@@ -237,12 +237,17 @@ async def find_related_notes(
     if not others:
         return []
 
+    meaningful_target_tags = [
+        str(t).strip()
+        for t in (target_note.tags or [])
+        if str(t).strip() and str(t).strip().lower() not in _GENERIC_STRUCTURAL_TAGS
+    ]
     query_text = " ".join(
         part
         for part in (
             target_note.title or "",
             target_note.summary or "",
-            " ".join(str(t) for t in (target_note.tags or [])),
+            " ".join(meaningful_target_tags),
             (target_note.raw_transcript or "")[:300],
         )
         if part
@@ -252,14 +257,14 @@ async def find_related_notes(
         for score, note in rank_notes_by_query(others, query_text, top_k=len(others))
     }
 
-    target_tags = {str(t).strip().lower() for t in (target_note.tags or []) if str(t).strip()}
+    target_tags = {t.lower() for t in meaningful_target_tags}
     scored: list[tuple[float, Note, list[str]]] = []
 
     for note in others:
         note_tags_map = {
             str(t).strip().lower(): str(t).strip()
             for t in (note.tags or [])
-            if str(t).strip()
+            if str(t).strip() and str(t).strip().lower() not in _GENERIC_STRUCTURAL_TAGS
         }
         shared_tags = [
             note_tags_map[key]

@@ -1108,7 +1108,25 @@ export const useNotesStore = defineStore('notes', () => {
       }
     }
 
-    const targetTags = new Set(target.tags.map((t) => t.trim().toLowerCase()).filter(Boolean))
+    const genericTags = new Set([
+      'дела',
+      'дело',
+      'задача',
+      'задачи',
+      'идея',
+      'идеи',
+      'мысль',
+      'мысли',
+      'заметка',
+      'заметки',
+      'напоминание',
+      'список'
+    ])
+    const targetTags = new Set(
+      target.tags
+        .map((t) => t.trim().toLowerCase())
+        .filter((t) => Boolean(t) && !genericTags.has(t))
+    )
     const targetTokens = new Set(
       [target.title, target.summary, ...target.tags]
         .join(' ')

@@ -66,8 +66,11 @@ SYSTEM_PROMPT = (
     "чистые пункты в action_items, явная дата/время в due_at.\n"
     "  * \"idea\" — мысль, идея, размышление, конспект или справочная заметка. Структурируй суть от первого лица в summary (1–3 предложения), "
     "action_items заполняй только если шаги явно названы, а в ambiguity_note можно добавить 1 короткий вопрос/идею на подумать.\n"
-    "- due_at: ISO 8601 с часовым поясом из [CURRENT_TIME], только если дата/время названы явно («завтра в 15:00», «в пятницу утром»). "
-    "Для расплывчатых фраз («скоро», «потом», «на следующей неделе», «на днях») всегда возвращай null.\n"
+    "- due_at: ISO 8601 с часовым поясом из [CURRENT_TIME], ТОЛЬКО если дата или время названы явно («завтра в 15:00», «в пятницу утром», «18 декабря»). "
+    "Для фраз без срока («нужно», «надо», «не забыть», «скоро», «потом», «на следующей неделе», «на днях») всегда возвращай null. "
+    "Если названа только дата без часа («завтра», «в пятницу»), ставь 10:00 (никогда не ставь 23:59 или ночные часы 00:00–06:59, если ночное время не названо явно).\n"
+    "- tags: 1–4 смысловых тега темы/сферы в нижнем регистре без # (например: \"семья\", \"дом\", \"коммуналка\", \"дети\", \"покупки\", \"здоровье\", \"авто\", \"работа\", \"финансы\"). "
+    "ЗАПРЕЩЕНО использовать общие теги типа записи: \"дела\", \"дело\", \"задача\", \"задачи\", \"идея\", \"идеи\", \"мысль\", \"заметка\" — тип уже задаётся в kind.\n"
     "- target_note_id: UUID из [EXISTING_NOTES], только если автор явно просит дополнить эту заметку или это продолжение похожего открытого списка; иначе null.\n"
     "- target_space_id: UUID из [AVAILABLE_SPACES], если заметка явно подходит под тему или ai_routing_hint пространства; иначе null."
 )
@@ -99,6 +102,30 @@ def _extract_json_object(raw_text: str) -> dict[str, Any]:
     raise ValueError("AI response is not a valid JSON object")
 
 
+_GENERIC_STRUCTURAL_TAGS = {
+    "дела",
+    "дело",
+    "задача",
+    "задачи",
+    "идея",
+    "идеи",
+    "мысль",
+    "мысли",
+    "заметка",
+    "заметки",
+    "напоминание",
+    "напоминания",
+    "список",
+    "списки",
+    "task",
+    "tasks",
+    "idea",
+    "ideas",
+    "note",
+    "notes",
+}
+
+
 def _normalize_tags(raw_tags: Any, existing_tags: list[str] | None = None) -> list[str]:
     merged: list[str] = []
     seen: set[str] = set()
@@ -106,7 +133,7 @@ def _normalize_tags(raw_tags: Any, existing_tags: list[str] | None = None) -> li
         if not isinstance(candidate, str):
             continue
         cleaned = candidate.strip().lstrip("#").lower()
-        if cleaned and cleaned not in seen:
+        if cleaned and cleaned not in _GENERIC_STRUCTURAL_TAGS and cleaned not in seen:
             seen.add(cleaned)
             merged.append(cleaned)
     return merged[:6]
@@ -147,7 +174,11 @@ _VAGUE_TIME_PATTERNS = re.compile(
     flags=re.IGNORECASE,
 )
 _EXPLICIT_TIME_ANCHORS = re.compile(
-    r"(\d{1,2}[:.]\d{2}|\d{1,2}\s+(?:январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр)|\bсегодня\b|\bзавтра\b|\bпослезавтра\b|\bв\s+(?:понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье)\b|\d{4}-\d{2}-\d{2})",
+    r"(\d{1,2}[:.]\d{2}|\bв\s+\d{1,2}(?:\s*час|\b)|\d{1,2}\s+(?:январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр)|\bсегодня\b|\bзавтра\b|\bпослезавтра\b|\bутром\b|\bдн[ёе]м\b|\bвечером\b|\bчерез\s+\d+|\bв\s+(?:понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье)\b|\d{4}-\d{2}-\d{2}|\b\d{1,2}\.\d{1,2}(?:\.\d{2,4})?\b)",
+    flags=re.IGNORECASE,
+)
+_EXPLICIT_CLOCK_ANCHORS = re.compile(
+    r"(\d{1,2}[:.]\d{2}|\bв\s+\d{1,2}\b|\b\d{1,2}\s*час|\bутром\b|\bдн[ёе]м\b|\bвечером\b|\bночью\b|\bполночь\b|\bполдень\b)",
     flags=re.IGNORECASE,
 )
 
@@ -179,6 +210,8 @@ def _normalize_due_at(raw_due_at: Any, transcript: str = "") -> datetime | None:
     cleaned = raw_due_at.strip()
     if not cleaned or cleaned.lower() in {"null", "none"}:
         return None
+    if transcript and not _EXPLICIT_TIME_ANCHORS.search(transcript):
+        return None
     if transcript and _VAGUE_TIME_PATTERNS.search(transcript) and not _EXPLICIT_TIME_ANCHORS.search(transcript):
         return None
     try:
@@ -187,6 +220,10 @@ def _normalize_due_at(raw_due_at: Any, transcript: str = "") -> datetime | None:
         return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
+    if transcript and not _EXPLICIT_CLOCK_ANCHORS.search(transcript):
+        # Если время суток не указано явно, не ставим ночные напоминания (22:00–06:59 или 23:59)
+        if dt.hour >= 22 or dt.hour < 7:
+            dt = dt.replace(hour=10, minute=0, second=0, microsecond=0)
     return dt
 
 
@@ -386,8 +423,8 @@ def _build_text_prompt(
         '- "title": короткий заголовок до 60 символов от лица автора заметки\n'
         '- "summary": для kind="task" возвращай ""; для kind="idea" — ёмкое резюме сути (1-3 предложения) от лица автора (без «У пользователя...»)\n'
         '- "action_items": для kind="task" — чистый список пунктов/шагов (без выдуманных подзадач); для kind="idea" — только если автор явно назвал шаги\n'
-        '- "due_at": ISO 8601 дата и время события/напоминания с часовым поясом из [CURRENT_TIME], если указано явно (не выдумывай из «скоро»/«потом»/«на следующей неделе»), иначе null\n'
-        '- "tags": 1-4 коротких тега в нижнем регистре без # (например: ["работа", "идея", "дом", "покупки", "разработка"])\n'
+        '- "due_at": ISO 8601 дата и время события/напоминания с часовым поясом из [CURRENT_TIME], ТОЛЬКО если дата/время названы явно (не выдумывай из «нужно», «не забыть», «скоро»/«потом»; если названа только дата без часа — ставь 10:00, не 23:59), иначе null\n'
+        '- "tags": 1-4 смысловых тега темы/сферы в нижнем регистре без # (например: ["работа", "дом", "семья", "коммуналка", "покупки", "здоровье"]); НЕ добавляй общие теги "дела", "дело", "задача", "идея", "заметка"\n'
         '- "kind": ровно одно из 2 значений: "task" (дело, список, напоминание) или "idea" (идея, мысль, заметка)\n'
         '- "ambiguity_note": для kind="idea" — 1 короткий вопрос/направление для размышления (или null); для kind="task" — только если есть явная неясность, иначе null\n\n'
         f"Текст заметки:\n{bounded_transcript}"

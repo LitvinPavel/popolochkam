@@ -16,6 +16,7 @@ from app.services.ai_pipeline import (
     _guess_audio_mime,
     _normalize_due_at,
     _normalize_structured_payload,
+    _normalize_tags,
     _split_pcm_chunks,
 )
 from app.services.rate_limit import SlidingWindowRateLimiter
@@ -65,6 +66,37 @@ def test_normalize_due_at_handles_invalid_and_empty_values():
     assert _normalize_due_at(None) is None
     assert _normalize_due_at("null") is None
     assert _normalize_due_at("not-a-date") is None
+
+
+def test_normalize_due_at_rejects_unanchored_and_clamps_night_hours():
+    # Без явной даты/времени в тексте напоминание не ставится
+    assert (
+        _normalize_due_at(
+            "2026-12-15T23:59:00+03:00",
+            transcript="нужно не забыть передать показания счётчика",
+        )
+        is None
+    )
+    # Если названа только дата без часа — ночное 23:59 сдвигается на 10:00
+    shifted = _normalize_due_at(
+        "2026-12-16T23:59:00+03:00",
+        transcript="завтра передать показания счётчика",
+    )
+    assert shifted is not None
+    assert shifted.hour == 10 and shifted.minute == 0
+
+    # Если ночной час назван явно — сохраняем как есть
+    explicit_night = _normalize_due_at(
+        "2026-12-15T23:30:00+03:00",
+        transcript="встретить поезд сегодня в 23:30",
+    )
+    assert explicit_night is not None
+    assert explicit_night.hour == 23 and explicit_night.minute == 30
+
+
+def test_normalize_tags_strips_generic_structural_tags():
+    tags = _normalize_tags(["дела", "Коммуналка", "задача", "дом", "идея", "#семья"])
+    assert tags == ["коммуналка", "дом", "семья"]
 
 
 def test_build_text_prompt_includes_existing_notes_and_current_time():

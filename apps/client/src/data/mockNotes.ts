@@ -121,4 +121,4 @@ export const INITIAL_MOCK_NOTES: Note[] = [
   }
 ]
 
-export const QUICK_TAGS = ['работа', 'идея', 'разработка', 'дом', 'покупки', 'книги']
+export const QUICK_TAGS = ['работа', 'семья', 'дом', 'покупки', 'разработка', 'книги']
