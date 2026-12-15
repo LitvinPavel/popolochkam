@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_bg_pill"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="8dp"
+    android:paddingTop="6dp"
+    android:paddingEnd="8dp"
+    android:paddingBottom="6dp">
+
+    <FrameLayout
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
+        android:layout_weight="1">
+
+        <ImageButton
+            android:id="@+id/widget_btn_voice"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_gravity="center"
+            android:background="@drawable/widget_btn_record_bg"
+            android:contentDescription="@string/widget_action_voice"
+            android:scaleType="center"
+            android:src="@drawable/ic_widget_mic" />
+    </FrameLayout>
+
+    <ImageButton
+        android:id="@+id/widget_btn_new_task"
+        android:layout_width="0dp"
+        android:layout_height="44dp"
+        android:layout_weight="1"
+        android:background="@drawable/widget_btn_item_bg"
+        android:contentDescription="@string/widget_action_new_task"
+        android:scaleType="center"
+        android:src="@drawable/ic_widget_add_task" />
+
+    <ImageButton
+        android:id="@+id/widget_btn_new_idea"
+        android:layout_width="0dp"
+        android:layout_height="44dp"
+        android:layout_weight="1"
+        android:background="@drawable/widget_btn_item_bg"
+        android:contentDescription="@string/widget_action_new_idea"
+        android:scaleType="center"
+        android:src="@drawable/ic_widget_add_idea" />
+
+    <ImageView
+        android:layout_width="1dp"
+        android:layout_height="24dp"
+        android:layout_marginStart="2dp"
+        android:layout_marginEnd="2dp"
+        android:background="@color/widget_divider"
+        android:importantForAccessibility="no" />
+
+    <ImageButton
+        android:id="@+id/widget_btn_tasks_list"
+        android:layout_width="0dp"
+        android:layout_height="44dp"
+        android:layout_weight="1"
+        android:background="@drawable/widget_btn_item_bg"
+        android:contentDescription="@string/widget_action_tasks_list"
+        android:scaleType="center"
+        android:src="@drawable/ic_widget_tasks_list" />
+
+    <ImageButton
+        android:id="@+id/widget_btn_ideas_list"
+        android:layout_width="0dp"
+        android:layout_height="44dp"
+        android:layout_weight="1"
+        android:background="@drawable/widget_btn_item_bg"
+        android:contentDescription="@string/widget_action_ideas_list"
+        android:scaleType="center"
+        android:src="@drawable/ic_widget_ideas_list" />
+
+</LinearLayout>

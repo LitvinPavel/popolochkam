@@ -44,6 +44,14 @@ function handleVisibilityChange() {
   }
 }
 
+function handleWidgetRouteEvent(event: Event) {
+  const customEvent = event as CustomEvent<{ route?: string }>
+  const targetRoute = customEvent.detail?.route
+  if (typeof targetRoute === 'string' && targetRoute.startsWith('/')) {
+    void router.push(targetRoute)
+  }
+}
+
 onMounted(async () => {
   registerNotificationClickHandler((info) => {
     if (info.actionId === APK_UPDATE_ACTION_ID || info.extra?.action === APK_UPDATE_ACTION_ID) {
@@ -55,6 +63,16 @@ onMounted(async () => {
   })
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', handleVisibilityChange)
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('popolochkam:widget-route', handleWidgetRouteEvent)
+    const bridge = (window as Window & {
+      PopolochkamWidget?: { consumeInitialRoute?: () => string }
+    }).PopolochkamWidget
+    const initialWidgetRoute = bridge?.consumeInitialRoute?.()
+    if (typeof initialWidgetRoute === 'string' && initialWidgetRoute.startsWith('/')) {
+      void router.replace(initialWidgetRoute)
+    }
   }
   await authStore.init()
   await Promise.all([
@@ -71,6 +89,9 @@ onMounted(async () => {
 onUnmounted(() => {
   if (typeof document !== 'undefined') {
     document.removeEventListener('visibilitychange', handleVisibilityChange)
+  }
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('popolochkam:widget-route', handleWidgetRouteEvent)
   }
 })
 

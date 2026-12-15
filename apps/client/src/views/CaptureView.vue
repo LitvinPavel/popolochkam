@@ -154,13 +154,35 @@ watch(
   }
 )
 
-onMounted(() => {
-  if (route.query.mode === 'text') {
-    inputMode.value = 'text'
-  } else if (route.query.record === '1') {
-    inputMode.value = 'voice'
-    void recorder.start()
+function applyRouteQuery() {
+  const kind = route.query.kind
+  const mode = route.query.mode
+  const record = route.query.record
+  if (!kind && !mode && !record) return
+
+  if (kind === 'task' || kind === 'idea') {
+    selectedKind.value = kind
   }
+  if (mode === 'text') {
+    inputMode.value = 'text'
+  } else if (record === '1') {
+    inputMode.value = 'voice'
+    if (!recorder.isRecording.value) {
+      void recorder.start()
+    }
+  }
+  void router.replace({ path: '/' })
+}
+
+watch(
+  () => route.fullPath,
+  () => {
+    applyRouteQuery()
+  }
+)
+
+onMounted(() => {
+  applyRouteQuery()
 })
 
 onUnmounted(() => {

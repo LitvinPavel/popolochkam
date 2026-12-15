@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Add Task (checkbox + plus) -->
+    <path
+        android:fillColor="@color/widget_icon"
+        android:pathData="M19,3H5c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h7v-2H5V5h14v7h2V5c0,-1.1 -0.9,-2 -2,-2zM10.5,14.25l-2.75,-2.75l-1.41,1.41L10.5,17.08l6.25,-6.25l-1.41,-1.41L10.5,14.25z" />
+    <path
+        android:fillColor="@color/widget_icon_accent"
+        android:pathData="M19,14h-2v3h-3v2h3v3h2v-3h3v-2h-3z" />
+</vector>

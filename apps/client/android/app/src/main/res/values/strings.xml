@@ -4,4 +4,11 @@
     <string name="title_activity_main">По полочкам</string>
     <string name="package_name">ru.pvlitvin.popolochkam</string>
     <string name="custom_url_scheme">ru.pvlitvin.popolochkam</string>
+    <string name="widget_quick_actions_label">Быстрые действия</string>
+    <string name="widget_quick_actions_description">Голосовая запись, новое дело, новая идея и быстрый переход к спискам</string>
+    <string name="widget_action_voice">Голосовая заметка</string>
+    <string name="widget_action_new_task">Новое дело</string>
+    <string name="widget_action_new_idea">Новая идея</string>
+    <string name="widget_action_tasks_list">Список дел</string>
+    <string name="widget_action_ideas_list">Список идей</string>
 </resources>
