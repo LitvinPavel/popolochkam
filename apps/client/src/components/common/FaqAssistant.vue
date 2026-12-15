@@ -2,6 +2,7 @@
 import { nextTick, ref, shallowRef } from 'vue'
 import { AlertCircle, ArrowUp, BookOpen, Loader2, Sparkles } from 'lucide-vue-next'
 import { ApiSyncTransport } from '@/services/sync/ApiSyncTransport'
+import { humanizeError } from '@/utils/errorMessages'
 
 interface Props {
   /** 'page' stretches as full chat workspace with sticky bottom bar; 'embedded' fits inside a card */
@@ -86,7 +87,7 @@ async function submitQuestion(textOverride?: string) {
     messages.value.push({
       id: `e-${Date.now()}`,
       role: 'assistant',
-      text: err instanceof Error ? err.message : 'Не удалось получить ответ. Попробуйте ещё раз.',
+      text: humanizeError(err, 'Не удалось получить ответ. Попробуйте ещё раз.'),
       isError: true
     })
   } finally {

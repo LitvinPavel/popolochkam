@@ -17,6 +17,7 @@ import type {
 } from '@/services/sync/ApiSyncTransport'
 import { useNotesStore } from '@/stores/notesStore'
 import { useSpacesStore } from '@/stores/spacesStore'
+import { humanizeError } from '@/utils/errorMessages'
 import { formatRecordedAt } from '@/utils/formatters'
 
 type AssistantTab = 'ask' | 'digest'
@@ -106,7 +107,7 @@ async function submitAsk(preset?: string) {
     chatMessages.value.push({
       id: `e-${Date.now()}`,
       role: 'assistant',
-      text: err instanceof Error ? err.message : 'Не удалось получить ответ',
+      text: humanizeError(err, 'Не удалось получить ответ. Попробуйте ещё раз.'),
       isError: true
     })
   } finally {
@@ -122,7 +123,7 @@ async function loadDigest(days = digestDays.value) {
   try {
     digestData.value = await store.fetchWeeklyDigest(days, spaceFilter.value)
   } catch (err) {
-    digestError.value = err instanceof Error ? err.message : 'Не удалось загрузить обзор'
+    digestError.value = humanizeError(err, 'Не удалось загрузить обзор недели.')
   } finally {
     digestLoading.value = false
   }
@@ -329,9 +330,27 @@ async function loadDigest(days = digestDays.value) {
             </div>
           </header>
 
-          <div v-if="digestLoading && !digestData" class="digest-loading">
-            <Loader2 :size="18" class="spin-icon" />
-            <span>Собираем статистику и идеи недели…</span>
+          <div v-if="digestLoading && !digestData" class="digest-skeleton" aria-hidden="true">
+            <div class="digest-stats-grid">
+              <div v-for="idx in 4" :key="idx" class="digest-stat">
+                <span class="skeleton skeleton-line skeleton-line--lg" style="width: 44px" />
+                <span class="skeleton skeleton-line" style="width: 72px" />
+              </div>
+            </div>
+            <div class="digest-skeleton-lines">
+              <span class="skeleton skeleton-line" style="width: 96%" />
+              <span class="skeleton skeleton-line" style="width: 88%" />
+              <span class="skeleton skeleton-line" style="width: 64%" />
+            </div>
+            <div class="ask-suggestions">
+              <span class="skeleton skeleton-pill" style="width: 88px" />
+              <span class="skeleton skeleton-pill" style="width: 108px" />
+              <span class="skeleton skeleton-pill" style="width: 76px" />
+            </div>
+            <div class="digest-tasks-list">
+              <span class="skeleton skeleton-line" style="height: 36px" />
+              <span class="skeleton skeleton-line" style="height: 36px" />
+            </div>
           </div>
 
           <p v-else-if="digestError" class="ask-error">{{ digestError }}</p>
@@ -964,13 +983,16 @@ async function loadDigest(days = digestDays.value) {
   place-items: center;
 }
 
-.digest-loading {
+.digest-skeleton {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 20px 0;
-  color: var(--text-secondary);
-  font-size: 0.88rem;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.digest-skeleton-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
 }
 
 .digest-stats-grid {

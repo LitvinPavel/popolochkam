@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { CheckCircle2, Loader2, Users } from 'lucide-vue-next'
 import { useNotesStore } from '@/stores/notesStore'
 import { useSpacesStore } from '@/stores/spacesStore'
+import { humanizeError } from '@/utils/errorMessages'
 import type { SpaceInvite } from '@/types/note'
 
 const route = useRoute()
@@ -30,8 +31,7 @@ onMounted(async () => {
       errorMessage.value = 'Приглашения доступны только при подключённом сервере'
     }
   } catch (err) {
-    errorMessage.value =
-      err instanceof Error ? err.message : 'Не удалось загрузить приглашение'
+    errorMessage.value = humanizeError(err, 'Не удалось загрузить приглашение')
   } finally {
     loading.value = false
   }
@@ -51,8 +51,7 @@ async function handleAccept() {
       }, 900)
     }
   } catch (err) {
-    errorMessage.value =
-      err instanceof Error ? err.message : 'Не удалось принять приглашение'
+    errorMessage.value = humanizeError(err, 'Не удалось принять приглашение')
   } finally {
     accepting.value = false
   }

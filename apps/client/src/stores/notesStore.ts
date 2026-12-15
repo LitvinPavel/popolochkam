@@ -26,6 +26,7 @@ import { SyncQueueService, type SyncTransport } from '@/services/sync/SyncQueueS
 import { useAuthStore } from '@/stores/authStore'
 import { useSpacesStore } from '@/stores/spacesStore'
 import type { Note, NoteActivityItem, NoteKind, SyncHealth } from '@/types/note'
+import { humanizeError } from '@/utils/errorMessages'
 
 export type NoteProcessingStep = 'transcribing' | 'structuring' | 'appending'
 
@@ -603,8 +604,7 @@ export const useNotesStore = defineStore('notes', () => {
           lastSyncError.value = null
         }
       } catch (err) {
-        lastSyncError.value =
-          err instanceof Error ? err.message : 'Ошибка соединения с сервером'
+        lastSyncError.value = humanizeError(err, 'Ошибка соединения с сервером')
       }
     }
     startPollingIfNeeded()
@@ -632,7 +632,7 @@ export const useNotesStore = defineStore('notes', () => {
       }
       toast.success('Изменения сохранены', 2200)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Не удалось сохранить изменения на сервере')
+      toast.error(humanizeError(err, 'Не удалось сохранить изменения на сервере'))
     }
   }
 
@@ -747,7 +747,7 @@ export const useNotesStore = defineStore('notes', () => {
       toast.success('Заметка дополнена')
       return updated
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Не удалось дополнить заметку'
+      const msg = humanizeError(err, 'Не удалось дополнить заметку')
       toast.error(msg)
       throw err
     } finally {
@@ -832,7 +832,7 @@ export const useNotesStore = defineStore('notes', () => {
       await storage.saveCachedNotes(notes.value)
       toast.success('Аудио расшифровано')
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Не удалось расшифровать аудио'
+      const msg = humanizeError(err, 'Не удалось расшифровать аудио')
       note.status = 'failed'
       note.error_message = msg
       await storage.upsertCachedNote(note)
@@ -886,7 +886,7 @@ export const useNotesStore = defineStore('notes', () => {
       toast.success('Заметка структурирована')
       startPollingIfNeeded()
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Не удалось обработать заметку'
+      const msg = humanizeError(err, 'Не удалось обработать заметку')
       note.status = 'failed'
       note.error_message = msg
       await storage.upsertCachedNote(note)
@@ -930,7 +930,7 @@ export const useNotesStore = defineStore('notes', () => {
         toast.success('Заметки объединены')
         return merged
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : 'Не удалось объединить заметки')
+        toast.error(humanizeError(err, 'Не удалось объединить заметки'))
         return null
       }
     }
@@ -981,7 +981,7 @@ export const useNotesStore = defineStore('notes', () => {
         toast.info('Заметка сохранена отдельно', 2000)
         return
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : 'Не удалось отклонить слияние')
+        toast.error(humanizeError(err, 'Не удалось отклонить слияние'))
         return
       }
     }

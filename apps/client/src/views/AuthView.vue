@@ -6,6 +6,7 @@ import AppLogo from '@/components/common/AppLogo.vue'
 import { useAuthStore } from '@/stores/authStore'
 import { useNotesStore } from '@/stores/notesStore'
 import { useSpacesStore } from '@/stores/spacesStore'
+import { humanizeError } from '@/utils/errorMessages'
 
 type AuthMode = 'login' | 'register'
 
@@ -53,7 +54,7 @@ async function handleSubmit() {
       }
     }
   } catch (err) {
-    errorText.value = err instanceof Error ? err.message : 'Не удалось выполнить вход'
+    errorText.value = humanizeError(err, 'Не удалось выполнить вход')
   } finally {
     loading.value = false
   }

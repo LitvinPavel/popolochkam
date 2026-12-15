@@ -5,6 +5,7 @@ import type {
   PendingQueueItem,
   StorageAdapter
 } from '@/services/storage/StorageAdapter'
+import { humanizeError } from '@/utils/errorMessages'
 
 /**
  * Ошибка, полученная от сервера при попытке загрузить элемент очереди.
@@ -170,7 +171,7 @@ export class SyncQueueService {
           this.hooks.onItemSynced?.(item.client_id, serverNote)
         } catch (err) {
           const permanent = err instanceof SyncHttpError && err.isPermanent
-          const message = err instanceof Error ? err.message : 'Ошибка синхронизации с сервером'
+          const message = humanizeError(err, 'Ошибка синхронизации с сервером')
 
           const nextAttempts = item.attempts + 1
           const delay = permanent
@@ -214,7 +215,7 @@ export class SyncQueueService {
             this.hooks.onMutationSynced?.(mut, serverNote)
           } catch (err) {
             const permanent = err instanceof SyncHttpError && err.isPermanent
-            const message = err instanceof Error ? err.message : 'Ошибка синхронизации действия'
+            const message = humanizeError(err, 'Ошибка синхронизации действия')
             const nextAttempts = mut.attempts + 1
             const delay = permanent
               ? 0

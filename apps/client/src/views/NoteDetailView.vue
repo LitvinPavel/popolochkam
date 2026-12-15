@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, Loader2 } from 'lucide-vue-next'
+import { ArrowLeft } from 'lucide-vue-next'
 import NoteDetailPanel from '@/components/inbox/NoteDetailPanel.vue'
 import { useNotesStore } from '@/stores/notesStore'
 
@@ -85,9 +85,15 @@ function onTouchEnd(e: TouchEvent) {
       </button>
     </div>
 
-    <div v-if="store.isInitialLoading && !note" class="note-state-card">
-      <Loader2 :size="22" class="spin-icon" />
-      <p class="note-state-title">Загружаем заметку…</p>
+    <div v-if="store.isInitialLoading && !note" class="skeleton-card" style="padding: 20px; gap: 14px" aria-hidden="true">
+      <span class="skeleton skeleton-line skeleton-line--lg" style="width: 66%; height: 24px" />
+      <div style="display: flex; gap: 8px">
+        <span class="skeleton skeleton-pill" style="width: 72px" />
+        <span class="skeleton skeleton-pill" style="width: 84px" />
+      </div>
+      <span class="skeleton skeleton-line" style="width: 94%" />
+      <span class="skeleton skeleton-line" style="width: 88%" />
+      <span class="skeleton skeleton-line" style="width: 72%" />
     </div>
 
     <div v-else-if="!note" class="note-state-card">

@@ -265,7 +265,18 @@ function formatDue(note: Note): { label: string; overdue: boolean } | null {
       </div>
     </div>
 
-    <div v-if="visibleNotes.length === 0 && completedSpoilerNotes.length === 0" class="empty-state">
+    <div
+      v-if="store.isInitialLoading && visibleNotes.length === 0 && completedSpoilerNotes.length === 0"
+      class="tasks-list"
+      aria-hidden="true"
+    >
+      <div v-for="idx in 4" :key="idx" class="skeleton-card">
+        <span class="skeleton skeleton-line skeleton-line--lg" :style="{ width: idx % 2 === 0 ? '68%' : '54%' }" />
+        <span class="skeleton skeleton-line" style="width: 38%" />
+      </div>
+    </div>
+
+    <div v-else-if="visibleNotes.length === 0 && completedSpoilerNotes.length === 0" class="empty-state">
       <CheckCircle2 :size="26" class="empty-icon" />
       <p class="empty-title">
         {{

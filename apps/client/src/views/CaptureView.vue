@@ -173,9 +173,24 @@ onUnmounted(() => {
 <template>
   <main class="capture-page">
     <section class="capture-top">
-      <!-- 1. Куда сохраняем: визуально отдельный блок пространства -->
+      <!-- 1. Куда сохраняем: скелетон при загрузке, чтобы блок не прыгал -->
       <div
-        v-if="spacesStore.spaces.length > 0"
+        v-if="spacesStore.isSupported && !spacesStore.initialized"
+        class="destination-bar"
+        aria-hidden="true"
+      >
+        <span class="destination-label">
+          <FolderOpen :size="13" />
+          <span>Куда</span>
+        </span>
+        <div class="destination-chips">
+          <span class="skeleton skeleton-pill" style="width: 78px" />
+          <span class="skeleton skeleton-pill" style="width: 112px" />
+        </div>
+      </div>
+
+      <div
+        v-else-if="spacesStore.spaces.length > 0"
         class="destination-bar"
         role="group"
         aria-label="Куда сохранить заметку"

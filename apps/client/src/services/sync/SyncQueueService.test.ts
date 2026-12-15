@@ -100,7 +100,11 @@ describe('SyncQueueService', () => {
     await queue.flush(false)
     queue.clearScheduledRetry()
 
-    expect(onItemFailed).toHaveBeenCalledWith('c-retry', 'Unavailable', false)
+    expect(onItemFailed).toHaveBeenCalledWith(
+      'c-retry',
+      'Сервер временно недоступен. Попробуйте через минуту.',
+      false
+    )
     const [stored] = await storage.getQueue()
     expect(stored?.attempts).toBe(1)
     expect(stored?.permanent_error).toBe(false)
@@ -134,7 +138,11 @@ describe('SyncQueueService', () => {
     )
 
     await queue.flush(false)
-    expect(onItemFailed).toHaveBeenCalledWith('c-auth', 'Invalid token', true)
+    expect(onItemFailed).toHaveBeenCalledWith(
+      'c-auth',
+      'Сессия истекла. Войдите в аккаунт заново.',
+      true
+    )
 
     const [stored] = await storage.getQueue()
     expect(stored?.permanent_error).toBe(true)

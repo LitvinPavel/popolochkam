@@ -12,6 +12,7 @@ import type {
   PendingQueueItem,
   StorageAdapter
 } from '@/services/storage/StorageAdapter'
+import { humanizeError, humanizeHttpStatus } from '@/utils/errorMessages'
 import { SyncHttpError, type SyncTransport } from './SyncQueueService'
 
 export interface NotePatchPayload {
@@ -184,10 +185,7 @@ export class ApiSyncTransport implements SyncTransport {
         signal: controller.signal
       })
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        throw new Error('Таймаут соединения с сервером')
-      }
-      throw err
+      throw new Error(humanizeError(err, 'Нет связи с сервером. Проверьте подключение к интернету.'))
     } finally {
       clearTimeout(timer)
     }
@@ -232,24 +230,28 @@ export class ApiSyncTransport implements SyncTransport {
     }
 
     if (!response.ok) {
-      let message = `HTTP ${response.status}`
+      let rawDetail = ''
       try {
         const body = (await response.json()) as { detail?: unknown; message?: unknown }
         if (typeof body.detail === 'string' && body.detail) {
-          message = body.detail
+          rawDetail = body.detail
         } else if (typeof body.message === 'string' && body.message) {
-          message = body.message
+          rawDetail = body.message
         }
       } catch {
         // ignore non-JSON error body
       }
-      throw new SyncHttpError(response.status, message)
+      throw new SyncHttpError(response.status, humanizeHttpStatus(response.status, rawDetail))
     }
 
     if (response.status === 204) {
       return undefined as T
     }
-    return (await response.json()) as T
+    try {
+      return (await response.json()) as T
+    } catch (err) {
+      throw new Error(humanizeError(err, 'Сервер вернул некорректный ответ. Попробуйте позже.'))
+    }
   }
 
   async uploadAudio(item: PendingQueueItem): Promise<Note> {
@@ -586,24 +588,28 @@ export class ApiSyncTransport implements SyncTransport {
     )
 
     if (!response.ok) {
-      let message = `HTTP ${response.status}`
+      let rawDetail = ''
       try {
         const body = (await response.json()) as { detail?: unknown; message?: unknown }
         if (typeof body.detail === 'string' && body.detail) {
-          message = body.detail
+          rawDetail = body.detail
         } else if (typeof body.message === 'string' && body.message) {
-          message = body.message
+          rawDetail = body.message
         }
       } catch {
         // ignore non-JSON body
       }
-      throw new SyncHttpError(response.status, message)
+      throw new SyncHttpError(response.status, humanizeHttpStatus(response.status, rawDetail))
     }
 
-    return (await response.json()) as {
-      answer: string
-      sources: Array<{ title: string; section: string; source: string }>
-      mode: string
+    try {
+      return (await response.json()) as {
+        answer: string
+        sources: Array<{ title: string; section: string; source: string }>
+        mode: string
+      }
+    } catch (err) {
+      throw new Error(humanizeError(err, 'Сервер вернул некорректный ответ. Попробуйте позже.'))
     }
   }
 
@@ -701,7 +707,7 @@ export class ApiSyncTransport implements SyncTransport {
       30_000
     )
     if (!response.ok) {
-      throw new SyncHttpError(response.status, `HTTP ${response.status}`)
+      throw new SyncHttpError(response.status, humanizeHttpStatus(response.status))
     }
     return response.blob()
   }

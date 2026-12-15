@@ -118,6 +118,7 @@ export const useSpacesStore = defineStore('spaces', () => {
     spaces,
     membersBySpace,
     loading,
+    initialized,
     isSupported,
     loadSpaces,
     createSpace,

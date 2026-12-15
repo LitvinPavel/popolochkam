@@ -47,6 +47,7 @@ import {
   ApiSyncTransport,
   type TelegramIntegrationStatus
 } from '@/services/sync/ApiSyncTransport'
+import { humanizeError } from '@/utils/errorMessages'
 import { noteToMarkdown } from '@/utils/formatters'
 import { useAuthStore } from '@/stores/authStore'
 import { useNotesStore } from '@/stores/notesStore'
@@ -174,7 +175,7 @@ async function handleDeleteContextItem(itemId: string) {
     contextItems.value = contextItems.value.filter((item) => item.id !== itemId)
     toast.info('Запись удалена из памяти')
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : 'Не удалось удалить запись')
+    toast.error(humanizeError(err, 'Не удалось удалить запись'))
   } finally {
     contextBusy.value = false
   }
@@ -189,7 +190,7 @@ async function handleClearContext() {
     contextItems.value = []
     toast.info('Накопленный контекст очищен')
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : 'Не удалось очистить контекст')
+    toast.error(humanizeError(err, 'Не удалось очистить контекст'))
   } finally {
     contextBusy.value = false
   }
@@ -244,7 +245,7 @@ async function loadProfile() {
     initialEnabled.value = profile.ai_instructions_enabled
   } catch (err) {
     loadFailed.value = true
-    errorText.value = err instanceof Error ? err.message : 'Не удалось загрузить профиль'
+    errorText.value = humanizeError(err, 'Не удалось загрузить профиль')
   } finally {
     loading.value = false
   }
@@ -285,7 +286,7 @@ async function saveProfile() {
       savedOk.value = false
     }, 2000)
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Не удалось сохранить инструкции'
+    const msg = humanizeError(err, 'Не удалось сохранить инструкции')
     errorText.value = msg
     toast.error(msg)
   } finally {
@@ -307,7 +308,7 @@ async function handleCreateSpace() {
       toast.success(`Пространство «${created.name}» создано`)
     }
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : 'Не удалось создать пространство')
+    toast.error(humanizeError(err, 'Не удалось создать пространство'))
   } finally {
     creatingSpace.value = false
   }
@@ -343,7 +344,7 @@ async function handleGenerateInvite(spaceId: string) {
       toast.success('Ссылка-приглашение скопирована')
     }
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : 'Не удалось создать приглашение')
+    toast.error(humanizeError(err, 'Не удалось создать приглашение'))
   } finally {
     busySpaceAction.value = { ...busySpaceAction.value, [spaceId]: false }
   }
@@ -362,7 +363,7 @@ async function handleRemoveMember(spaceId: string, userId: string) {
     await spacesStore.removeMember(spaceId, userId)
     toast.info('Участник удалён из пространства')
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : 'Не удалось удалить участника')
+    toast.error(humanizeError(err, 'Не удалось удалить участника'))
   } finally {
     busySpaceAction.value = { ...busySpaceAction.value, [spaceId]: false }
   }
@@ -377,7 +378,7 @@ async function handleDeleteSpace(spaceId: string, name: string) {
     }
     toast.info(`Пространство «${name}» удалено`)
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : 'Не удалось удалить пространство')
+    toast.error(humanizeError(err, 'Не удалось удалить пространство'))
   } finally {
     busySpaceAction.value = { ...busySpaceAction.value, [spaceId]: false }
   }
@@ -437,7 +438,7 @@ async function handleGenerateTelegramLink() {
     telegramStatus.value = await transport.generateTelegramLinkToken()
     toast.success('Код привязки для Telegram создан')
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : 'Не удалось создать код')
+    toast.error(humanizeError(err, 'Не удалось создать код'))
   } finally {
     telegramLoading.value = false
   }
@@ -463,7 +464,7 @@ async function handleUnlinkTelegram() {
     }
     toast.info('Telegram отвязан')
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : 'Не удалось отвязать Telegram')
+    toast.error(humanizeError(err, 'Не удалось отвязать Telegram'))
   } finally {
     telegramLoading.value = false
   }
@@ -534,7 +535,7 @@ async function handleExport(kind: 'zip' | 'single' | 'ics') {
     triggerBlobDownload(new Blob([md], { type: 'text/markdown;charset=utf-8' }), 'popolochkam-notes.md')
     toast.success('Локальная Markdown-база скачана')
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : 'Ошибка экспорта')
+    toast.error(humanizeError(err, 'Ошибка экспорта'))
   } finally {
     exportBusy.value = null
   }
@@ -761,9 +762,11 @@ onMounted(() => {
           </button>
         </form>
 
-        <div v-if="spacesStore.loading" class="spaces-loading">
-          <Loader2 :size="16" class="spin-icon" />
-          <span>Загружаем пространства…</span>
+        <div v-if="spacesStore.loading" class="spaces-list" aria-hidden="true">
+          <div v-for="idx in 2" :key="idx" class="skeleton-card">
+            <span class="skeleton skeleton-line skeleton-line--lg" style="width: 45%" />
+            <span class="skeleton skeleton-line" style="width: 68%" />
+          </div>
         </div>
 
         <div v-else-if="spacesStore.spaces.length === 0" class="spaces-empty">
@@ -945,9 +948,11 @@ onMounted(() => {
           </button>
         </header>
 
-        <div v-if="contextLoading" class="spaces-loading">
-          <Loader2 :size="16" class="spin-icon" />
-          <span>Загружаем накопленный контекст…</span>
+        <div v-if="contextLoading" class="context-list" aria-hidden="true">
+          <div v-for="idx in 3" :key="idx" class="skeleton-card">
+            <span class="skeleton skeleton-line skeleton-line--lg" style="width: 52%" />
+            <span class="skeleton skeleton-line" style="width: 85%" />
+          </div>
         </div>
 
         <div v-else-if="contextItems.length === 0" class="spaces-empty">

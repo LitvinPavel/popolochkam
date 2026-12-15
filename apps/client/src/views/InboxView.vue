@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Hash, Loader2, Search, Users, X } from 'lucide-vue-next'
+import { Hash, Search, Users, X } from 'lucide-vue-next'
 import NoteCard from '@/components/inbox/NoteCard.vue'
 import NoteDetailPanel from '@/components/inbox/NoteDetailPanel.vue'
 import { useNotesStore } from '@/stores/notesStore'
@@ -206,12 +206,7 @@ function handleDelete(noteId: string) {
           {{ filteredNotes.length }} {{ pluralizeIdeas(filteredNotes.length) }}
         </span>
       </div>
-      <div v-if="store.isInitialLoading" class="header-actions">
-        <span class="loading-pill">
-          <Loader2 :size="14" class="spin-icon" />
-          <span>Загрузка…</span>
-        </span>
-      </div>
+
     </div>
 
     <div v-if="spacesStore.spaces.length > 0" class="space-tabs-wrap">
@@ -303,9 +298,22 @@ function handleDelete(noteId: string) {
       </div>
     </div>
 
-    <div v-if="store.isInitialLoading && filteredNotes.length === 0" class="empty-state">
-      <Loader2 :size="22" class="spin-icon" />
-      <p class="empty-title">Загружаем идеи…</p>
+    <div v-if="store.isInitialLoading && filteredNotes.length === 0" class="ideas-split" aria-hidden="true">
+      <div class="notes-list">
+        <div v-for="idx in 4" :key="idx" class="skeleton-card">
+          <span class="skeleton skeleton-line skeleton-line--lg" :style="{ width: idx % 2 === 0 ? '74%' : '60%' }" />
+          <span class="skeleton skeleton-line" style="width: 92%" />
+          <span class="skeleton skeleton-line" style="width: 48%" />
+        </div>
+      </div>
+      <div class="detail-desktop">
+        <div class="skeleton-card" style="padding: 20px; gap: 12px">
+          <span class="skeleton skeleton-line skeleton-line--lg" style="width: 55%" />
+          <span class="skeleton skeleton-line" style="width: 90%" />
+          <span class="skeleton skeleton-line" style="width: 84%" />
+          <span class="skeleton skeleton-line" style="width: 65%" />
+        </div>
+      </div>
     </div>
 
     <div v-else-if="filteredNotes.length === 0" class="empty-state">
