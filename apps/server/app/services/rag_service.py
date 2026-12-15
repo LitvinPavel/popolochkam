@@ -8,6 +8,7 @@ import logging
 import math
 from pathlib import Path
 import re
+import time
 from typing import Any
 
 from .ai_pipeline import call_gigachat_text
@@ -44,8 +45,18 @@ FAQ_SYSTEM_PROMPT = (
 
 _cached_index: dict[str, Any] | None = None
 
+# Per-IP burst limit (4/min) and daily hard limit (30/day) to protect public FAQ endpoint
+faq_rate_limiter = SlidingWindowRateLimiter(max_requests=4, window_seconds=60)
+faq_daily_request_limiter = SlidingWindowRateLimiter(max_requests=30, window_seconds=86400)
 
-faq_rate_limiter = SlidingWindowRateLimiter(max_requests=12, window_seconds=60)
+# Unauthenticated LLM budget: max 8 GigaChat answers/day per IP and 100/day globally;
+# beyond that, fall back to zero-cost extractive answers from the local RAG index.
+faq_daily_llm_ip_limiter = SlidingWindowRateLimiter(max_requests=8, window_seconds=86400)
+faq_daily_llm_global_limiter = SlidingWindowRateLimiter(max_requests=100, window_seconds=86400)
+
+_FAQ_CACHE_TTL_SEC = 3600.0
+_FAQ_CACHE_MAX_ITEMS = 128
+_faq_answer_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
 def normalize_token(token: str) -> str:
@@ -172,12 +183,24 @@ def _build_extractive_fallback(chunks: list[dict[str, Any]]) -> str:
     return f"{top.get('section', 'Справка')}: {snippet}"
 
 
-async def answer_faq_question(question: str) -> dict[str, Any]:
+async def answer_faq_question(
+    question: str,
+    client_ip: str | None = None,
+) -> dict[str, Any]:
     cleaned = question.strip()
     if len(cleaned) < MIN_QUESTION_LEN:
         raise ValueError(f"Вопрос должен быть не короче {MIN_QUESTION_LEN} символов")
     if len(cleaned) > MAX_QUESTION_LEN:
         raise ValueError(f"Вопрос не должен превышать {MAX_QUESTION_LEN} символов")
+
+    cache_key = re.sub(r"\s+", " ", cleaned.lower())
+    now = time.monotonic()
+    cached = _faq_answer_cache.get(cache_key)
+    if cached is not None:
+        ts, cached_res = cached
+        if now - ts < _FAQ_CACHE_TTL_SEC:
+            return dict(cached_res)
+        _faq_answer_cache.pop(cache_key, None)
 
     chunks = retrieve_chunks(cleaned, top_k=4)
     if not chunks:
@@ -196,6 +219,17 @@ async def answer_faq_question(question: str) -> dict[str, Any]:
         for c in chunks[:3]
     ]
 
+    if client_ip is not None:
+        ip_allowed = faq_daily_llm_ip_limiter.allow(client_ip, now=now)
+        global_allowed = faq_daily_llm_global_limiter.allow("__global__", now=now) if ip_allowed else False
+        if not ip_allowed or not global_allowed:
+            logger.info("FAQ LLM quota reached for ip=%s; serving extractive fallback", client_ip)
+            return {
+                "answer": _build_extractive_fallback(chunks),
+                "sources": sources,
+                "mode": "extractive_fallback",
+            }
+
     context_blocks = [
         f"[{idx + 1}] {c.get('section', '')}\n{c.get('text', '')}"
         for idx, c in enumerate(chunks)
@@ -213,11 +247,16 @@ async def answer_faq_question(question: str) -> dict[str, Any]:
             temperature=0.1,
             max_tokens=450,
         )
-        return {
+        result = {
             "answer": answer,
             "sources": sources,
             "mode": "gigachat",
         }
+        if len(_faq_answer_cache) >= _FAQ_CACHE_MAX_ITEMS:
+            oldest_key = next(iter(_faq_answer_cache))
+            _faq_answer_cache.pop(oldest_key, None)
+        _faq_answer_cache[cache_key] = (now, result)
+        return dict(result)
     except Exception as exc:
         logger.warning("FAQ GigaChat call failed, using extractive fallback: %s", exc)
         return {
