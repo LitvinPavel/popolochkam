@@ -55,6 +55,7 @@ function isChecklist(note: Note): boolean {
 
 const scopedTaskNotes = computed(() =>
   store.sortedNotes.filter((note) => {
+    if (note.status !== 'structured') return false
     if (resolveNoteKind(note) !== 'task') return false
     if (spaceFilter.value === 'personal' && note.space_id) return false
     if (
@@ -286,7 +287,7 @@ function formatDue(note: Note): { label: string; overdue: boolean } | null {
         <article v-if="isChecklist(note)" class="checklist-card">
           <div class="checklist-head">
             <RouterLink
-              :to="{ name: 'note-detail', params: { id: note.id } }"
+              :to="{ name: 'task-detail', params: { id: note.id } }"
               class="checklist-title-link"
             >
               <span class="checklist-title">{{ note.title }}</span>
@@ -296,7 +297,7 @@ function formatDue(note: Note): { label: string; overdue: boolean } | null {
             </RouterLink>
 
             <RouterLink
-              :to="{ name: 'note-detail', params: { id: note.id } }"
+              :to="{ name: 'task-detail', params: { id: note.id } }"
               class="open-detail-btn"
               aria-label="Открыть заметку"
             >
@@ -376,7 +377,7 @@ function formatDue(note: Note): { label: string; overdue: boolean } | null {
           </label>
 
           <RouterLink
-            :to="{ name: 'note-detail', params: { id: note.id } }"
+            :to="{ name: 'task-detail', params: { id: note.id } }"
             class="open-detail-btn"
             aria-label="Открыть дело"
           >
@@ -403,7 +404,7 @@ function formatDue(note: Note): { label: string; overdue: boolean } | null {
             <article v-if="isChecklist(note)" class="checklist-card checklist-card--done">
               <div class="checklist-head">
                 <RouterLink
-                  :to="{ name: 'note-detail', params: { id: note.id } }"
+                  :to="{ name: 'task-detail', params: { id: note.id } }"
                   class="checklist-title-link"
                 >
                   <span class="checklist-title check-text--done">{{ note.title }}</span>
@@ -412,7 +413,7 @@ function formatDue(note: Note): { label: string; overdue: boolean } | null {
                   </span>
                 </RouterLink>
                 <RouterLink
-                  :to="{ name: 'note-detail', params: { id: note.id } }"
+                  :to="{ name: 'task-detail', params: { id: note.id } }"
                   class="open-detail-btn"
                   aria-label="Открыть список"
                 >
@@ -449,7 +450,7 @@ function formatDue(note: Note): { label: string; overdue: boolean } | null {
                 </span>
               </label>
               <RouterLink
-                :to="{ name: 'note-detail', params: { id: note.id } }"
+                :to="{ name: 'task-detail', params: { id: note.id } }"
                 class="open-detail-btn"
                 aria-label="Открыть дело"
               >

@@ -164,6 +164,10 @@ export const useNotesStore = defineStore('notes', () => {
     )
   )
 
+  const pendingNotes = computed(() =>
+    sortedNotes.value.filter((n) => n.status !== 'structured')
+  )
+
   const pendingCount = computed(
     () =>
       notes.value.filter(
@@ -1247,6 +1251,7 @@ export const useNotesStore = defineStore('notes', () => {
     simulatedOffline,
     isSyncing,
     lastSyncError,
+    pendingNotes,
     pendingCount,
     syncHealth,
     allTags,

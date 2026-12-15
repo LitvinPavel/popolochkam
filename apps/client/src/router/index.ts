@@ -18,6 +18,7 @@ export const router = createRouter({
     { path: '/invite/:token', name: 'invite', component: InviteView },
     { path: '/', name: 'capture', component: CaptureView },
     { path: '/tasks', name: 'tasks', component: TasksView },
+    { path: '/tasks/:id', name: 'task-detail', component: NoteDetailView },
     { path: '/ideas', name: 'ideas', component: InboxView },
     { path: '/inbox', redirect: '/ideas' },
     { path: '/inbox/:id', name: 'note-detail', component: NoteDetailView },

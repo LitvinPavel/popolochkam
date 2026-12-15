@@ -6,6 +6,7 @@ import ToastContainer from '@/components/common/ToastContainer.vue'
 import AppHeader from '@/components/layout/AppHeader.vue'
 import MobileNav from '@/components/layout/MobileNav.vue'
 import SettingsDrawer from '@/components/layout/SettingsDrawer.vue'
+import { useSettingsDrawer } from '@/composables/useSettingsDrawer'
 import { useApkUpdate } from '@/composables/useApkUpdate'
 import { usePwaUpdate } from '@/composables/usePwaUpdate'
 import { useTheme } from '@/composables/useTheme'
@@ -88,6 +89,61 @@ async function handleSyncOnly() {
   void checkForApkUpdate()
 }
 
+const { isOpen: isSettingsOpen, open: openSettingsDrawer, close: closeSettingsDrawer } = useSettingsDrawer()
+const TAB_ROUTES = ['/', '/tasks', '/ideas', '/assistant'] as const
+
+let swipeStartX = 0
+let swipeStartY = 0
+let swipeStartTime = 0
+let swipeIgnore = false
+
+function onAppTouchStart(e: TouchEvent) {
+  const touch = e.touches[0]
+  if (!touch || typeof window === 'undefined') return
+  const x = touch.clientX
+  if (x < 28 || x > window.innerWidth - 28) {
+    swipeIgnore = true
+    return
+  }
+  const target = e.target as HTMLElement | null
+  if (target?.closest('input, textarea, select, .controls-bar, .space-tabs, .tags-strip, .quick-chips')) {
+    swipeIgnore = true
+    return
+  }
+  swipeIgnore = false
+  swipeStartX = x
+  swipeStartY = touch.clientY
+  swipeStartTime = Date.now()
+}
+
+function onAppTouchEnd(e: TouchEvent) {
+  if (swipeIgnore || !swipeStartTime) return
+  const touch = e.changedTouches[0]
+  if (!touch) return
+  const dt = Date.now() - swipeStartTime
+  swipeStartTime = 0
+  if (dt > 550) return
+  const dx = touch.clientX - swipeStartX
+  const dy = touch.clientY - swipeStartY
+  if (Math.abs(dx) < 64 || Math.abs(dx) < Math.abs(dy) * 1.5) return
+
+  if (isSettingsOpen.value) {
+    if (dx > 0) closeSettingsDrawer()
+    return
+  }
+  const idx = TAB_ROUTES.indexOf(route.path as (typeof TAB_ROUTES)[number])
+  if (idx === -1) return
+  if (dx < 0) {
+    if (idx < TAB_ROUTES.length - 1) {
+      void router.push(TAB_ROUTES[idx + 1])
+    } else {
+      openSettingsDrawer()
+    }
+  } else if (idx > 0) {
+    void router.push(TAB_ROUTES[idx - 1])
+  }
+}
+
 async function handleLogout() {
   await authStore.signOut()
   await store.onAuthSignedOut()
@@ -109,6 +165,7 @@ async function handleLogout() {
     <AppHeader
       :health="store.syncHealth"
       :pending-count="store.pendingCount"
+      :pending-notes="store.pendingNotes"
       :last-sync-error="store.lastSyncError"
       :theme="theme"
       :show-logout="authStore.isAuthEnabled && authStore.isAuthenticated"
@@ -149,7 +206,11 @@ async function handleLogout() {
       </button>
     </div>
 
-    <div class="app-content">
+    <div
+      class="app-content"
+      @touchstart.passive="onAppTouchStart"
+      @touchend.passive="onAppTouchEnd"
+    >
       <RouterView />
     </div>
 

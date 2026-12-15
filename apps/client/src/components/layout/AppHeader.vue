@@ -8,12 +8,13 @@ import { useSettingsDrawer } from '@/composables/useSettingsDrawer'
 import type { ThemeMode } from '@/composables/useTheme'
 import { useNotificationsStore } from '@/stores/notificationsStore'
 import { useSpacesStore } from '@/stores/spacesStore'
-import type { SyncHealth } from '@/types/note'
+import type { Note, SyncHealth } from '@/types/note'
 import { formatRecordedAt } from '@/utils/formatters'
 
 interface Props {
   health: SyncHealth
   pendingCount: number
+  pendingNotes?: Note[]
   lastSyncError?: string | null
   theme: ThemeMode
   showLogout?: boolean
@@ -26,7 +27,7 @@ interface Emits {
   logout: []
 }
 
-const props = defineProps<Props>()
+defineProps<Props>()
 const emit = defineEmits<Emits>()
 
 const route = useRoute()
@@ -49,7 +50,7 @@ const showBell = computed(
 
 const navLinks = computed(() => [
   { to: '/', label: 'Запись', icon: Mic, badge: 0 },
-  { to: '/tasks', label: 'Дела', icon: CheckSquare, badge: props.pendingCount },
+  { to: '/tasks', label: 'Дела', icon: CheckSquare, badge: 0 },
   { to: '/ideas', label: 'Идеи', icon: Lightbulb, badge: 0 },
   { to: '/assistant', label: 'Ассистент', icon: Sparkles, badge: 0 }
 ])
@@ -98,7 +99,9 @@ function handleNotificationClick(id: string, noteId: string) {
             'nav-pill--active':
               item.to === '/ideas'
                 ? route.path === '/ideas' || route.path.startsWith('/inbox/')
-                : route.path === item.to
+                : item.to === '/tasks'
+                  ? route.path === '/tasks' || route.path.startsWith('/tasks/')
+                  : route.path === item.to
           }"
         >
           <component :is="item.icon" :size="16" />
@@ -122,6 +125,7 @@ function handleNotificationClick(id: string, noteId: string) {
           v-if="!isPublicRoute"
           :health="health"
           :pending-count="pendingCount"
+          :pending-notes="pendingNotes"
           :error-message="lastSyncError"
           compact
           @sync-click="emit('syncNow')"

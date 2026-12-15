@@ -5,6 +5,8 @@ import { ArrowLeft, Loader2 } from 'lucide-vue-next'
 import NoteDetailPanel from '@/components/inbox/NoteDetailPanel.vue'
 import { useNotesStore } from '@/stores/notesStore'
 
+import { resolveNoteKind } from '@/utils/formatters'
+
 const route = useRoute()
 const router = useRouter()
 const store = useNotesStore()
@@ -13,31 +15,69 @@ const noteId = computed(() => (typeof route.params.id === 'string' ? route.param
 
 const note = computed(() => store.notes.find((n) => n.id === noteId.value) ?? null)
 
+const fallbackBackPath = computed(() => {
+  if (route.name === 'task-detail') return '/tasks'
+  if (note.value && resolveNoteKind(note.value) === 'task') return '/tasks'
+  return '/ideas'
+})
+
 function goBack() {
   if (typeof window !== 'undefined' && window.history.length > 1) {
     router.back()
     return
   }
-  void router.push('/ideas')
+  void router.push(fallbackBackPath.value)
 }
 
 function handleSelectNote(targetId: string) {
   if (!targetId || targetId === noteId.value) return
-  void router.push({ name: 'note-detail', params: { id: targetId } })
+  const target = store.notes.find((n) => n.id === targetId)
+  const routeName = target && resolveNoteKind(target) === 'task' ? 'task-detail' : 'note-detail'
+  void router.push({ name: routeName, params: { id: targetId } })
 }
 
 function handleDelete(id: string) {
+  const backTo = fallbackBackPath.value
   store.deleteNote(id)
   if (typeof window !== 'undefined' && window.history.length > 1) {
     router.back()
     return
   }
-  void router.replace('/ideas')
+  void router.replace(backTo)
+}
+
+let swipeStartX = 0
+let swipeStartY = 0
+let swipeStartTime = 0
+
+function onTouchStart(e: TouchEvent) {
+  const touch = e.touches[0]
+  if (!touch) return
+  swipeStartX = touch.clientX
+  swipeStartY = touch.clientY
+  swipeStartTime = Date.now()
+}
+
+function onTouchEnd(e: TouchEvent) {
+  const touch = e.changedTouches[0]
+  if (!touch || !swipeStartTime) return
+  const dt = Date.now() - swipeStartTime
+  swipeStartTime = 0
+  if (dt > 550) return
+  const dx = touch.clientX - swipeStartX
+  const dy = touch.clientY - swipeStartY
+  if (dx > 70 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+    goBack()
+  }
 }
 </script>
 
 <template>
-  <main class="note-detail-page">
+  <main
+    class="note-detail-page"
+    @touchstart.passive="onTouchStart"
+    @touchend.passive="onTouchEnd"
+  >
     <div class="note-detail-topbar">
       <button type="button" class="back-btn" @click="goBack">
         <ArrowLeft :size="17" />

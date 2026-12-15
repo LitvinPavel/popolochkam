@@ -183,6 +183,9 @@ async function handleRefreshStatus() {
 }
 
 const activeKind = computed<NoteKind>(() => resolveNoteKind(props.note))
+const isSingleTaskNote = computed(
+  () => activeKind.value === 'task' && props.note.action_items.length === 1
+)
 
 function setNoteKind(kind: NoteKind) {
   if (activeKind.value === kind) return
@@ -711,7 +714,18 @@ function downloadMarkdown() {
     <template v-else>
       <!-- 1b. Заголовок и автор -->
       <div class="detail-head-block">
-        <h2 class="detail-title">{{ note.title }}</h2>
+        <label v-if="isSingleTaskNote" class="single-detail-task">
+          <input
+            type="checkbox"
+            class="task-checkbox single-detail-checkbox"
+            :checked="note.action_items[0].done"
+            @change="emit('toggleAction', note.id, note.action_items[0].id)"
+          />
+          <h2 class="detail-title" :class="{ 'task-done': note.action_items[0].done }">
+            {{ note.title }}
+          </h2>
+        </label>
+        <h2 v-else class="detail-title">{{ note.title }}</h2>
         <div v-if="note.space_id && (note.created_by_label || note.updated_by_label)" class="collab-meta">
           <span v-if="note.created_by_label">Автор: <strong>{{ note.created_by_label }}</strong></span>
           <span v-if="note.updated_by_label && note.updated_by_label !== note.created_by_label">
@@ -899,54 +913,56 @@ function downloadMarkdown() {
 
     <!-- 3. Задачи как главный интерактивный элемент -->
     <div v-if="!isEditing && (note.action_items.length > 0 || !note.id.startsWith('local-'))" class="detail-section detail-section--tasks">
-      <div class="section-header-row">
-        <div class="tasks-title-wrap">
-          <h3 class="section-heading">Задачи</h3>
-          <span v-if="totalTasks > 0" class="tasks-counter">
-            {{ doneTasks }}/{{ totalTasks }}
-          </span>
-        </div>
-        <button
-          v-if="note.action_items.length > 0"
-          type="button"
-          class="inline-action-btn"
-          title="Скопировать список с чекбоксами"
-          @click="copyChecklist"
-        >
-          <Check v-if="copiedListToast" :size="14" />
-          <ListChecks v-else :size="14" />
-          <span>{{ copiedListToast ? 'Скопировано' : 'Копировать списком' }}</span>
-        </button>
-      </div>
-
-      <ul v-if="note.action_items.length > 0" class="task-list">
-        <li v-for="item in note.action_items" :key="item.id" class="task-row">
-          <label class="task-label">
-            <input
-              type="checkbox"
-              class="task-checkbox"
-              :checked="item.done"
-              @change="emit('toggleAction', note.id, item.id)"
-            />
-            <span class="task-text-wrap">
-              <span :class="{ 'task-done': item.done }">{{ item.text }}</span>
-              <span
-                v-if="note.space_id && (item.completed_by_label || item.created_by_label)"
-                class="task-actor"
-              >
-                {{ item.done && item.completed_by_label ? `✓ ${item.completed_by_label}` : item.created_by_label }}
-              </span>
+      <template v-if="!isSingleTaskNote">
+        <div class="section-header-row">
+          <div class="tasks-title-wrap">
+            <h3 class="section-heading">Задачи</h3>
+            <span v-if="totalTasks > 0" class="tasks-counter">
+              {{ doneTasks }}/{{ totalTasks }}
             </span>
-          </label>
-        </li>
-      </ul>
+          </div>
+          <button
+            v-if="note.action_items.length > 0"
+            type="button"
+            class="inline-action-btn"
+            title="Скопировать список с чекбоксами"
+            @click="copyChecklist"
+          >
+            <Check v-if="copiedListToast" :size="14" />
+            <ListChecks v-else :size="14" />
+            <span>{{ copiedListToast ? 'Скопировано' : 'Копировать списком' }}</span>
+          </button>
+        </div>
+
+        <ul v-if="note.action_items.length > 0" class="task-list">
+          <li v-for="item in note.action_items" :key="item.id" class="task-row">
+            <label class="task-label">
+              <input
+                type="checkbox"
+                class="task-checkbox"
+                :checked="item.done"
+                @change="emit('toggleAction', note.id, item.id)"
+              />
+              <span class="task-text-wrap">
+                <span :class="{ 'task-done': item.done }">{{ item.text }}</span>
+                <span
+                  v-if="note.space_id && (item.completed_by_label || item.created_by_label)"
+                  class="task-actor"
+                >
+                  {{ item.done && item.completed_by_label ? `✓ ${item.completed_by_label}` : item.created_by_label }}
+                </span>
+              </span>
+            </label>
+          </li>
+        </ul>
+      </template>
 
       <form class="add-action-form" @submit.prevent="handleAddQuickAction">
         <input
           v-model="newActionText"
           type="text"
           class="add-action-input"
-          placeholder="Добавить задачу…"
+          :placeholder="isSingleTaskNote ? 'Добавить подзадачу…' : 'Добавить задачу…'"
         />
         <button
           type="submit"
@@ -1071,7 +1087,6 @@ function downloadMarkdown() {
         <span class="secondary-toggle-title">
           <SlidersHorizontal :size="14" />
           <span>Дополнительно</span>
-          <span class="secondary-toggle-hint">экспорт, расшифровка и действия</span>
         </span>
         <ChevronUp v-if="showSecondary" :size="16" />
         <ChevronDown v-else :size="16" />
@@ -1388,6 +1403,20 @@ function downloadMarkdown() {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.single-detail-task {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.single-detail-checkbox {
+  margin-top: 5px;
+  width: 19px;
+  height: 19px;
+  flex-shrink: 0;
 }
 
 .detail-title {

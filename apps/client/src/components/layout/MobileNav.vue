@@ -7,7 +7,7 @@ interface Props {
   pendingCount: number
 }
 
-const props = defineProps<Props>()
+defineProps<Props>()
 const route = useRoute()
 const { open: openSettingsDrawer } = useSettingsDrawer()
 </script>
@@ -28,11 +28,10 @@ const { open: openSettingsDrawer } = useSettingsDrawer()
     <RouterLink
       to="/tasks"
       class="mobile-tab"
-      :class="{ 'mobile-tab--active': route.path === '/tasks' }"
+      :class="{ 'mobile-tab--active': route.path === '/tasks' || route.path.startsWith('/tasks/') }"
     >
       <span class="tab-icon-wrap">
         <CheckSquare :size="20" />
-        <span v-if="props.pendingCount > 0" class="tab-badge">{{ props.pendingCount }}</span>
       </span>
       <span class="tab-label">Дела</span>
     </RouterLink>

@@ -41,6 +41,7 @@ const hasActiveFilters = computed(() =>
 
 const ideaNotes = computed(() =>
   store.sortedNotes.filter((note) => {
+    if (note.status !== 'structured') return false
     if (resolveNoteKind(note) !== 'idea') return false
     if (spaceFilter.value === 'personal' && note.space_id) return false
     if (
