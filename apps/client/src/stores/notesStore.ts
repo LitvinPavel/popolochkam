@@ -31,7 +31,7 @@ export type NoteProcessingStep = 'transcribing' | 'structuring' | 'appending'
 
 const DEMO_SEED_META_KEY = 'demo_seeded_v1'
 const POLL_INTERVAL_MS = 2500
-const MAX_POLL_ATTEMPTS = 24
+const MAX_POLL_ATTEMPTS = 48
 
 function createUuid(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -166,12 +166,20 @@ export const useNotesStore = defineStore('notes', () => {
 
   const pendingCount = computed(
     () =>
-      notes.value.filter((n) => n.status === 'pending_sync' || n.status === 'uploading').length
+      notes.value.filter(
+        (n) =>
+          n.status === 'pending_sync' ||
+          n.status === 'uploading' ||
+          n.status === 'queued' ||
+          n.status === 'transcribed'
+      ).length
   )
+
+  const hasActiveProcessing = computed(() => Object.keys(processingSteps.value).length > 0)
 
   const syncHealth = computed<SyncHealth>(() => {
     if (isOffline.value) return 'offline'
-    if (isSyncing.value) return 'syncing'
+    if (isSyncing.value || hasActiveProcessing.value) return 'syncing'
     if (lastSyncError.value) return 'error'
     if (pendingCount.value > 0) return 'pending'
     return 'synced'

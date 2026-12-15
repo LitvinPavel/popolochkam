@@ -288,7 +288,7 @@ export class ApiSyncTransport implements SyncTransport {
         method: 'POST',
         body: form
       },
-      35_000
+      60_000
     )
   }
 

@@ -167,6 +167,20 @@ async def create_audio_note(
     existing = result.scalar_one_or_none()
     if existing:
         await get_accessible_note(db, existing.id, current_user.user_id)
+        stale_sec = (
+            (datetime.now(timezone.utc) - existing.updated_at).total_seconds()
+            if existing.updated_at
+            else 999.0
+        )
+        if existing.status == NoteStatus.queued.value and stale_sec > 20 and (IS_SYNC_AI or not auto_structure):
+            existing = await transcribe_note(db, existing, audio_mime=file.content_type)
+            if auto_structure and existing.status == NoteStatus.transcribed.value:
+                existing = await structure_note(
+                    db,
+                    existing,
+                    allow_merge=True,
+                    user_timezone=request.headers.get("X-Timezone"),
+                )
         return await _single_note_schema(db, existing)
 
     parsed_recorded_at = _parse_recorded_at(recorded_at)

@@ -32,7 +32,7 @@ const label = computed(() => {
     case 'error':
       return props.errorMessage ? `Ошибка: ${props.errorMessage}` : 'Ошибка синхронизации'
     case 'pending':
-      return `В очереди: ${props.pendingCount}`
+      return `В обработке: ${props.pendingCount}`
     case 'synced':
       return isHovered.value ? 'Обновить' : 'Всё по полочкам'
   }
@@ -45,7 +45,7 @@ const tooltip = computed(() => {
       : 'Ошибка синхронизации. Нажатие повторит отправку.'
   }
   if (props.health === 'synced') return 'Обновить и синхронизировать заметки'
-  if (props.health === 'pending') return `В очереди: ${props.pendingCount}. Нажатие отправит сейчас.`
+  if (props.health === 'pending') return `В обработке: ${props.pendingCount}. Нажатие обновит статусы.`
   return label.value
 })
 

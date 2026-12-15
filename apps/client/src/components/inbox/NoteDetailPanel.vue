@@ -148,6 +148,40 @@ const lifecycleStages = computed(() =>
   getNoteLifecycleStages(props.note.status, props.processingStep)
 )
 
+const refreshingStatus = shallowRef(false)
+
+const diagnosticSummary = computed(() => {
+  const updatedMs = new Date(props.note.updated_at).getTime()
+  const diffSec = Number.isNaN(updatedMs)
+    ? null
+    : Math.max(0, Math.round((Date.now() - updatedMs) / 1000))
+  const ageLabel =
+    diffSec === null
+      ? ''
+      : diffSec < 60
+        ? `${diffSec} сек`
+        : diffSec < 3600
+          ? `${Math.floor(diffSec / 60)} мин`
+          : `${Math.floor(diffSec / 3600)} ч`
+  const parts = [
+    `Статус: ${props.note.status}`,
+    ...(ageLabel ? [`в этом статусе: ${ageLabel}`] : []),
+    `аудио: ${props.note.audio_url ? 'есть' : 'нет'}`,
+    `расшифровка: ${props.note.raw_transcript?.trim() ? 'есть' : 'нет'}`
+  ]
+  return parts.join(' · ')
+})
+
+async function handleRefreshStatus() {
+  if (refreshingStatus.value || props.note.id.startsWith('local-')) return
+  refreshingStatus.value = true
+  try {
+    await notesStore.refreshSingleNote(props.note.id)
+  } finally {
+    refreshingStatus.value = false
+  }
+}
+
 const activeKind = computed<NoteKind>(() => resolveNoteKind(props.note))
 
 function setNoteKind(kind: NoteKind) {
@@ -536,6 +570,55 @@ function downloadMarkdown() {
               : 'Структурируем заметку через AI…'
         }}
       </span>
+    </div>
+
+    <div
+      v-else-if="note.status === 'queued' || note.status === 'transcribed'"
+      class="diagnostic-banner"
+      role="status"
+    >
+      <div class="diagnostic-text">
+        <strong>
+          {{
+            note.status === 'queued'
+              ? 'Заметка ожидает расшифровки на сервере'
+              : 'Расшифровка готова, ожидает структурирования AI'
+          }}
+        </strong>
+        <span class="diagnostic-meta">{{ diagnosticSummary }}</span>
+        <span v-if="note.error_message" class="diagnostic-err">{{ note.error_message }}</span>
+      </div>
+      <div class="diagnostic-actions">
+        <button
+          v-if="!note.id.startsWith('local-') && note.status === 'queued' && note.audio_url"
+          type="button"
+          class="diagnostic-btn diagnostic-btn--primary"
+          @click="emit('transcribe', note.id)"
+        >
+          <Mic :size="14" />
+          <span>Расшифровать сейчас</span>
+        </button>
+        <button
+          v-if="!note.id.startsWith('local-') && note.status === 'transcribed' && note.raw_transcript"
+          type="button"
+          class="diagnostic-btn diagnostic-btn--primary"
+          @click="emit('structure', note.id)"
+        >
+          <Sparkles :size="14" />
+          <span>Обработать AI</span>
+        </button>
+        <button
+          v-if="!note.id.startsWith('local-')"
+          type="button"
+          class="diagnostic-btn"
+          :disabled="refreshingStatus"
+          @click="handleRefreshStatus"
+        >
+          <Loader2 v-if="refreshingStatus" :size="14" class="spin-icon" />
+          <RotateCcw v-else :size="14" />
+          <span>Обновить</span>
+        </button>
+      </div>
     </div>
 
     <template v-if="isEditing">
@@ -1217,6 +1300,60 @@ function downloadMarkdown() {
   color: var(--accent-primary-text);
   font-size: 0.85rem;
   font-weight: 600;
+}
+
+.diagnostic-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--status-warning-soft);
+  border: 1px solid color-mix(in srgb, var(--status-warning) 30%, transparent);
+}
+
+.diagnostic-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.85rem;
+  color: var(--text-primary);
+}
+
+.diagnostic-meta {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+}
+
+.diagnostic-err {
+  font-size: 0.78rem;
+  color: var(--status-danger);
+}
+
+.diagnostic-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.diagnostic-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.diagnostic-btn--primary {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
 }
 
 .detail-actions {
