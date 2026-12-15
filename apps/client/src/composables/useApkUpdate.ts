@@ -189,7 +189,7 @@ export async function checkForApkUpdate(options?: {
         id: `apk-update-${remoteVersion}`,
         title: 'Доступно обновление «По полочкам»',
         body,
-        route: '/settings/profile',
+        route: '/settings/app',
         tag: `apk-update-${remoteVersion}`,
         actionTypeId: APK_UPDATE_ACTION_TYPE_ID,
         actions: [{ action: APK_UPDATE_ACTION_ID, title: 'Обновить' }],

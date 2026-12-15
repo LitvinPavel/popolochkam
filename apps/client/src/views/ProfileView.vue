@@ -52,7 +52,7 @@ import { useAuthStore } from '@/stores/authStore'
 import { useNotesStore } from '@/stores/notesStore'
 import { useSpacesStore } from '@/stores/spacesStore'
 
-type SettingsSection = 'profile' | 'spaces' | 'ai' | 'faq'
+type SettingsSection = 'profile' | 'spaces' | 'ai' | 'channels' | 'app' | 'faq'
 
 const route = useRoute()
 const router = useRouter()
@@ -78,7 +78,13 @@ const { open: openSettingsDrawer } = useSettingsDrawer()
 
 const activeSection = computed<SettingsSection>(() => {
   const raw = String(route.params.section || 'profile')
-  if (raw === 'spaces' || raw === 'ai' || raw === 'faq') {
+  if (
+    raw === 'spaces' ||
+    raw === 'ai' ||
+    raw === 'channels' ||
+    raw === 'app' ||
+    raw === 'faq'
+  ) {
     return raw
   }
   return 'profile'
@@ -90,6 +96,10 @@ const sectionMeta = computed(() => {
       return { title: 'Общие пространства', icon: Users }
     case 'ai':
       return { title: 'Инструкции для AI', icon: Sparkles }
+    case 'channels':
+      return { title: 'Каналы и экспорт', icon: Link2 }
+    case 'app':
+      return { title: 'Приложение и уведомления', icon: Smartphone }
     case 'faq':
       return { title: 'Помощь и FAQ', icon: HelpCircle }
     default:
@@ -707,6 +717,213 @@ onMounted(() => {
         </div>
       </section>
 
+    </template>
+
+    <section v-else-if="activeSection === 'spaces'" class="profile-card">
+      <header class="card-header">
+        <div>
+          <h2 class="card-title">Совместные списки и заметки</h2>
+          <p class="card-subtitle">
+            Создавайте общие пространства для семьи или команды и делитесь ссылкой-приглашением
+          </p>
+        </div>
+      </header>
+
+      <div v-if="!spacesStore.isSupported || !authStore.isAuthenticated" class="spaces-empty">
+        Войдите в аккаунт, чтобы создавать общие пространства и приглашать участников.
+      </div>
+
+      <template v-else>
+        <form class="space-create-form" @submit.prevent="handleCreateSpace">
+          <input
+            v-model="newSpaceName"
+            type="text"
+            class="space-input"
+            maxlength="120"
+            placeholder="Название пространства (например: Семья)"
+            required
+          />
+          <input
+            v-model="newSpaceHint"
+            type="text"
+            class="space-input"
+            maxlength="300"
+            placeholder="Подсказка по темам (по желанию: покупки, дом, дети)"
+          />
+          <button
+            type="submit"
+            class="btn-primary space-create-btn"
+            :disabled="creatingSpace || !newSpaceName.trim()"
+          >
+            <Loader2 v-if="creatingSpace" :size="15" class="spin-icon" />
+            <Plus v-else :size="15" />
+            <span>{{ creatingSpace ? 'Создание…' : 'Создать пространство' }}</span>
+          </button>
+        </form>
+
+        <div v-if="spacesStore.loading" class="spaces-loading">
+          <Loader2 :size="16" class="spin-icon" />
+          <span>Загружаем пространства…</span>
+        </div>
+
+        <div v-else-if="spacesStore.spaces.length === 0" class="spaces-empty">
+          Пока нет общих пространств — создайте первое или перейдите по ссылке-приглашению.
+        </div>
+
+        <div v-else class="spaces-list">
+          <article v-for="space in spacesStore.spaces" :key="space.id" class="space-item">
+            <div class="space-item-top">
+              <div>
+                <h3 class="space-name">{{ space.name }}</h3>
+                <p class="space-meta">
+                  Участников: {{ space.member_count }} ·
+                  {{ space.role === 'owner' ? 'Владелец' : 'Участник' }}
+                  <template v-if="space.ai_routing_hint">
+                    · {{ space.ai_routing_hint }}
+                  </template>
+                </p>
+              </div>
+              <button
+                type="button"
+                class="btn-outline"
+                @click="toggleSpaceDetails(space.id)"
+              >
+                {{ expandedSpaceId === space.id ? 'Скрыть' : 'Управление' }}
+              </button>
+            </div>
+
+            <div v-if="expandedSpaceId === space.id" class="space-details">
+              <div v-if="space.role === 'owner'" class="space-invite-row">
+                <button
+                  type="button"
+                  class="btn-outline"
+                  :disabled="busySpaceAction[space.id]"
+                  @click="handleGenerateInvite(space.id)"
+                >
+                  <Loader2 v-if="busySpaceAction[space.id]" :size="14" class="spin-icon" />
+                  <Link2 v-else :size="14" />
+                  <span>Создать и скопировать приглашение</span>
+                </button>
+
+                <div v-if="inviteUrls[space.id]" class="invite-url-box">
+                  <input
+                    :value="inviteUrls[space.id]"
+                    type="text"
+                    readonly
+                    class="invite-url-input"
+                  />
+                  <button
+                    type="button"
+                    class="btn-outline"
+                    @click="handleCopyInvite(space.id)"
+                  >
+                    <Copy :size="14" />
+                  </button>
+                </div>
+              </div>
+
+              <div class="members-block">
+                <span class="account-label">Участники</span>
+                <ul class="members-list">
+                  <li
+                    v-for="m in spacesStore.membersBySpace[space.id] ?? []"
+                    :key="m.user_id"
+                    class="member-row"
+                  >
+                    <span>
+                      <strong>{{ m.label }}</strong>
+                      <span v-if="m.email" class="member-email"> ({{ m.email }})</span>
+                      · {{ m.role === 'owner' ? 'Владелец' : 'Участник' }}
+                    </span>
+                    <button
+                      v-if="m.role !== 'owner' && (space.role === 'owner' || m.user_id === authStore.userId)"
+                      type="button"
+                      class="btn-outline btn-outline--danger"
+                      :disabled="busySpaceAction[space.id]"
+                      @click="handleRemoveMember(space.id, m.user_id)"
+                    >
+                      {{ m.user_id === authStore.userId ? 'Выйти' : 'Удалить' }}
+                    </button>
+                  </li>
+                </ul>
+              </div>
+
+              <div v-if="space.role === 'owner'" class="space-danger-row">
+                <button
+                  type="button"
+                  class="btn-outline btn-outline--danger"
+                  :disabled="busySpaceAction[space.id]"
+                  @click="handleDeleteSpace(space.id, space.name)"
+                >
+                  <Trash2 :size="14" />
+                  <span>Удалить пространство</span>
+                </button>
+              </div>
+            </div>
+          </article>
+        </div>
+      </template>
+    </section>
+
+    <template v-else-if="activeSection === 'ai'">
+      <section class="profile-card">
+        <header class="card-header card-header--between">
+          <div>
+            <h2 class="card-title">Персональные правила</h2>
+            <p class="card-subtitle">
+              Расскажите о своей работе, проектах и привычных тегах, чтобы заметки разбирались точнее
+            </p>
+          </div>
+
+          <label class="toggle-switch" :title="enabled ? 'Инструкции включены' : 'Инструкции выключены'">
+            <span class="toggle-state-text">{{ enabled ? 'Вкл' : 'Выкл' }}</span>
+            <input v-model="enabled" type="checkbox" class="toggle-input" :disabled="loadFailed" />
+            <span class="toggle-track" />
+          </label>
+        </header>
+
+        <textarea
+          v-model="instructions"
+          rows="8"
+          maxlength="4000"
+          class="instructions-textarea"
+          :disabled="loading || loadFailed"
+          placeholder="Например: Сфера — дизайн и разработка интерфейсов. В заметках часто встречаются рабочие термины и названия проектов. Задачи формулировать кратко. Предпочтительные теги: работа, проект, дом, покупки, идеи."
+        />
+
+        <div class="instructions-footer">
+          <span class="char-counter">{{ instructions.length }} / 4000</span>
+
+          <div class="save-group">
+            <button
+              v-if="loadFailed"
+              type="button"
+              class="btn-outline"
+              :disabled="loading"
+              @click="loadProfile"
+            >
+              <RefreshCw :size="14" :class="{ 'spin-icon': loading }" />
+              <span>Повторить загрузку</span>
+            </button>
+
+            <span v-if="errorText" class="error-inline">{{ errorText }}</span>
+            <span v-else-if="savedOk" class="saved-inline">
+              <Check :size="15" />
+              <span>Сохранено</span>
+            </span>
+
+            <button
+              type="button"
+              class="btn-primary"
+              :disabled="saving || loading || loadFailed || !isDirty"
+              @click="saveProfile"
+            >
+              {{ saving ? 'Сохранение…' : 'Сохранить инструкции' }}
+            </button>
+          </div>
+        </div>
+      </section>
+
       <section class="profile-card">
         <header class="card-header card-header--between">
           <div>
@@ -759,191 +976,9 @@ onMounted(() => {
           </li>
         </ul>
       </section>
+    </template>
 
-      <section class="profile-card">
-        <header class="card-header card-header--between">
-          <div>
-            <h2 class="card-title">
-              <Bell :size="17" class="accent-icon inline-title-icon" />
-              Уведомления на телефоне
-            </h2>
-            <p class="card-subtitle">
-              Дублировать новые события в системную ленту уведомлений, даже когда раздел уведомлений закрыт
-            </p>
-          </div>
-          <span
-            class="integration-badge"
-            :class="{ 'integration-badge--ok': systemNotifPermission === 'granted' && systemNotifEnabled }"
-          >
-            {{ systemNotifStatusLabel }}
-          </span>
-        </header>
-
-        <div class="integration-actions">
-          <button
-            v-if="systemNotifSupported && systemNotifPermission !== 'granted'"
-            type="button"
-            class="btn-primary"
-            :disabled="systemNotifBusy || systemNotifPermission === 'denied'"
-            @click="handleEnableSystemNotifications"
-          >
-            <Loader2 v-if="systemNotifBusy" :size="14" class="spin-icon" />
-            <Bell v-else :size="14" />
-            <span>Разрешить уведомления</span>
-          </button>
-
-          <template v-else-if="systemNotifPermission === 'granted'">
-            <button
-              type="button"
-              class="btn-outline"
-              @click="handleToggleSystemNotifications"
-            >
-              <span>{{ systemNotifEnabled ? 'Выключить дублирование' : 'Включить дублирование' }}</span>
-            </button>
-            <button
-              v-if="systemNotifEnabled"
-              type="button"
-              class="btn-outline"
-              @click="handleTestSystemNotification"
-            >
-              <span>Проверить</span>
-            </button>
-          </template>
-        </div>
-
-        <p v-if="systemNotifPermission === 'denied'" class="card-subtitle">
-          Разрешение отклонено. Включите уведомления для «По полочкам» в настройках Android или браузера.
-        </p>
-      </section>
-
-      <section class="profile-card">
-        <header class="card-header card-header--between">
-          <div>
-            <h2 class="card-title">
-              <Smartphone :size="17" class="accent-icon inline-title-icon" />
-              Мобильное приложение (Android)
-            </h2>
-            <p class="card-subtitle">
-              Текущая версия: <strong>v{{ currentAppVersion }}</strong>. Пока официальные магазины приложений недоступны, актуальную сборку для Android можно скачать напрямую в формате APK
-            </p>
-          </div>
-          <span
-            class="integration-badge"
-            :class="{ 'integration-badge--ok': hasApkUpdate && apkFileAvailable !== false }"
-          >
-            {{
-              hasApkUpdate && latestApkVersion
-                ? `Доступна v${latestApkVersion}`
-                : apkFileAvailable === false
-                  ? 'Файл не загружен'
-                  : 'Только Android'
-            }}
-          </span>
-        </header>
-
-        <div class="integration-actions">
-          <button
-            v-if="apkFileAvailable === false"
-            type="button"
-            class="btn-primary apk-download-btn"
-            disabled
-            title="Сборка APK ещё не выложена по указанному адресу"
-          >
-            <Download :size="15" />
-            <span>APK пока не выложен</span>
-          </button>
-          <button
-            v-else-if="hasApkUpdate"
-            type="button"
-            class="btn-primary apk-download-btn"
-            @click="startApkUpdate(resolvedApkUrl)"
-          >
-            <Download :size="15" />
-            <span>Обновить до v{{ latestApkVersion }}</span>
-          </button>
-          <a
-            v-else
-            :href="resolvedApkUrl"
-            download="popolochkam.apk"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="btn-primary apk-download-btn"
-          >
-            <Download :size="15" />
-            <span>Скачать актуальный APK</span>
-          </a>
-          <button
-            type="button"
-            class="btn-outline"
-            :disabled="checkingApkUpdate"
-            @click="handleCheckApkUpdate"
-          >
-            <RefreshCw :size="14" :class="{ 'spin-icon': checkingApkUpdate }" />
-            <span>{{ checkingApkUpdate ? 'Проверка…' : 'Проверить обновление' }}</span>
-          </button>
-          <button
-            type="button"
-            class="btn-outline"
-            @click="copyText(resolvedApkUrl, 'Ссылка на APK скопирована')"
-          >
-            <Copy :size="14" />
-            <span>Копировать ссылку</span>
-          </button>
-        </div>
-
-        <p v-if="apkFileAvailable === false" class="card-subtitle">
-          Файл сборки ещё не загружен по адресу <code>{{ resolvedApkUrl }}</code>. Положите собранный файл в <code>apps/client/public/downloads/popolochkam.apk</code> или укажите URL в <code>VITE_ANDROID_APK_URL</code>.
-        </p>
-
-        <p class="card-subtitle">
-          На iPhone и десктопе используйте веб-версию (PWA) и интеграцию с Apple Shortcuts. Для установки APK на Android разрешите установку из неизвестных источников для браузера.
-        </p>
-      </section>
-
-      <section class="profile-card">
-        <header class="card-header">
-          <div>
-            <h2 class="card-title">Экспорт базы знаний</h2>
-            <p class="card-subtitle">
-              Выгрузите заметки для Obsidian / Notion или импортируйте открытые задачи в календарь
-            </p>
-          </div>
-        </header>
-
-        <div class="export-actions-row">
-          <button
-            type="button"
-            class="btn-outline"
-            :disabled="exportBusy !== null"
-            @click="handleExport('zip')"
-          >
-            <Loader2 v-if="exportBusy === 'zip'" :size="14" class="spin-icon" />
-            <Download v-else :size="14" />
-            <span>Obsidian / Notion (.zip Markdown)</span>
-          </button>
-          <button
-            type="button"
-            class="btn-outline"
-            :disabled="exportBusy !== null"
-            @click="handleExport('single')"
-          >
-            <Loader2 v-if="exportBusy === 'single'" :size="14" class="spin-icon" />
-            <FileText v-else :size="14" />
-            <span>Единый файл (.md)</span>
-          </button>
-          <button
-            type="button"
-            class="btn-outline"
-            :disabled="exportBusy !== null"
-            @click="handleExport('ics')"
-          >
-            <Loader2 v-if="exportBusy === 'ics'" :size="14" class="spin-icon" />
-            <Calendar v-else :size="14" />
-            <span>Календарь задач (.ics)</span>
-          </button>
-        </div>
-      </section>
-
+    <template v-else-if="activeSection === 'channels'">
       <section class="profile-card">
         <header class="card-header">
           <div>
@@ -1142,211 +1177,178 @@ onMounted(() => {
           </div>
         </div>
       </section>
-    </template>
 
-    <section v-else-if="activeSection === 'spaces'" class="profile-card">
-      <header class="card-header">
-        <div>
-          <h2 class="card-title">Совместные списки и заметки</h2>
-          <p class="card-subtitle">
-            Создавайте общие пространства для семьи или команды и делитесь ссылкой-приглашением
-          </p>
-        </div>
-      </header>
+      <section class="profile-card">
+        <header class="card-header">
+          <div>
+            <h2 class="card-title">Экспорт базы знаний</h2>
+            <p class="card-subtitle">
+              Выгрузите заметки для Obsidian / Notion или импортируйте открытые задачи в календарь
+            </p>
+          </div>
+        </header>
 
-      <div v-if="!spacesStore.isSupported || !authStore.isAuthenticated" class="spaces-empty">
-        Войдите в аккаунт, чтобы создавать общие пространства и приглашать участников.
-      </div>
-
-      <template v-else>
-        <form class="space-create-form" @submit.prevent="handleCreateSpace">
-          <input
-            v-model="newSpaceName"
-            type="text"
-            class="space-input"
-            maxlength="120"
-            placeholder="Название пространства (например: Семья)"
-            required
-          />
-          <input
-            v-model="newSpaceHint"
-            type="text"
-            class="space-input"
-            maxlength="300"
-            placeholder="Подсказка по темам (по желанию: покупки, дом, дети)"
-          />
+        <div class="export-actions-row">
           <button
-            type="submit"
-            class="btn-primary space-create-btn"
-            :disabled="creatingSpace || !newSpaceName.trim()"
-          >
-            <Loader2 v-if="creatingSpace" :size="15" class="spin-icon" />
-            <Plus v-else :size="15" />
-            <span>{{ creatingSpace ? 'Создание…' : 'Создать пространство' }}</span>
-          </button>
-        </form>
-
-        <div v-if="spacesStore.loading" class="spaces-loading">
-          <Loader2 :size="16" class="spin-icon" />
-          <span>Загружаем пространства…</span>
-        </div>
-
-        <div v-else-if="spacesStore.spaces.length === 0" class="spaces-empty">
-          Пока нет общих пространств — создайте первое или перейдите по ссылке-приглашению.
-        </div>
-
-        <div v-else class="spaces-list">
-          <article v-for="space in spacesStore.spaces" :key="space.id" class="space-item">
-            <div class="space-item-top">
-              <div>
-                <h3 class="space-name">{{ space.name }}</h3>
-                <p class="space-meta">
-                  Участников: {{ space.member_count }} ·
-                  {{ space.role === 'owner' ? 'Владелец' : 'Участник' }}
-                  <template v-if="space.ai_routing_hint">
-                    · {{ space.ai_routing_hint }}
-                  </template>
-                </p>
-              </div>
-              <button
-                type="button"
-                class="btn-outline"
-                @click="toggleSpaceDetails(space.id)"
-              >
-                {{ expandedSpaceId === space.id ? 'Скрыть' : 'Управление' }}
-              </button>
-            </div>
-
-            <div v-if="expandedSpaceId === space.id" class="space-details">
-              <div v-if="space.role === 'owner'" class="space-invite-row">
-                <button
-                  type="button"
-                  class="btn-outline"
-                  :disabled="busySpaceAction[space.id]"
-                  @click="handleGenerateInvite(space.id)"
-                >
-                  <Loader2 v-if="busySpaceAction[space.id]" :size="14" class="spin-icon" />
-                  <Link2 v-else :size="14" />
-                  <span>Создать и скопировать приглашение</span>
-                </button>
-
-                <div v-if="inviteUrls[space.id]" class="invite-url-box">
-                  <input
-                    :value="inviteUrls[space.id]"
-                    type="text"
-                    readonly
-                    class="invite-url-input"
-                  />
-                  <button
-                    type="button"
-                    class="btn-outline"
-                    @click="handleCopyInvite(space.id)"
-                  >
-                    <Copy :size="14" />
-                  </button>
-                </div>
-              </div>
-
-              <div class="members-block">
-                <span class="account-label">Участники</span>
-                <ul class="members-list">
-                  <li
-                    v-for="m in spacesStore.membersBySpace[space.id] ?? []"
-                    :key="m.user_id"
-                    class="member-row"
-                  >
-                    <span>
-                      <strong>{{ m.label }}</strong>
-                      <span v-if="m.email" class="member-email"> ({{ m.email }})</span>
-                      · {{ m.role === 'owner' ? 'Владелец' : 'Участник' }}
-                    </span>
-                    <button
-                      v-if="m.role !== 'owner' && (space.role === 'owner' || m.user_id === authStore.userId)"
-                      type="button"
-                      class="btn-outline btn-outline--danger"
-                      :disabled="busySpaceAction[space.id]"
-                      @click="handleRemoveMember(space.id, m.user_id)"
-                    >
-                      {{ m.user_id === authStore.userId ? 'Выйти' : 'Удалить' }}
-                    </button>
-                  </li>
-                </ul>
-              </div>
-
-              <div v-if="space.role === 'owner'" class="space-danger-row">
-                <button
-                  type="button"
-                  class="btn-outline btn-outline--danger"
-                  :disabled="busySpaceAction[space.id]"
-                  @click="handleDeleteSpace(space.id, space.name)"
-                >
-                  <Trash2 :size="14" />
-                  <span>Удалить пространство</span>
-                </button>
-              </div>
-            </div>
-          </article>
-        </div>
-      </template>
-    </section>
-
-    <section v-else-if="activeSection === 'ai'" class="profile-card">
-      <header class="card-header card-header--between">
-        <div>
-          <h2 class="card-title">Персональные правила</h2>
-          <p class="card-subtitle">
-            Расскажите о своей работе, проектах и привычных тегах, чтобы заметки разбирались точнее
-          </p>
-        </div>
-
-        <label class="toggle-switch" :title="enabled ? 'Инструкции включены' : 'Инструкции выключены'">
-          <span class="toggle-state-text">{{ enabled ? 'Вкл' : 'Выкл' }}</span>
-          <input v-model="enabled" type="checkbox" class="toggle-input" :disabled="loadFailed" />
-          <span class="toggle-track" />
-        </label>
-      </header>
-
-      <textarea
-        v-model="instructions"
-        rows="8"
-        maxlength="4000"
-        class="instructions-textarea"
-        :disabled="loading || loadFailed"
-        placeholder="Например: Сфера — дизайн и разработка интерфейсов. В заметках часто встречаются рабочие термины и названия проектов. Задачи формулировать кратко. Предпочтительные теги: работа, проект, дом, покупки, идеи."
-      />
-
-      <div class="instructions-footer">
-        <span class="char-counter">{{ instructions.length }} / 4000</span>
-
-        <div class="save-group">
-          <button
-            v-if="loadFailed"
             type="button"
             class="btn-outline"
-            :disabled="loading"
-            @click="loadProfile"
+            :disabled="exportBusy !== null"
+            @click="handleExport('zip')"
           >
-            <RefreshCw :size="14" :class="{ 'spin-icon': loading }" />
-            <span>Повторить загрузку</span>
+            <Loader2 v-if="exportBusy === 'zip'" :size="14" class="spin-icon" />
+            <Download v-else :size="14" />
+            <span>Obsidian / Notion (.zip Markdown)</span>
           </button>
-
-          <span v-if="errorText" class="error-inline">{{ errorText }}</span>
-          <span v-else-if="savedOk" class="saved-inline">
-            <Check :size="15" />
-            <span>Сохранено</span>
-          </span>
-
           <button
             type="button"
-            class="btn-primary"
-            :disabled="saving || loading || loadFailed || !isDirty"
-            @click="saveProfile"
+            class="btn-outline"
+            :disabled="exportBusy !== null"
+            @click="handleExport('single')"
           >
-            {{ saving ? 'Сохранение…' : 'Сохранить инструкции' }}
+            <Loader2 v-if="exportBusy === 'single'" :size="14" class="spin-icon" />
+            <FileText v-else :size="14" />
+            <span>Единый файл (.md)</span>
+          </button>
+          <button
+            type="button"
+            class="btn-outline"
+            :disabled="exportBusy !== null"
+            @click="handleExport('ics')"
+          >
+            <Loader2 v-if="exportBusy === 'ics'" :size="14" class="spin-icon" />
+            <Calendar v-else :size="14" />
+            <span>Календарь задач (.ics)</span>
           </button>
         </div>
-      </div>
-    </section>
+      </section>
+    </template>
+
+    <template v-else-if="activeSection === 'app'">
+      <section class="profile-card">
+        <header class="card-header card-header--between">
+          <div>
+            <h2 class="card-title">
+              <Bell :size="17" class="accent-icon inline-title-icon" />
+              Уведомления на телефоне
+            </h2>
+            <p class="card-subtitle">
+              Дублировать новые события в системную ленту уведомлений, даже когда раздел уведомлений закрыт
+            </p>
+          </div>
+          <span
+            class="integration-badge"
+            :class="{ 'integration-badge--ok': systemNotifPermission === 'granted' && systemNotifEnabled }"
+          >
+            {{ systemNotifStatusLabel }}
+          </span>
+        </header>
+
+        <div class="integration-actions">
+          <button
+            v-if="systemNotifSupported && systemNotifPermission !== 'granted'"
+            type="button"
+            class="btn-primary"
+            :disabled="systemNotifBusy || systemNotifPermission === 'denied'"
+            @click="handleEnableSystemNotifications"
+          >
+            <Loader2 v-if="systemNotifBusy" :size="14" class="spin-icon" />
+            <Bell v-else :size="14" />
+            <span>Разрешить уведомления</span>
+          </button>
+
+          <template v-else-if="systemNotifPermission === 'granted'">
+            <button
+              type="button"
+              class="btn-outline"
+              @click="handleToggleSystemNotifications"
+            >
+              <span>{{ systemNotifEnabled ? 'Выключить дублирование' : 'Включить дублирование' }}</span>
+            </button>
+            <button
+              v-if="systemNotifEnabled"
+              type="button"
+              class="btn-outline"
+              @click="handleTestSystemNotification"
+            >
+              <span>Проверить</span>
+            </button>
+          </template>
+        </div>
+
+        <p v-if="systemNotifPermission === 'denied'" class="card-subtitle">
+          Разрешение отклонено. Включите уведомления для «По полочкам» в настройках Android или браузера.
+        </p>
+      </section>
+
+      <section class="profile-card">
+        <header class="card-header card-header--between">
+          <div>
+            <h2 class="card-title">
+              <Smartphone :size="17" class="accent-icon inline-title-icon" />
+              Мобильное приложение (Android)
+            </h2>
+          </div>
+          <span
+            class="integration-badge"
+            :class="{ 'integration-badge--ok': hasApkUpdate && apkFileAvailable !== false }"
+          >
+            {{
+              hasApkUpdate && latestApkVersion
+                ? `Доступна v${latestApkVersion}`
+                : apkFileAvailable === false
+                  ? 'Файл не загружен'
+                  : `v${currentAppVersion}`
+            }}
+          </span>
+        </header>
+
+        <div class="integration-actions">
+          <button
+            v-if="apkFileAvailable === false"
+            type="button"
+            class="btn-primary apk-download-btn"
+            disabled
+            title="Сборка APK ещё не выложена по указанному адресу"
+          >
+            <Download :size="15" />
+            <span>APK пока не выложен</span>
+          </button>
+          <button
+            v-else-if="hasApkUpdate"
+            type="button"
+            class="btn-primary apk-download-btn"
+            @click="startApkUpdate(resolvedApkUrl)"
+          >
+            <Download :size="15" />
+            <span>Обновить до v{{ latestApkVersion }}</span>
+          </button>
+          <a
+            v-else
+            :href="resolvedApkUrl"
+            download="popolochkam.apk"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn-primary apk-download-btn"
+          >
+            <Download :size="15" />
+            <span>Скачать APK (v{{ currentAppVersion }})</span>
+          </a>
+          <button
+            type="button"
+            class="btn-outline"
+            :disabled="checkingApkUpdate"
+            @click="handleCheckApkUpdate"
+          >
+            <RefreshCw :size="14" :class="{ 'spin-icon': checkingApkUpdate }" />
+            <span>{{ checkingApkUpdate ? 'Проверка…' : 'Проверить обновление' }}</span>
+          </button>
+        </div>
+
+        <p v-if="apkFileAvailable === false" class="card-subtitle">
+          Файл сборки пока не загружен по адресу <code>{{ resolvedApkUrl }}</code>.
+        </p>
+      </section>
+    </template>
 
     <section v-else class="faq-workspace" aria-label="Чат помощи и FAQ">
       <FaqAssistant variant="page" />

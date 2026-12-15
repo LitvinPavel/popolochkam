@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ChevronRight, HelpCircle, Sparkles, User, Users, X } from 'lucide-vue-next'
+import { ChevronRight, HelpCircle, Link2, Smartphone, Sparkles, User, Users, X } from 'lucide-vue-next'
 import { useSettingsDrawer } from '@/composables/useSettingsDrawer'
 import { useAuthStore } from '@/stores/authStore'
 
@@ -15,7 +15,7 @@ const items = computed(() => [
     section: 'profile',
     to: '/settings/profile',
     label: 'Профиль пользователя',
-    description: 'Аккаунт, синхронизация, обновление и тема',
+    description: 'Аккаунт, синхронизация и тема',
     icon: User,
     visible: true
   },
@@ -31,8 +31,24 @@ const items = computed(() => [
     section: 'ai',
     to: '/settings/ai',
     label: 'Мои инструкции для AI',
-    description: 'Личный контекст и правила разбора заметок',
+    description: 'Личные правила и память о вас',
     icon: Sparkles,
+    visible: true
+  },
+  {
+    section: 'channels',
+    to: '/settings/channels',
+    label: 'Каналы и экспорт',
+    description: 'Telegram, Apple Shortcuts и выгрузка базы',
+    icon: Link2,
+    visible: true
+  },
+  {
+    section: 'app',
+    to: '/settings/app',
+    label: 'Приложение и уведомления',
+    description: 'Android APK и системные уведомления',
+    icon: Smartphone,
     visible: true
   },
   {

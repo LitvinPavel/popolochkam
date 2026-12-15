@@ -25,7 +25,7 @@ export const router = createRouter({
     { path: '/notes/:id', redirect: (to) => `/inbox/${to.params.id}` },
     { path: '/assistant', name: 'assistant', component: AssistantView },
     { path: '/settings', redirect: '/settings/profile' },
-    { path: '/settings/:section(profile|spaces|ai|faq)', name: 'settings', component: ProfileView },
+    { path: '/settings/:section(profile|spaces|ai|channels|app|faq)', name: 'settings', component: ProfileView },
     { path: '/profile', redirect: '/settings/profile' }
   ]
 })
