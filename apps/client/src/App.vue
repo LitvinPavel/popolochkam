@@ -127,9 +127,25 @@ function onAppTouchStart(e: TouchEvent) {
     return
   }
   const target = e.target as HTMLElement | null
-  if (target?.closest('input, textarea, select, .controls-bar, .space-tabs, .tags-strip, .quick-chips')) {
+  if (
+    target?.closest(
+      'input, textarea, select, .controls-bar, .space-tabs, .tags-strip, .quick-chips, .tag-picker, .destination-chips'
+    )
+  ) {
     swipeIgnore = true
     return
+  }
+  let el: HTMLElement | null = target
+  while (el && el !== e.currentTarget) {
+    const style = window.getComputedStyle(el)
+    if (
+      (style.overflowX === 'auto' || style.overflowX === 'scroll') &&
+      el.scrollWidth > el.clientWidth + 4
+    ) {
+      swipeIgnore = true
+      return
+    }
+    el = el.parentElement
   }
   swipeIgnore = false
   swipeStartX = x

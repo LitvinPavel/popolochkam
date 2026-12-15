@@ -113,6 +113,12 @@ jobs:
         working-directory: apps/client
         run: ./node_modules/.bin/cap sync android
 
+      - name: Restore Android debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-v1
+
       - name: Build Android APK
         working-directory: apps/client/android
         env:
