@@ -43,6 +43,8 @@ export interface CapacitorLocalNotificationsPlugin {
       id: number
       title: string
       body: string
+      smallIcon?: string
+      iconColor?: string
       schedule?: { at: Date }
       actionTypeId?: string
       extra?: Record<string, unknown>
@@ -264,6 +266,8 @@ export async function dispatchSystemNotification(
             id: hashStringToPositiveInt32(payload.id),
             title: payload.title,
             body: payload.body,
+            smallIcon: 'ic_stat_popolochkam',
+            iconColor: '#0284C7',
             schedule: { at: new Date(Date.now() + 150) },
             ...(payload.actionTypeId ? { actionTypeId: payload.actionTypeId } : {}),
             extra: { route, ...(payload.extra ?? {}) }
