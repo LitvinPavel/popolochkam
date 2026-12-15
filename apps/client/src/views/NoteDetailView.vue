@@ -18,7 +18,7 @@ function goBack() {
     router.back()
     return
   }
-  void router.push('/inbox')
+  void router.push('/ideas')
 }
 
 function handleSelectNote(targetId: string) {
@@ -32,7 +32,7 @@ function handleDelete(id: string) {
     router.back()
     return
   }
-  void router.replace('/inbox')
+  void router.replace('/ideas')
 }
 </script>
 
@@ -41,7 +41,7 @@ function handleDelete(id: string) {
     <div class="note-detail-topbar">
       <button type="button" class="back-btn" @click="goBack">
         <ArrowLeft :size="17" />
-        <span>Назад к списку</span>
+        <span>Назад</span>
       </button>
     </div>
 
@@ -55,8 +55,8 @@ function handleDelete(id: string) {
       <p class="note-state-subtitle">
         Возможно, она была удалена или ещё не синхронизировалась.
       </p>
-      <button type="button" class="state-back-btn" @click="router.push('/inbox')">
-        Перейти в Полочки
+      <button type="button" class="state-back-btn" @click="router.push('/ideas')">
+        Перейти к Идеям
       </button>
     </div>
 

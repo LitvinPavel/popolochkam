@@ -73,12 +73,13 @@ SYSTEM_PROMPT = (
     "Правила для поля target_space_id:\n"
     "- Если в блоке [AVAILABLE_SPACES] есть общие пространства с подходящей темой или подсказкой ai_routing_hint, "
     "и заметка явно относится к одному из них, верни его UUID в target_space_id. Иначе верни target_space_id: null.\n"
-    "Правила для поля kind (тип входящей мысли):\n"
-    "- Классифицируй заметку ровно в один из 4 типов: \"task\", \"idea\", \"event\", \"note\".\n"
-    "- \"task\" — конкретная задача, поручение или список дел/покупок, которые нужно выполнить.\n"
-    "- \"event\" — встреча, событие, приём, поездка или напоминание с конкретной датой/временем.\n"
-    "- \"idea\" — идея, задумка, гипотеза, концепция, которую стоит сохранить и развивать.\n"
-    "- \"note\" — справочная информация, наблюдение, факт или конспект для базы знаний."
+    "Правила для поля kind (ровно 2 базовые сущности: \"task\" или \"idea\"):\n"
+    "- \"task\" — Дело, список (покупки, чек-лист уборки), поручение, встреча или напоминание с датой/временем.\n"
+    "- \"idea\" — Идея, мысль, размышление, гипотеза, конспект или справочная заметка.\n"
+    "- Если kind = \"task\": работай строго как парсер без фантазии! Возвращай summary: \"\" (пустую строку, без воды и пересказа заголовка), "
+    "разбивай пункты в чистый action_items, извлекай due_at при явной дате/времени и проверяй [EXISTING_NOTES] на похожий открытый список для target_note_id.\n"
+    "- Если kind = \"idea\": грамотно структурируй мысль от первого лица в summary, не выдумывай лишних action_items (если их не было), "
+    "и при необходимости добавь в ambiguity_note 1 короткую идею/вопрос для размышления."
 )
 
 
@@ -207,7 +208,7 @@ def _normalize_ai_questions(raw_ambiguity: Any) -> list[dict[str, Any]]:
     return [{"id": f"q-{uuid4().hex[:8]}", "text": cleaned[:280], "resolved": False}]
 
 
-_VALID_NOTE_KINDS = {"task", "idea", "event", "note"}
+_VALID_NOTE_KINDS = {"task", "idea"}
 
 
 def _normalize_note_kind(
@@ -215,34 +216,34 @@ def _normalize_note_kind(
     action_items: list[dict[str, Any]],
     due_at: datetime | None,
     tags: list[str],
+    hint_kind: str | None = None,
 ) -> str:
+    if hint_kind in _VALID_NOTE_KINDS:
+        return hint_kind
     if isinstance(raw_kind, str):
         cleaned = raw_kind.strip().lower()
         if cleaned in _VALID_NOTE_KINDS:
             return cleaned
-    if due_at is not None:
-        return "event"
-    if action_items:
+        if cleaned == "event":
+            return "task"
+        if cleaned == "note":
+            return "idea"
+    if due_at is not None or action_items:
         return "task"
-    if "идея" in tags:
-        return "idea"
-    return "note"
+    return "idea"
 
 
 def _normalize_structured_payload(
     data: dict[str, Any],
     fallback_transcript: str,
     existing_tags: list[str] | None = None,
+    hint_kind: str | None = None,
 ) -> dict[str, Any]:
     validated = _StructuredResponseModel.model_validate(data)
     transcript = str(data.get("raw_transcript") or fallback_transcript or "").strip()
     title = validated.title.strip()[:255]
     if not title:
         title = (transcript.split(".")[0].strip() if transcript else "")[:64] or "Заметка"
-    if "summary" in data and data.get("summary") is not None:
-        summary = validated.summary.strip()
-    else:
-        summary = transcript[:200] if transcript else title
 
     raw_actions = [
         item.model_dump() if isinstance(item, _StructuredActionItemModel) else item
@@ -251,15 +252,30 @@ def _normalize_structured_payload(
     normalized_actions = _normalize_action_items(raw_actions)
     normalized_tags = _normalize_tags(validated.tags, existing_tags=existing_tags)
     normalized_due_at = _normalize_due_at(validated.due_at, transcript=transcript)
+    resolved_kind = _normalize_note_kind(
+        validated.kind,
+        normalized_actions,
+        normalized_due_at,
+        normalized_tags,
+        hint_kind=hint_kind,
+    )
+
+    if resolved_kind == "task":
+        # Для дел и списков не плодим «воду» в summary
+        summary = ""
+    elif "summary" in data and data.get("summary") is not None:
+        summary = validated.summary.strip()
+    else:
+        summary = transcript[:200] if transcript else title
 
     return {
         "raw_transcript": transcript,
         "title": title,
         "summary": summary,
         "action_items": normalized_actions,
-        "ai_questions": _normalize_ai_questions(validated.ambiguity_note),
+        "ai_questions": _normalize_ai_questions(validated.ambiguity_note) if resolved_kind == "idea" else [],
         "tags": normalized_tags,
-        "kind": _normalize_note_kind(validated.kind, normalized_actions, normalized_due_at, normalized_tags),
+        "kind": resolved_kind,
         "target_note_id": _normalize_target_note_id(validated.target_note_id),
         "target_space_id": _normalize_target_note_id(validated.target_space_id),
         "due_at": normalized_due_at,
@@ -341,6 +357,7 @@ def _build_text_prompt(
     available_spaces: list[dict[str, Any]] | None = None,
     dynamic_context: list[dict[str, Any]] | None = None,
     user_timezone: str | None = None,
+    hint_kind: str | None = None,
 ) -> str:
     compact_tags = _compact_existing_tags(existing_tags)
     tags_hint = f"Текущие теги пользователя: {', '.join(compact_tags)}.\n" if compact_tags else ""
@@ -358,6 +375,11 @@ def _build_text_prompt(
         if available_spaces
         else ""
     )
+    kind_hint_line = (
+        f'Пользователь явно выбрал тип записи: "{hint_kind}". Обязательно верни kind="{hint_kind}".\n'
+        if hint_kind in _VALID_NOTE_KINDS
+        else ""
+    )
     return (
         f"[CURRENT_TIME]\n{now_str}\n\n"
         f"{dynamic_block}"
@@ -365,16 +387,17 @@ def _build_text_prompt(
         f"{existing_block}"
         "[NOTE_INPUT]\n"
         f"{tags_hint}"
+        f"{kind_hint_line}"
         "Проанализируй заметку и верни JSON со следующими полями:\n"
-        '- "target_note_id": UUID существующей заметки из [EXISTING_NOTES], если пользователь явно просит дополнить именно её, иначе null\n'
+        '- "target_note_id": UUID существующей заметки из [EXISTING_NOTES], если пользователь явно просит дополнить именно её или это продолжение похожего открытого списка, иначе null\n'
         f"{space_field_line}"
         '- "title": короткий заголовок до 60 символов от лица автора заметки\n'
-        '- "summary": ёмкое резюме сути (1-3 предложения) от лица автора (без «У пользователя...»)\n'
-        '- "action_items": массив строк с конкретными следующими шагами/пунктами списка (пустой массив, если нет)\n'
+        '- "summary": для kind="task" возвращай ""; для kind="idea" — ёмкое резюме сути (1-3 предложения) от лица автора (без «У пользователя...»)\n'
+        '- "action_items": для kind="task" — чистый список пунктов/шагов (без выдуманных подзадач); для kind="idea" — только если автор явно назвал шаги\n'
         '- "due_at": ISO 8601 дата и время события/напоминания с часовым поясом из [CURRENT_TIME], если указано явно (не выдумывай из «скоро»/«потом»/«на следующей неделе»), иначе null\n'
         '- "tags": 1-4 коротких тега в нижнем регистре без # (например: ["работа", "идея", "дом", "покупки", "разработка"])\n'
-        '- "kind": одно из 4 значений: "task" (задача), "idea" (идея), "event" (событие), "note" (заметка)\n'
-        '- "ambiguity_note": короткий уточняющий вопрос на русском, если заметка неоднозначна или неполна, иначе null\n\n'
+        '- "kind": ровно одно из 2 значений: "task" (дело, список, напоминание) или "idea" (идея, мысль, заметка)\n'
+        '- "ambiguity_note": для kind="idea" — 1 короткий вопрос/направление для размышления (или null); для kind="task" — только если есть явная неясность, иначе null\n\n'
         f"Текст заметки:\n{bounded_transcript}"
     )
 
@@ -788,6 +811,7 @@ async def structure_text_with_ai(
     available_spaces: list[dict[str, Any]] | None = None,
     dynamic_context: list[dict[str, Any]] | None = None,
     user_timezone: str | None = None,
+    hint_kind: str | None = None,
 ) -> dict[str, Any]:
     auth_key = (
         os.getenv("GIGACHAT_AUTH_KEY")
@@ -806,6 +830,7 @@ async def structure_text_with_ai(
         available_spaces=available_spaces,
         dynamic_context=dynamic_context,
         user_timezone=user_timezone,
+        hint_kind=hint_kind,
     )
     try:
         raw = await _call_gigachat_json(
@@ -813,14 +838,20 @@ async def structure_text_with_ai(
             auth_key,
             custom_instructions=custom_instructions,
         )
-        return _normalize_structured_payload(raw, transcript, existing_tags=existing_tags)
+        return _normalize_structured_payload(
+            raw,
+            transcript,
+            existing_tags=existing_tags,
+            hint_kind=hint_kind,
+        )
     except (ValueError, ValidationError) as exc:
         logger.warning("Falling back to raw transcript after invalid AI JSON: %s", exc)
         fallback_title = (transcript.split(".")[0].strip() if transcript else "")[:64] or "Заметка"
+        resolved_fallback_kind = hint_kind if hint_kind in _VALID_NOTE_KINDS else "idea"
         return {
             "raw_transcript": transcript,
             "title": fallback_title,
-            "summary": transcript[:240] if transcript else "",
+            "summary": "" if resolved_fallback_kind == "task" else (transcript[:240] if transcript else ""),
             "action_items": [],
             "ai_questions": [
                 {
@@ -830,7 +861,7 @@ async def structure_text_with_ai(
                 }
             ],
             "tags": _normalize_tags([], existing_tags=existing_tags),
-            "kind": "note",
+            "kind": resolved_fallback_kind,
             "target_note_id": None,
             "target_space_id": None,
             "due_at": None,

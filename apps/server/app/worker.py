@@ -327,6 +327,7 @@ async def structure_note(
             top_k=5,
         )
 
+        hint_kind = note.kind if note.kind in {"task", "idea"} else None
         ai_result = await structure_text_with_ai(
             note.raw_transcript or "",
             note.tags or [],
@@ -335,6 +336,7 @@ async def structure_note(
             available_spaces=available_spaces,
             dynamic_context=dynamic_context,
             user_timezone=user_timezone,
+            hint_kind=hint_kind,
         )
 
         merge_candidate_id: UUID | None = None

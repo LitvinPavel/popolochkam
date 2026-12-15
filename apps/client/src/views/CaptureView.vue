@@ -9,8 +9,10 @@ import {
   FolderOpen,
   Hash,
   Keyboard,
+  Lightbulb,
   Lock,
   Mic,
+  Sparkles,
   Users,
   X
 } from 'lucide-vue-next'
@@ -46,6 +48,7 @@ const customTags = shallowRef<string[]>(loadCustomTags())
 const selectedTag = shallowRef<string | null>(null)
 const tagPickerOpen = shallowRef(false)
 const selectedSpaceId = shallowRef<string | null>(null)
+const selectedKind = shallowRef<'auto' | 'task' | 'idea'>('auto')
 const savedBanner = shallowRef<string | null>(null)
 const isSubmitting = shallowRef(false)
 const inputMode = shallowRef<'voice' | 'text'>('voice')
@@ -105,7 +108,8 @@ async function handleToggleRecord() {
   if (!audio) return
   isSubmitting.value = true
   try {
-    const created = await store.addVoiceNote(audio, selectedTag.value, selectedSpaceId.value)
+    const kindHint = selectedKind.value === 'auto' ? null : selectedKind.value
+    const created = await store.addVoiceNote(audio, selectedTag.value, selectedSpaceId.value, kindHint)
     showSavedFeedback(
       store.isOffline
         ? `Сохранено офлайн (${statusLabel(created.status)})`
@@ -119,7 +123,8 @@ async function handleToggleRecord() {
 async function handleQuickText(text: string) {
   isSubmitting.value = true
   try {
-    const created = await store.addTextNote(text, selectedTag.value, selectedSpaceId.value)
+    const kindHint = selectedKind.value === 'auto' ? null : selectedKind.value
+    const created = await store.addTextNote(text, selectedTag.value, selectedSpaceId.value, kindHint)
     showSavedFeedback(
       store.isOffline
         ? `Текст сохранён офлайн (${statusLabel(created.status)})`
@@ -205,7 +210,46 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- 2. Режим ввода + компактный контекстный тег (не смешиваем с пространствами) -->
+      <!-- 2. Тип записи: Авто / Дело / Идея -->
+      <div
+        v-if="!recorder.isRecording.value"
+        class="kind-switch"
+        role="group"
+        aria-label="Тип записи"
+      >
+        <button
+          type="button"
+          class="kind-pill"
+          :class="{ 'kind-pill--active': selectedKind === 'auto' }"
+          :disabled="isSubmitting"
+          @click="selectedKind = 'auto'"
+        >
+          <Sparkles :size="12" />
+          <span>Авто</span>
+        </button>
+        <button
+          type="button"
+          class="kind-pill"
+          :class="{ 'kind-pill--active': selectedKind === 'task' }"
+          :disabled="isSubmitting"
+          @click="selectedKind = 'task'"
+        >
+          <CheckSquare :size="12" />
+          <span>Дело</span>
+        </button>
+        <button
+          type="button"
+          class="kind-pill"
+          :class="{ 'kind-pill--active': selectedKind === 'idea' }"
+          :disabled="isSubmitting"
+          @click="selectedKind = 'idea'"
+        >
+          <Lightbulb :size="12" />
+          <span>Идея</span>
+        </button>
+      </div>
+
+      <!-- 3. Режим ввода + компактный контекстный тег (не смешиваем с пространствами) -->
       <div class="controls-row">
         <div
           v-if="!recorder.isRecording.value"
@@ -304,10 +348,16 @@ onUnmounted(() => {
     <section v-if="recentNotes.length > 0 && !recorder.isRecording.value" class="recent-strip">
       <div class="recent-header">
         <span class="recent-title">Последние записи</span>
-        <button type="button" class="recent-all-btn" @click="router.push('/inbox')">
-          <span>Все полочки</span>
-          <ArrowRight :size="14" />
-        </button>
+        <div class="recent-links">
+          <button type="button" class="recent-all-btn" @click="router.push('/tasks')">
+            <span>Дела</span>
+            <ArrowRight :size="13" />
+          </button>
+          <button type="button" class="recent-all-btn" @click="router.push('/ideas')">
+            <span>Идеи</span>
+            <ArrowRight :size="13" />
+          </button>
+        </div>
       </div>
 
       <div class="recent-list">
@@ -664,5 +714,42 @@ onUnmounted(() => {
 .recent-status--uploading {
   color: var(--status-warning);
   background: var(--status-warning-soft);
+}
+
+.kind-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius-full);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  align-self: center;
+}
+
+.kind-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: var(--radius-full);
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.kind-pill--active {
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+  font-weight: 600;
+}
+
+.recent-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
 }
 </style>

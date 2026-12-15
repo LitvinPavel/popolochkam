@@ -154,6 +154,7 @@ async def create_audio_note(
     source: str = Form("app"),
     auto_structure: bool = Form(False),
     space_id: str | None = Form(None),
+    kind: str | None = Form(None),
     db: AsyncSession = Depends(get_db),
     current_user: AuthUser = Depends(get_current_user),
 ):
@@ -177,6 +178,7 @@ async def create_audio_note(
 
     tags = [hint_tag.strip()] if hint_tag and hint_tag.strip() else []
     title = f"Голосовая заметка #{tags[0]}" if tags else "Голосовая заметка"
+    resolved_kind = kind.strip().lower() if kind and kind.strip().lower() in {"task", "idea"} else "note"
 
     note = Note(
         user_id=current_user.user_id,
@@ -191,6 +193,7 @@ async def create_audio_note(
         title=title,
         summary="Сохранено на сервере и ожидает расшифровки.",
         tags=tags,
+        kind=resolved_kind,
         status=NoteStatus.queued.value,
     )
     db.add(note)
@@ -235,6 +238,7 @@ async def create_text_note(
     tags = [payload.hint_tag.strip()] if payload.hint_tag and payload.hint_tag.strip() else []
     text_body = payload.text or ""
     title = text_body[:64]
+    resolved_kind = payload.kind if payload.kind in {"task", "idea"} else "note"
 
     note = Note(
         user_id=current_user.user_id,
@@ -249,6 +253,7 @@ async def create_text_note(
         title=title,
         summary="Сохранено на сервере и ожидает структурирования.",
         tags=tags,
+        kind=resolved_kind,
         status=NoteStatus.queued.value,
     )
     db.add(note)

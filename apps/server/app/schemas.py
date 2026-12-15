@@ -41,6 +41,7 @@ class NoteCreateText(BaseModel):
     hint_tag: Optional[str] = Field(None, max_length=64)
     source: str = Field("app", max_length=16)
     space_id: Optional[UUID] = None
+    kind: Optional[NoteKind] = None
 
     @model_validator(mode="after")
     def validate_text_present(self) -> "NoteCreateText":

@@ -163,31 +163,29 @@ export function sourceLabel(source: NoteSource): string {
 }
 
 export interface NoteKindMeta {
-  id: 'task' | 'idea' | 'event' | 'note'
+  id: 'task' | 'idea'
   label: string
   pluralLabel: string
   hint: string
 }
 
 export const NOTE_KIND_OPTIONS: NoteKindMeta[] = [
-  { id: 'task', label: 'Задача', pluralLabel: 'Задачи', hint: 'Выполнить' },
-  { id: 'idea', label: 'Идея', pluralLabel: 'Идеи', hint: 'Развивать' },
-  { id: 'event', label: 'Событие', pluralLabel: 'События', hint: 'В календарь' },
-  { id: 'note', label: 'Заметка', pluralLabel: 'Заметки', hint: 'В базу знаний' }
+  { id: 'task', label: 'Дело', pluralLabel: 'Дела', hint: 'Выполнить' },
+  { id: 'idea', label: 'Идея', pluralLabel: 'Идеи', hint: 'Осмыслить и сохранить' }
 ]
 
-export function resolveNoteKind(note: Pick<Note, 'kind' | 'due_at' | 'action_items' | 'tags'>): 'task' | 'idea' | 'event' | 'note' {
-  if (note.kind === 'task' || note.kind === 'idea' || note.kind === 'event' || note.kind === 'note') {
-    return note.kind
-  }
-  if (note.due_at) return 'event'
-  if (note.action_items.length > 0) return 'task'
-  if (note.tags.some((t) => t.trim().toLowerCase() === 'идея')) return 'idea'
-  return 'note'
+export function resolveNoteKind(
+  note: Pick<Note, 'kind' | 'due_at' | 'action_items' | 'tags'>
+): 'task' | 'idea' {
+  if (note.kind === 'task' || note.kind === 'event') return 'task'
+  if (note.kind === 'idea' || note.kind === 'note') return 'idea'
+  if (note.due_at || note.action_items.length > 0) return 'task'
+  return 'idea'
 }
 
 export function noteKindLabel(kind: 'task' | 'idea' | 'event' | 'note'): string {
-  return NOTE_KIND_OPTIONS.find((opt) => opt.id === kind)?.label ?? 'Заметка'
+  if (kind === 'task' || kind === 'event') return 'Дело'
+  return 'Идея'
 }
 
 export function noteToMarkdown(note: Note): string {

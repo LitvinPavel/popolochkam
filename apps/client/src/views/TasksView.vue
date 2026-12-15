@@ -1,161 +1,186 @@
 <script setup lang="ts">
-import { computed, shallowRef } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { RouterLink } from 'vue-router'
 import {
-  ArrowUpRight,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
   Clock,
-  Inbox,
-  Search,
-  Users,
-  X
+  GitMerge,
+  Users
 } from 'lucide-vue-next'
 import { useNotesStore } from '@/stores/notesStore'
 import { useSpacesStore } from '@/stores/spacesStore'
-import type { ActionItem } from '@/types/note'
-import { formatRecordedAt } from '@/utils/formatters'
+import type { ActionItem, Note } from '@/types/note'
+import { formatDueAt, formatRecordedAt, isDueOverdue, resolveNoteKind } from '@/utils/formatters'
 
-type TaskBucket = 'today' | 'upcoming' | 'no_due' | 'done'
-type TaskGroupFilter = 'all' | TaskBucket
-
-interface FlatTask {
-  key: string
-  noteId: string
-  noteTitle: string
-  noteRecordedAt: string
-  noteDueAt: string | null
-  isOverdue: boolean
-  bucket: TaskBucket
-  spaceId: string | null
-  spaceName: string | null
-  tags: string[]
-  item: ActionItem
-}
+type TasksFilter = 'active' | 'due' | 'done'
 
 const store = useNotesStore()
 const spacesStore = useSpacesStore()
 
-const activeFilter = shallowRef<TaskGroupFilter>('all')
+const activeFilter = shallowRef<TasksFilter>('active')
 const spaceFilter = shallowRef<'all' | 'personal' | string>('all')
-const search = shallowRef('')
+const completedExpanded = shallowRef(false)
 
-function classifyBucket(done: boolean, dueAt: string | null): { bucket: TaskBucket; isOverdue: boolean } {
-  if (done) {
-    return { bucket: 'done', isOverdue: false }
-  }
-  if (!dueAt) {
-    return { bucket: 'no_due', isOverdue: false }
-  }
-  const dueDate = new Date(dueAt)
-  if (Number.isNaN(dueDate.getTime())) {
-    return { bucket: 'no_due', isOverdue: false }
-  }
-  const now = new Date()
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0)
-  const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999)
-  if (dueDate.getTime() < startOfToday.getTime()) {
-    return { bucket: 'today', isOverdue: true }
-  }
-  if (dueDate.getTime() <= endOfToday.getTime()) {
-    return { bucket: 'today', isOverdue: false }
-  }
-  return { bucket: 'upcoming', isOverdue: false }
+const recentlyCompletedItems = ref<Set<string>>(new Set())
+const recentlyCompletedNotes = ref<Set<string>>(new Set())
+
+function itemKey(noteId: string, itemId: string): string {
+  return `${noteId}:${itemId}`
 }
 
-const spaceScopedTasks = computed<FlatTask[]>(() => {
-  const list: FlatTask[] = []
-  for (const note of store.sortedNotes) {
-    if (spaceFilter.value === 'personal' && note.space_id) continue
+function clearRecentlyCompleted() {
+  recentlyCompletedItems.value = new Set()
+  recentlyCompletedNotes.value = new Set()
+}
+
+function setFilter(filter: TasksFilter) {
+  if (activeFilter.value !== filter) {
+    activeFilter.value = filter
+    clearRecentlyCompleted()
+  }
+}
+
+function isNoteDone(note: Note): boolean {
+  if (note.action_items.length === 0) return false
+  return note.action_items.every((a) => a.done)
+}
+
+function isChecklist(note: Note): boolean {
+  return note.action_items.length >= 2
+}
+
+const scopedTaskNotes = computed(() =>
+  store.sortedNotes.filter((note) => {
+    if (resolveNoteKind(note) !== 'task') return false
+    if (spaceFilter.value === 'personal' && note.space_id) return false
     if (
       spaceFilter.value !== 'all' &&
       spaceFilter.value !== 'personal' &&
       note.space_id !== spaceFilter.value
     ) {
-      continue
+      return false
     }
+    return true
+  })
+)
 
-    const dueAt = note.due_at ?? null
-    for (const item of note.action_items) {
-      const { bucket, isOverdue } = classifyBucket(item.done, dueAt)
-      list.push({
-        key: `${note.id}:${item.id}`,
-        noteId: note.id,
-        noteTitle: note.title || 'Без названия',
-        noteRecordedAt: note.recorded_at,
-        noteDueAt: dueAt,
-        isOverdue,
-        bucket,
-        spaceId: note.space_id ?? null,
-        spaceName: note.space_name ?? null,
-        tags: note.tags,
-        item
-      })
+const counts = computed(() => {
+  let active = 0
+  let due = 0
+  let done = 0
+  for (const note of scopedTaskNotes.value) {
+    const finished = isNoteDone(note)
+    if (finished) {
+      done += 1
+    } else {
+      active += 1
+      if (note.due_at) due += 1
     }
+  }
+  return { active, due, done }
+})
+
+const visibleNotes = computed(() => {
+  const list = scopedTaskNotes.value.filter((note) => {
+    const finished = isNoteDone(note)
+    const keptRecent = recentlyCompletedNotes.value.has(note.id)
+
+    if (activeFilter.value === 'done') {
+      return finished
+    }
+    if (activeFilter.value === 'due') {
+      return Boolean(note.due_at) && (!finished || keptRecent)
+    }
+    return !finished || keptRecent
+  })
+
+  if (activeFilter.value === 'due') {
+    return [...list].sort((a, b) => {
+      const ta = a.due_at ? new Date(a.due_at).getTime() : Number.MAX_SAFE_INTEGER
+      const tb = b.due_at ? new Date(b.due_at).getTime() : Number.MAX_SAFE_INTEGER
+      return ta - tb
+    })
   }
   return list
 })
 
-const searchedTasks = computed(() => {
-  const q = search.value.trim().toLowerCase()
-  if (!q) return spaceScopedTasks.value
-  return spaceScopedTasks.value.filter((t) => {
-    const hay = [t.item.text, t.noteTitle, t.spaceName ?? '', ...t.tags].join(' ').toLowerCase()
-    return hay.includes(q)
+const completedSpoilerNotes = computed(() => {
+  if (activeFilter.value === 'done') return []
+  return scopedTaskNotes.value.filter((note) => {
+    if (!isNoteDone(note)) return false
+    if (recentlyCompletedNotes.value.has(note.id)) return false
+    if (activeFilter.value === 'due' && !note.due_at) return false
+    return true
   })
 })
 
-const counts = computed<Record<TaskGroupFilter, number>>(() => {
-  const res: Record<TaskGroupFilter, number> = {
-    all: 0,
-    today: 0,
-    upcoming: 0,
-    no_due: 0,
-    done: 0
+function visibleChecklistItems(note: Note): ActionItem[] {
+  if (activeFilter.value === 'done') return note.action_items
+  return note.action_items.filter(
+    (item) => !item.done || recentlyCompletedItems.value.has(itemKey(note.id, item.id))
+  )
+}
+
+function toggleSingleNote(note: Note) {
+  if (note.action_items.length === 0) {
+    void store.updateNoteFields(note.id, {
+      action_items: [
+        {
+          id: `a-${Date.now().toString(36)}`,
+          text: note.title || 'Выполнить',
+          done: true
+        }
+      ]
+    })
+    recentlyCompletedNotes.value = new Set([...recentlyCompletedNotes.value, note.id])
+    return
   }
-  for (const t of searchedTasks.value) {
-    res[t.bucket] += 1
-    if (t.bucket !== 'done') {
-      res.all += 1
-    }
+
+  const first = note.action_items[0]
+  if (!first) return
+  const willBeDone = !first.done
+  store.toggleActionItem(note.id, first.id)
+
+  const nextNotes = new Set(recentlyCompletedNotes.value)
+  if (willBeDone) {
+    nextNotes.add(note.id)
+  } else {
+    nextNotes.delete(note.id)
   }
-  return res
-})
+  recentlyCompletedNotes.value = nextNotes
+}
 
-const filterOptions = computed<Array<{ id: TaskGroupFilter; label: string; count: number }>>(() => [
-  { id: 'all', label: 'Активные', count: counts.value.all },
-  { id: 'today', label: 'Сегодня', count: counts.value.today },
-  { id: 'upcoming', label: 'Предстоящие', count: counts.value.upcoming },
-  { id: 'no_due', label: 'Без срока', count: counts.value.no_due },
-  { id: 'done', label: 'Выполненные', count: counts.value.done }
-])
+function toggleChecklistItem(note: Note, item: ActionItem) {
+  const key = itemKey(note.id, item.id)
+  const willBeDone = !item.done
+  store.toggleActionItem(note.id, item.id)
 
-const sections = computed<Array<{ id: TaskBucket; title: string; items: FlatTask[] }>>(() => {
-  const order: Array<{ id: TaskBucket; title: string }> =
-    activeFilter.value === 'all'
-      ? [
-          { id: 'today', title: 'Сегодня' },
-          { id: 'upcoming', title: 'Предстоящие' },
-          { id: 'no_due', title: 'Без срока' }
-        ]
-      : [
-          {
-            id: activeFilter.value,
-            title: filterOptions.value.find((o) => o.id === activeFilter.value)?.label ?? 'Задачи'
-          }
-        ]
+  const nextItems = new Set(recentlyCompletedItems.value)
+  if (willBeDone) {
+    nextItems.add(key)
+  } else {
+    nextItems.delete(key)
+  }
+  recentlyCompletedItems.value = nextItems
 
-  return order
-    .map((sec) => ({
-      id: sec.id,
-      title: sec.title,
-      items: searchedTasks.value.filter((t) => t.bucket === sec.id)
-    }))
-    .filter((sec) => sec.items.length > 0)
-})
+  const nextNotes = new Set(recentlyCompletedNotes.value)
+  if (isNoteDone(note)) {
+    nextNotes.add(note.id)
+  } else {
+    nextNotes.delete(note.id)
+  }
+  recentlyCompletedNotes.value = nextNotes
+}
 
-function toggleTask(task: FlatTask) {
-  store.toggleActionItem(task.noteId, task.item.id)
+function formatDue(note: Note): { label: string; overdue: boolean } | null {
+  if (!note.due_at) return null
+  const label = formatDueAt(note.due_at) || formatRecordedAt(note.due_at)
+  const overdue = !isNoteDone(note) && isDueOverdue(note.due_at)
+  return { label, overdue }
 }
 </script>
 
@@ -163,70 +188,74 @@ function toggleTask(task: FlatTask) {
   <main class="tasks-page">
     <div class="tasks-header">
       <div class="tasks-title-row">
-        <h1 class="page-title">Задачи</h1>
-        <span class="page-subtitle">{{ counts.all }} активных</span>
+        <h1 class="page-title">Дела</h1>
+        <span class="page-subtitle">{{ counts.active }} активных</span>
       </div>
-    </div>
 
-    <div class="search-wrap">
-      <Search :size="16" class="search-icon" />
-      <input
-        v-model="search"
-        type="search"
-        class="search-input"
-        placeholder="Поиск по задачам и заметкам…"
-      />
       <button
-        v-if="search"
+        v-if="recentlyCompletedNotes.size > 0 || recentlyCompletedItems.size > 0"
         type="button"
-        class="clear-btn"
-        aria-label="Очистить поиск"
-        @click="search = ''"
+        class="hide-done-btn"
+        @click="clearRecentlyCompleted"
       >
-        <X :size="14" />
+        Убрать выполненные
       </button>
     </div>
 
-    <div class="scroll-fade-wrap">
-      <div class="chip-row" role="tablist" aria-label="Фильтр задач по срокам и статусу">
+    <div class="controls-bar">
+      <div class="filter-tabs" role="tablist" aria-label="Фильтр дел">
         <button
-          v-for="opt in filterOptions"
-          :key="opt.id"
           type="button"
           class="filter-chip"
-          :class="{ 'filter-chip--active': activeFilter === opt.id }"
-          @click="activeFilter = opt.id"
+          :class="{ 'filter-chip--active': activeFilter === 'active' }"
+          @click="setFilter('active')"
         >
-          <span>{{ opt.label }}</span>
-          <span v-if="opt.count > 0" class="chip-count">{{ opt.count }}</span>
+          <span>Активные</span>
+          <span v-if="counts.active > 0" class="chip-count">{{ counts.active }}</span>
+        </button>
+        <button
+          type="button"
+          class="filter-chip"
+          :class="{ 'filter-chip--active': activeFilter === 'due' }"
+          @click="setFilter('due')"
+        >
+          <span>Со сроком</span>
+          <span v-if="counts.due > 0" class="chip-count">{{ counts.due }}</span>
+        </button>
+        <button
+          type="button"
+          class="filter-chip"
+          :class="{ 'filter-chip--active': activeFilter === 'done' }"
+          @click="setFilter('done')"
+        >
+          <span>Выполненные</span>
+          <span v-if="counts.done > 0" class="chip-count">{{ counts.done }}</span>
         </button>
       </div>
-    </div>
 
-    <div v-if="spacesStore.spaces.length > 0" class="scroll-fade-wrap">
-      <div class="chip-row" role="group" aria-label="Фильтр по пространствам">
+      <div v-if="spacesStore.spaces.length > 0" class="space-tabs" role="group" aria-label="Пространства">
         <button
           type="button"
-          class="filter-chip"
-          :class="{ 'filter-chip--active': spaceFilter === 'all' }"
+          class="space-chip"
+          :class="{ 'space-chip--active': spaceFilter === 'all' }"
           @click="spaceFilter = 'all'"
         >
-          Все пространства
+          Все
         </button>
         <button
           type="button"
-          class="filter-chip"
-          :class="{ 'filter-chip--active': spaceFilter === 'personal' }"
+          class="space-chip"
+          :class="{ 'space-chip--active': spaceFilter === 'personal' }"
           @click="spaceFilter = 'personal'"
         >
-          Личные
+          Личное
         </button>
         <button
           v-for="space in spacesStore.spaces"
           :key="space.id"
           type="button"
-          class="filter-chip filter-chip--space"
-          :class="{ 'filter-chip--active': spaceFilter === space.id }"
+          class="space-chip"
+          :class="{ 'space-chip--active': spaceFilter === space.id }"
           @click="spaceFilter = space.id"
         >
           <Users :size="12" />
@@ -235,72 +264,200 @@ function toggleTask(task: FlatTask) {
       </div>
     </div>
 
-    <div v-if="sections.length === 0" class="empty-state">
+    <div v-if="visibleNotes.length === 0 && completedSpoilerNotes.length === 0" class="empty-state">
       <CheckCircle2 :size="26" class="empty-icon" />
       <p class="empty-title">
         {{
-          search.trim()
-            ? 'По запросу задачи не найдены'
-            : activeFilter === 'done'
-              ? 'Пока нет выполненных задач'
-              : 'Нет активных задач в этой категории'
+          activeFilter === 'done'
+            ? 'Пока нет выполненных дел'
+            : activeFilter === 'due'
+              ? 'Нет дел с конкретным сроком'
+              : 'Активных дел пока нет'
         }}
       </p>
       <p class="empty-subtitle">
-        Задачи автоматически появляются здесь из ваших голосовых и текстовых заметок.
+        Надиктуйте дело или список — они сразу появятся здесь с чекбоксами.
       </p>
     </div>
 
-    <div v-else class="tasks-sections">
-      <section v-for="sec in sections" :key="sec.id" class="task-group">
-        <div class="group-header">
-          <h2 class="group-title">{{ sec.title }}</h2>
-          <span class="group-count">{{ sec.items.length }}</span>
-        </div>
+    <div v-else class="tasks-list">
+      <template v-for="note in visibleNotes" :key="note.id">
+        <!-- Список (2+ пункта) -->
+        <article v-if="isChecklist(note)" class="checklist-card">
+          <div class="checklist-head">
+            <RouterLink
+              :to="{ name: 'note-detail', params: { id: note.id } }"
+              class="checklist-title-link"
+            >
+              <span class="checklist-title">{{ note.title }}</span>
+              <span class="checklist-progress">
+                {{ note.action_items.filter((a) => a.done).length }}/{{ note.action_items.length }}
+              </span>
+            </RouterLink>
 
-        <ul class="task-cards">
-          <li v-for="task in sec.items" :key="task.key" class="task-card">
-            <label class="task-check-wrap">
-              <input
-                type="checkbox"
-                class="task-checkbox"
-                :checked="task.item.done"
-                @change="toggleTask(task)"
-              />
-              <span class="task-body">
-                <span class="task-text" :class="{ 'task-text--done': task.item.done }">
-                  {{ task.item.text }}
+            <RouterLink
+              :to="{ name: 'note-detail', params: { id: note.id } }"
+              class="open-detail-btn"
+              aria-label="Открыть заметку"
+            >
+              <ChevronRight :size="16" />
+            </RouterLink>
+          </div>
+
+          <div v-if="formatDue(note) || note.space_name || note.merge_candidate_note_id" class="meta-row">
+            <span
+              v-if="formatDue(note)"
+              class="due-pill"
+              :class="{ 'due-pill--overdue': formatDue(note)?.overdue }"
+            >
+              <Clock v-if="formatDue(note)?.overdue" :size="11" />
+              <Calendar v-else :size="11" />
+              <span>{{ formatDue(note)?.label }}</span>
+            </span>
+            <span v-if="note.space_name" class="space-pill">
+              <Users :size="11" />
+              <span>{{ note.space_name }}</span>
+            </span>
+            <span v-if="note.merge_candidate_note_id" class="merge-pill">
+              <GitMerge :size="11" />
+              <span>Похожий список</span>
+            </span>
+          </div>
+
+          <ul class="checklist-items">
+            <li v-for="item in visibleChecklistItems(note)" :key="item.id" class="checklist-row">
+              <label class="check-label">
+                <input
+                  type="checkbox"
+                  class="task-checkbox"
+                  :checked="item.done"
+                  @change="toggleChecklistItem(note, item)"
+                />
+                <span class="check-text" :class="{ 'check-text--done': item.done }">
+                  {{ item.text }}
                 </span>
-                <span class="task-meta-row">
-                  <span
-                    v-if="task.noteDueAt"
-                    class="task-due"
-                    :class="{ 'task-due--overdue': task.isOverdue }"
-                  >
-                    <Clock v-if="task.isOverdue" :size="11" />
-                    <Calendar v-else :size="11" />
-                    <span>{{ task.isOverdue ? 'Просрочено · ' : '' }}{{ formatRecordedAt(task.noteDueAt) }}</span>
-                  </span>
+              </label>
+            </li>
+          </ul>
+        </article>
 
-                  <span v-if="task.spaceName" class="task-space">
-                    <Users :size="11" />
-                    <span>{{ task.spaceName }}</span>
-                  </span>
-
-                  <RouterLink
-                    :to="{ name: 'note-detail', params: { id: task.noteId } }"
-                    class="task-source-link"
-                    title="Открыть исходную заметку"
-                  >
-                    <Inbox :size="11" />
-                    <span class="task-source-title">{{ task.noteTitle }}</span>
-                    <ArrowUpRight :size="12" />
-                  </RouterLink>
+        <!-- Разовое дело (0 или 1 пункт) -->
+        <div v-else class="single-task-row">
+          <label class="single-check-area">
+            <input
+              type="checkbox"
+              class="task-checkbox"
+              :checked="note.action_items[0]?.done ?? false"
+              @change="toggleSingleNote(note)"
+            />
+            <span class="single-task-body">
+              <span
+                class="single-task-text"
+                :class="{ 'check-text--done': note.action_items[0]?.done }"
+              >
+                {{ note.action_items[0]?.text || note.title }}
+              </span>
+              <span v-if="formatDue(note) || note.space_name" class="meta-row">
+                <span
+                  v-if="formatDue(note)"
+                  class="due-pill"
+                  :class="{ 'due-pill--overdue': formatDue(note)?.overdue }"
+                >
+                  <Clock v-if="formatDue(note)?.overdue" :size="11" />
+                  <Calendar v-else :size="11" />
+                  <span>{{ formatDue(note)?.label }}</span>
+                </span>
+                <span v-if="note.space_name" class="space-pill">
+                  <Users :size="11" />
+                  <span>{{ note.space_name }}</span>
                 </span>
               </span>
-            </label>
-          </li>
-        </ul>
+            </span>
+          </label>
+
+          <RouterLink
+            :to="{ name: 'note-detail', params: { id: note.id } }"
+            class="open-detail-btn"
+            aria-label="Открыть дело"
+          >
+            <ChevronRight :size="16" />
+          </RouterLink>
+        </div>
+      </template>
+
+      <!-- Свёрнутый спойлер выполненных дел -->
+      <section v-if="completedSpoilerNotes.length > 0" class="completed-spoiler">
+        <button
+          type="button"
+          class="spoiler-toggle"
+          :aria-expanded="completedExpanded"
+          @click="completedExpanded = !completedExpanded"
+        >
+          <span>Выполнено ({{ completedSpoilerNotes.length }})</span>
+          <ChevronUp v-if="completedExpanded" :size="16" />
+          <ChevronDown v-else :size="16" />
+        </button>
+
+        <div v-if="completedExpanded" class="spoiler-body">
+          <template v-for="note in completedSpoilerNotes" :key="note.id">
+            <article v-if="isChecklist(note)" class="checklist-card checklist-card--done">
+              <div class="checklist-head">
+                <RouterLink
+                  :to="{ name: 'note-detail', params: { id: note.id } }"
+                  class="checklist-title-link"
+                >
+                  <span class="checklist-title check-text--done">{{ note.title }}</span>
+                  <span class="checklist-progress">
+                    {{ note.action_items.length }}/{{ note.action_items.length }}
+                  </span>
+                </RouterLink>
+                <RouterLink
+                  :to="{ name: 'note-detail', params: { id: note.id } }"
+                  class="open-detail-btn"
+                  aria-label="Открыть список"
+                >
+                  <ChevronRight :size="16" />
+                </RouterLink>
+              </div>
+              <ul class="checklist-items">
+                <li v-for="item in note.action_items" :key="item.id" class="checklist-row">
+                  <label class="check-label">
+                    <input
+                      type="checkbox"
+                      class="task-checkbox"
+                      :checked="item.done"
+                      @change="toggleChecklistItem(note, item)"
+                    />
+                    <span class="check-text check-text--done">{{ item.text }}</span>
+                  </label>
+                </li>
+              </ul>
+            </article>
+
+            <div v-else class="single-task-row single-task-row--done">
+              <label class="single-check-area">
+                <input
+                  type="checkbox"
+                  class="task-checkbox"
+                  :checked="note.action_items[0]?.done ?? true"
+                  @change="toggleSingleNote(note)"
+                />
+                <span class="single-task-body">
+                  <span class="single-task-text check-text--done">
+                    {{ note.action_items[0]?.text || note.title }}
+                  </span>
+                </span>
+              </label>
+              <RouterLink
+                :to="{ name: 'note-detail', params: { id: note.id } }"
+                class="open-detail-btn"
+                aria-label="Открыть дело"
+              >
+                <ChevronRight :size="16" />
+              </RouterLink>
+            </div>
+          </template>
+        </div>
       </section>
     </div>
   </main>
@@ -308,26 +465,25 @@ function toggleTask(task: FlatTask) {
 
 <style scoped>
 .tasks-page {
-  max-width: 860px;
+  max-width: 820px;
   margin: 0 auto;
   padding: 14px 16px 36px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .tasks-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
 }
 
 .tasks-title-row {
   display: flex;
   align-items: baseline;
   gap: 10px;
-  flex-wrap: nowrap;
   min-width: 0;
 }
 
@@ -337,86 +493,63 @@ function toggleTask(task: FlatTask) {
   font-weight: 700;
   letter-spacing: -0.02em;
   white-space: nowrap;
-  flex-shrink: 0;
 }
 
 .page-subtitle {
   font-size: 0.85rem;
   color: var(--text-muted);
   white-space: nowrap;
-  flex-shrink: 0;
 }
 
-.search-wrap {
-  position: relative;
-  display: flex;
-  align-items: center;
-}
-
-.search-icon {
-  position: absolute;
-  left: 11px;
-  color: var(--text-muted);
-  pointer-events: none;
-}
-
-.search-input {
-  width: 100%;
-  padding: 9px 34px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  font-size: 0.9rem;
-  outline: none;
-}
-
-.search-input:focus {
-  border-color: var(--border-strong);
-}
-
-.clear-btn {
-  position: absolute;
-  right: 8px;
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  display: grid;
-  place-items: center;
-  padding: 4px;
-}
-
-.scroll-fade-wrap {
-  position: relative;
-  min-width: 0;
-}
-
-.chip-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  overflow-x: auto;
-  padding: 1px 16px 2px 0;
-  scrollbar-width: none;
-  scroll-padding-inline: 16px;
-  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 20px), transparent 100%);
-  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 20px), transparent 100%);
-}
-
-.chip-row::-webkit-scrollbar {
-  display: none;
-}
-
-.filter-chip {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 12px;
+.hide-done-btn {
+  padding: 4px 10px;
   border-radius: var(--radius-full);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-secondary);
-  font-size: 0.8125rem;
+  font-size: 0.76rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.controls-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+
+.controls-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.filter-tabs,
+.space-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.space-tabs {
+  padding-left: 8px;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.filter-chip,
+.space-chip {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.8rem;
   font-weight: 500;
   white-space: nowrap;
 }
@@ -428,71 +561,190 @@ function toggleTask(task: FlatTask) {
   font-weight: 600;
 }
 
-.chip-count {
-  font-size: 0.72rem;
-  opacity: 0.82;
-}
-
-.tasks-sections {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  margin-top: 4px;
-}
-
-.task-group {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.group-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.group-title {
-  margin: 0;
-  font-size: 0.88rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-.group-count {
-  padding: 1px 7px;
-  border-radius: var(--radius-full);
-  background: var(--bg-surface-muted);
-  color: var(--text-secondary);
-  font-size: 0.74rem;
+.space-chip--active {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
   font-weight: 600;
 }
 
-.task-cards {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.chip-count {
+  font-size: 0.72rem;
+  opacity: 0.85;
 }
 
-.task-card {
-  padding: 12px 14px;
+.tasks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.single-task-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 12px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   box-shadow: var(--shadow-sm);
 }
 
-.task-check-wrap {
+.single-task-row--done {
+  opacity: 0.78;
+}
+
+.single-check-area {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: flex-start;
   gap: 10px;
   cursor: pointer;
+}
+
+.single-task-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.single-task-text {
+  font-size: 0.94rem;
+  line-height: 1.38;
+  color: var(--text-primary);
+}
+
+.checklist-card {
+  padding: 12px 13px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.checklist-card--done {
+  opacity: 0.78;
+}
+
+.checklist-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.checklist-title-link {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-decoration: none;
+  color: var(--text-primary);
+}
+
+.checklist-title {
+  font-size: 0.96rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.checklist-progress {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: var(--radius-full);
+  background: var(--bg-surface-muted);
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.open-detail-btn {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-full);
+  color: var(--text-muted);
+  display: grid;
+  place-items: center;
+  text-decoration: none;
+}
+
+.open-detail-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.due-pill,
+.space-pill,
+.merge-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--radius-full);
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.due-pill {
+  background: var(--bg-surface-muted);
+  color: var(--text-secondary);
+}
+
+.due-pill--overdue {
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+}
+
+.space-pill {
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+}
+
+.merge-pill {
+  background: var(--status-warning-soft);
+  color: var(--status-warning);
+}
+
+.checklist-items {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.checklist-row {
+  display: flex;
+  align-items: center;
+}
+
+.check-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+  width: 100%;
 }
 
 .task-checkbox {
@@ -503,86 +755,43 @@ function toggleTask(task: FlatTask) {
   accent-color: var(--status-success);
 }
 
-.task-body {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.task-text {
-  font-size: 0.94rem;
+.check-text {
+  font-size: 0.91rem;
   line-height: 1.38;
   color: var(--text-primary);
 }
 
-.task-text--done {
+.check-text--done {
   text-decoration: line-through;
   color: var(--text-muted);
 }
 
-.task-meta-row {
+.completed-spoiler {
+  margin-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 8px;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  gap: 8px;
 }
 
-.task-due,
-.task-space {
+.spoiler-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border-radius: var(--radius-full);
-  font-size: 0.72rem;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.task-due {
-  background: var(--bg-surface-muted);
+  justify-content: space-between;
+  width: 100%;
+  padding: 6px 4px;
+  border: none;
+  background: transparent;
   color: var(--text-secondary);
-}
-
-.task-due--overdue {
-  background: var(--status-danger-soft);
-  color: var(--status-danger);
+  font-size: 0.84rem;
   font-weight: 600;
 }
 
-.task-space {
-  background: var(--accent-primary-soft);
-  color: var(--accent-primary-text);
-}
-
-.task-source-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 100%;
-  padding: 2px 8px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
-  color: var(--text-secondary);
-  font-size: 0.74rem;
-  font-weight: 500;
-  text-decoration: none;
-  transition: border-color 0.15s ease, color 0.15s ease;
-}
-
-.task-source-link:hover {
-  border-color: var(--accent-primary);
-  color: var(--accent-primary-text);
-}
-
-.task-source-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 240px;
+.spoiler-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .empty-state {

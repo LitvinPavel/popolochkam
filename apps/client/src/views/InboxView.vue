@@ -1,19 +1,12 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Loader2, Users } from 'lucide-vue-next'
-import InboxFilters, {
-  type DueFilter,
-  type KindFilter,
-  type SyncStatusFilter,
-  type TaskFilter
-} from '@/components/inbox/InboxFilters.vue'
+import { Hash, Loader2, Search, Users, X } from 'lucide-vue-next'
 import NoteCard from '@/components/inbox/NoteCard.vue'
 import NoteDetailPanel from '@/components/inbox/NoteDetailPanel.vue'
 import { useNotesStore } from '@/stores/notesStore'
 import { useSpacesStore } from '@/stores/spacesStore'
-import type { NoteKind } from '@/types/note'
-import { pluralizeNotes, resolveNoteKind } from '@/utils/formatters'
+import { resolveNoteKind } from '@/utils/formatters'
 
 const route = useRoute()
 const router = useRouter()
@@ -21,35 +14,34 @@ const store = useNotesStore()
 const spacesStore = useSpacesStore()
 
 const search = shallowRef('')
-const kindFilter = shallowRef<KindFilter>('all')
-const dueFilter = shallowRef<DueFilter>('all')
-const taskFilter = shallowRef<TaskFilter>('all')
-const syncFilter = shallowRef<SyncStatusFilter>('all')
 const tagFilter = shallowRef<string | null>(null)
+const tagsOpen = shallowRef(false)
 const spaceFilter = shallowRef<'all' | 'personal' | string>('all')
 const selectedId = shallowRef<string | null>(null)
+
+const semanticHitRanks = ref<Map<string, number>>(new Map())
+let semanticSearchTimer: ReturnType<typeof setTimeout> | null = null
 
 function isMobileViewport(): boolean {
   return typeof window !== 'undefined' && window.innerWidth < 960
 }
 
-const semanticHitRanks = ref<Map<string, number>>(new Map())
-let semanticSearchTimer: ReturnType<typeof setTimeout> | null = null
+function pluralizeIdeas(count: number): string {
+  const abs = Math.abs(count) % 100
+  const lastDigit = abs % 10
+  if (abs >= 11 && abs <= 19) return 'идей'
+  if (lastDigit === 1) return 'идея'
+  if (lastDigit >= 2 && lastDigit <= 4) return 'идеи'
+  return 'идей'
+}
 
 const hasActiveFilters = computed(() =>
-  Boolean(
-    search.value.trim() ||
-      kindFilter.value !== 'all' ||
-      dueFilter.value !== 'all' ||
-      taskFilter.value !== 'all' ||
-      syncFilter.value !== 'all' ||
-      tagFilter.value ||
-      spaceFilter.value !== 'all'
-  )
+  Boolean(search.value.trim() || tagFilter.value || spaceFilter.value !== 'all')
 )
 
-const spaceScopedNotes = computed(() =>
+const ideaNotes = computed(() =>
   store.sortedNotes.filter((note) => {
+    if (resolveNoteKind(note) !== 'idea') return false
     if (spaceFilter.value === 'personal' && note.space_id) return false
     if (
       spaceFilter.value !== 'all' &&
@@ -62,44 +54,22 @@ const spaceScopedNotes = computed(() =>
   })
 )
 
-const kindCounts = computed<Record<NoteKind, number>>(() => {
-  const counts: Record<NoteKind, number> = { task: 0, idea: 0, event: 0, note: 0 }
-  for (const note of spaceScopedNotes.value) {
-    counts[resolveNoteKind(note)] += 1
+const availableTags = computed(() => {
+  const counts = new Map<string, number>()
+  for (const note of ideaNotes.value) {
+    for (const tag of note.tags) {
+      counts.set(tag, (counts.get(tag) ?? 0) + 1)
+    }
   }
-  return counts
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ru'))
+    .map(([tag]) => tag)
 })
-
-const inProgressCount = computed(
-  () => spaceScopedNotes.value.filter((n) => n.action_items.some((a) => !a.done)).length
-)
-
-const pendingSyncCount = computed(
-  () =>
-    spaceScopedNotes.value.filter((n) =>
-      ['pending_sync', 'uploading', 'queued', 'transcribed'].includes(n.status)
-    ).length
-)
-
-const failedCount = computed(
-  () => spaceScopedNotes.value.filter((n) => n.status === 'failed').length
-)
-
-const withDueCount = computed(
-  () => spaceScopedNotes.value.filter((n) => Boolean(n.due_at)).length
-)
-
-const withoutDueCount = computed(
-  () => spaceScopedNotes.value.filter((n) => !n.due_at).length
-)
 
 function resetFilters() {
   search.value = ''
-  kindFilter.value = 'all'
-  dueFilter.value = 'all'
-  taskFilter.value = 'all'
-  syncFilter.value = 'all'
   tagFilter.value = null
+  tagsOpen.value = false
   spaceFilter.value = 'all'
   semanticHitRanks.value = new Map()
 }
@@ -130,34 +100,7 @@ watch([search, spaceFilter], ([qRaw, spaceVal]) => {
 const filteredNotes = computed(() => {
   const q = search.value.trim().toLowerCase()
   const ranks = semanticHitRanks.value
-  const base = spaceScopedNotes.value.filter((note) => {
-    if (kindFilter.value !== 'all' && resolveNoteKind(note) !== kindFilter.value) {
-      return false
-    }
-    if (dueFilter.value === 'with_due' && !note.due_at) {
-      return false
-    }
-    if (dueFilter.value === 'without_due' && note.due_at) {
-      return false
-    }
-    if (taskFilter.value === 'in_progress') {
-      if (!note.action_items.some((a) => !a.done)) return false
-    } else if (taskFilter.value === 'done') {
-      if (note.action_items.length > 0) {
-        if (!note.action_items.every((a) => a.done)) return false
-      } else if (note.status !== 'structured') {
-        return false
-      }
-    }
-
-    if (syncFilter.value === 'failed' && note.status !== 'failed') return false
-    if (
-      syncFilter.value === 'pending' &&
-      !['pending_sync', 'uploading', 'queued', 'transcribed'].includes(note.status)
-    ) {
-      return false
-    }
-
+  const base = ideaNotes.value.filter((note) => {
     if (tagFilter.value && !note.tags.includes(tagFilter.value)) return false
 
     if (q) {
@@ -167,8 +110,7 @@ const filteredNotes = computed(() => {
         note.summary,
         note.raw_transcript ?? '',
         note.space_name ?? '',
-        ...note.tags,
-        ...note.action_items.map((a) => a.text)
+        ...note.tags
       ]
         .join(' ')
         .toLowerCase()
@@ -182,13 +124,6 @@ const filteredNotes = computed(() => {
       const ra = ranks.get(a.id) ?? Number.MAX_SAFE_INTEGER
       const rb = ranks.get(b.id) ?? Number.MAX_SAFE_INTEGER
       return ra - rb
-    })
-  }
-  if (dueFilter.value === 'with_due') {
-    return [...base].sort((a, b) => {
-      const ta = a.due_at ? new Date(a.due_at).getTime() : Number.MAX_SAFE_INTEGER
-      const tb = b.due_at ? new Date(b.due_at).getTime() : Number.MAX_SAFE_INTEGER
-      return ta - tb
     })
   }
   return base
@@ -227,6 +162,7 @@ watch(
   (tag) => {
     if (typeof tag === 'string' && tag) {
       tagFilter.value = tag
+      tagsOpen.value = true
     }
   },
   { immediate: true }
@@ -261,12 +197,12 @@ function handleDelete(noteId: string) {
 </script>
 
 <template>
-  <main class="inbox-page">
-    <div class="inbox-header">
-      <div class="inbox-title-row">
-        <h1 class="page-title">Полочки</h1>
+  <main class="ideas-page">
+    <div class="ideas-header">
+      <div class="ideas-title-row">
+        <h1 class="page-title">Идеи</h1>
         <span class="page-subtitle">
-          {{ filteredNotes.length }} {{ pluralizeNotes(filteredNotes.length) }}
+          {{ filteredNotes.length }} {{ pluralizeIdeas(filteredNotes.length) }}
         </span>
       </div>
       <div v-if="store.isInitialLoading" class="header-actions">
@@ -277,15 +213,8 @@ function handleDelete(noteId: string) {
       </div>
     </div>
 
-    <div
-      v-if="spacesStore.spaces.length > 0"
-      class="space-tabs-wrap"
-    >
-      <div
-        class="space-tabs"
-        role="tablist"
-        aria-label="Фильтр по пространствам"
-      >
+    <div v-if="spacesStore.spaces.length > 0" class="space-tabs-wrap">
+      <div class="space-tabs" role="tablist" aria-label="Фильтр по пространствам">
         <button
           type="button"
           class="space-tab"
@@ -316,34 +245,75 @@ function handleDelete(noteId: string) {
       </div>
     </div>
 
-    <InboxFilters
-      v-model:search="search"
-      v-model:kind-filter="kindFilter"
-      v-model:due-filter="dueFilter"
-      v-model:task-filter="taskFilter"
-      v-model:sync-filter="syncFilter"
-      v-model:tag-filter="tagFilter"
-      :kind-counts="kindCounts"
-      :with-due-count="withDueCount"
-      :without-due-count="withoutDueCount"
-      :available-tags="store.allTags"
-      :in-progress-count="inProgressCount"
-      :pending-count="pendingSyncCount"
-      :failed-count="failedCount"
-    />
+    <div class="search-row">
+      <div class="search-wrap">
+        <Search :size="15" class="search-icon" />
+        <input
+          v-model="search"
+          type="search"
+          class="search-input"
+          placeholder="Поиск по идеям и заметкам…"
+        />
+        <button
+          v-if="search"
+          type="button"
+          class="clear-btn"
+          aria-label="Очистить поиск"
+          @click="search = ''"
+        >
+          <X :size="14" />
+        </button>
+      </div>
+
+      <button
+        v-if="availableTags.length > 0"
+        type="button"
+        class="tags-toggle-btn"
+        :class="{ 'tags-toggle-btn--active': tagsOpen || Boolean(tagFilter) }"
+        :aria-expanded="tagsOpen"
+        @click="tagsOpen = !tagsOpen"
+      >
+        <Hash :size="14" />
+        <span>{{ tagFilter ? tagFilter : 'Теги' }}</span>
+      </button>
+    </div>
+
+    <div v-if="(tagsOpen || tagFilter) && availableTags.length > 0" class="tags-strip-wrap">
+      <div class="tags-strip">
+        <button
+          v-if="tagFilter"
+          type="button"
+          class="tag-chip tag-chip--reset"
+          @click="tagFilter = null"
+        >
+          <X :size="12" />
+          <span>Сбросить</span>
+        </button>
+        <button
+          v-for="tag in availableTags"
+          :key="tag"
+          type="button"
+          class="tag-chip"
+          :class="{ 'tag-chip--active': tagFilter === tag }"
+          @click="tagFilter = tagFilter === tag ? null : tag"
+        >
+          #{{ tag }}
+        </button>
+      </div>
+    </div>
 
     <div v-if="store.isInitialLoading && filteredNotes.length === 0" class="empty-state">
       <Loader2 :size="22" class="spin-icon" />
-      <p class="empty-title">Загружаем заметки…</p>
+      <p class="empty-title">Загружаем идеи…</p>
     </div>
 
     <div v-else-if="filteredNotes.length === 0" class="empty-state">
-      <p class="empty-title">Ничего не найдено</p>
+      <p class="empty-title">Пока нет идей</p>
       <p class="empty-subtitle">
         {{
           hasActiveFilters
-            ? 'Попробуйте сбросить фильтры или изменить запрос.'
-            : 'Запишите первую голосовую или текстовую мысль.'
+            ? 'Попробуйте сбросить поиск или фильтры.'
+            : 'Запишите мысль, идею или справочную заметку — она появится здесь.'
         }}
       </p>
       <button
@@ -356,7 +326,7 @@ function handleDelete(noteId: string) {
       </button>
     </div>
 
-    <div v-else class="inbox-split">
+    <div v-else class="ideas-split">
       <div class="notes-list">
         <NoteCard
           v-for="note in filteredNotes"
@@ -384,12 +354,11 @@ function handleDelete(noteId: string) {
         />
       </div>
     </div>
-
   </main>
 </template>
 
 <style scoped>
-.inbox-page {
+.ideas-page {
   max-width: 1200px;
   margin: 0 auto;
   padding: 14px 16px 32px;
@@ -398,7 +367,7 @@ function handleDelete(noteId: string) {
   gap: 10px;
 }
 
-.inbox-header {
+.ideas-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -411,7 +380,7 @@ function handleDelete(noteId: string) {
   gap: 8px;
 }
 
-.inbox-title-row {
+.ideas-title-row {
   display: flex;
   align-items: baseline;
   gap: 10px;
@@ -447,24 +416,26 @@ function handleDelete(noteId: string) {
   white-space: nowrap;
 }
 
-.space-tabs-wrap {
+.space-tabs-wrap,
+.tags-strip-wrap {
   position: relative;
   min-width: 0;
 }
 
-.space-tabs {
+.space-tabs,
+.tags-strip {
   display: flex;
   align-items: center;
   gap: 6px;
   overflow-x: auto;
   padding: 1px 16px 2px 0;
   scrollbar-width: none;
-  scroll-padding-inline: 16px;
   -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 20px), transparent 100%);
   mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 20px), transparent 100%);
 }
 
-.space-tabs::-webkit-scrollbar {
+.space-tabs::-webkit-scrollbar,
+.tags-strip::-webkit-scrollbar {
   display: none;
 }
 
@@ -490,7 +461,102 @@ function handleDelete(noteId: string) {
   font-weight: 600;
 }
 
-.inbox-split {
+.search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.search-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.search-icon {
+  position: absolute;
+  left: 11px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.search-input {
+  width: 100%;
+  padding: 8px 32px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 0.88rem;
+  outline: none;
+}
+
+.search-input:focus {
+  border-color: var(--border-strong);
+}
+
+.clear-btn {
+  position: absolute;
+  right: 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  display: grid;
+  place-items: center;
+  padding: 4px;
+}
+
+.tags-toggle-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.tags-toggle-btn--active {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+  font-weight: 600;
+}
+
+.tag-chip {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.tag-chip--active {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  font-weight: 600;
+}
+
+.tag-chip--reset {
+  border-style: dashed;
+  color: var(--text-muted);
+}
+
+.ideas-split {
   display: grid;
   grid-template-columns: 1fr;
   gap: 18px;
@@ -508,7 +574,7 @@ function handleDelete(noteId: string) {
 }
 
 .empty-state {
-  padding: 48px 20px;
+  padding: 44px 20px;
   text-align: center;
   border-radius: var(--radius-lg);
   border: 1px dashed var(--border-strong);
@@ -525,7 +591,7 @@ function handleDelete(noteId: string) {
 
 .empty-subtitle {
   margin: 0;
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   color: var(--text-secondary);
 }
 
@@ -540,10 +606,6 @@ function handleDelete(noteId: string) {
   font-weight: 500;
 }
 
-.empty-reset-btn:hover {
-  background: var(--bg-surface-hover);
-}
-
 .spin-icon {
   animation: spin 1s linear infinite;
 }
@@ -555,12 +617,12 @@ function handleDelete(noteId: string) {
 }
 
 @media (min-width: 960px) {
-  .inbox-page {
+  .ideas-page {
     padding: 24px;
     gap: 14px;
   }
 
-  .inbox-split {
+  .ideas-split {
     grid-template-columns: minmax(340px, 430px) 1fr;
   }
 

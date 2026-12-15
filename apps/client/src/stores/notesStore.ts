@@ -25,7 +25,7 @@ import { MockSyncTransport } from '@/services/sync/MockSyncTransport'
 import { SyncQueueService, type SyncTransport } from '@/services/sync/SyncQueueService'
 import { useAuthStore } from '@/stores/authStore'
 import { useSpacesStore } from '@/stores/spacesStore'
-import type { Note, NoteActivityItem, SyncHealth } from '@/types/note'
+import type { Note, NoteActivityItem, NoteKind, SyncHealth } from '@/types/note'
 
 export type NoteProcessingStep = 'transcribing' | 'structuring' | 'appending'
 
@@ -419,7 +419,7 @@ export const useNotesStore = defineStore('notes', () => {
       summary: 'Сохранено локально и ждёт отправки на сервер.',
       action_items: [],
       tags: item.hint_tag ? [item.hint_tag] : [],
-      kind: item.hint_tag === 'идея' ? 'idea' : 'note',
+      kind: item.kind_hint ?? 'idea',
       status: item.permanent_error ? 'failed' : 'pending_sync',
       due_at: null,
       space_id: item.space_id ?? null,
@@ -461,7 +461,8 @@ export const useNotesStore = defineStore('notes', () => {
   async function addVoiceNote(
     audio: RecordedAudio,
     tag: string | null,
-    spaceId: string | null = null
+    spaceId: string | null = null,
+    kindHint: NoteKind | null = null
   ): Promise<Note> {
     const clientId = createUuid()
     const nowIso = new Date().toISOString()
@@ -471,6 +472,7 @@ export const useNotesStore = defineStore('notes', () => {
     const queueItem: PendingQueueItem = {
       client_id: clientId,
       kind: 'audio',
+      kind_hint: kindHint,
       recorded_at: nowIso,
       duration_sec: audio.durationSec,
       hint_tag: tag,
@@ -504,7 +506,8 @@ export const useNotesStore = defineStore('notes', () => {
   async function addTextNote(
     text: string,
     tag: string | null,
-    spaceId: string | null = null
+    spaceId: string | null = null,
+    kindHint: NoteKind | null = null
   ): Promise<Note> {
     const clientId = createUuid()
     const nowIso = new Date().toISOString()
@@ -513,6 +516,7 @@ export const useNotesStore = defineStore('notes', () => {
     const queueItem: PendingQueueItem = {
       client_id: clientId,
       kind: 'text',
+      kind_hint: kindHint,
       recorded_at: nowIso,
       duration_sec: null,
       hint_tag: tag,

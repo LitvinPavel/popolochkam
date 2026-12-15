@@ -1,8 +1,9 @@
-import type { Note, NoteSource } from '@/types/note'
+import type { Note, NoteKind, NoteSource } from '@/types/note'
 
 export interface PendingQueueItem {
   client_id: string
   kind: 'audio' | 'text'
+  kind_hint?: NoteKind | null
   recorded_at: string
   duration_sec: number | null
   hint_tag: string | null

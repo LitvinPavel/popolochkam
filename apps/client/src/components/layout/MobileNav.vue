@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { RouterLink, useRoute } from 'vue-router'
-import { CheckSquare, Inbox, Mic, Settings, Sparkles } from 'lucide-vue-next'
+import { CheckSquare, Lightbulb, Mic, Settings, Sparkles } from 'lucide-vue-next'
 import { useSettingsDrawer } from '@/composables/useSettingsDrawer'
 
 interface Props {
@@ -26,26 +26,26 @@ const { open: openSettingsDrawer } = useSettingsDrawer()
     </RouterLink>
 
     <RouterLink
-      to="/inbox"
-      class="mobile-tab"
-      :class="{ 'mobile-tab--active': route.path === '/inbox' || route.path.startsWith('/inbox/') }"
-    >
-      <span class="tab-icon-wrap">
-        <Inbox :size="20" />
-        <span v-if="props.pendingCount > 0" class="tab-badge">{{ props.pendingCount }}</span>
-      </span>
-      <span class="tab-label">Полочки</span>
-    </RouterLink>
-
-    <RouterLink
       to="/tasks"
       class="mobile-tab"
       :class="{ 'mobile-tab--active': route.path === '/tasks' }"
     >
       <span class="tab-icon-wrap">
         <CheckSquare :size="20" />
+        <span v-if="props.pendingCount > 0" class="tab-badge">{{ props.pendingCount }}</span>
       </span>
-      <span class="tab-label">Задачи</span>
+      <span class="tab-label">Дела</span>
+    </RouterLink>
+
+    <RouterLink
+      to="/ideas"
+      class="mobile-tab"
+      :class="{ 'mobile-tab--active': route.path === '/ideas' || route.path.startsWith('/inbox/') }"
+    >
+      <span class="tab-icon-wrap">
+        <Lightbulb :size="20" />
+      </span>
+      <span class="tab-label">Идеи</span>
     </RouterLink>
 
     <RouterLink

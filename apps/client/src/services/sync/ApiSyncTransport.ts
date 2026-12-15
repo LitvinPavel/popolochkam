@@ -277,6 +277,9 @@ export class ApiSyncTransport implements SyncTransport {
     if (item.space_id) {
       form.append('space_id', item.space_id)
     }
+    if (item.kind_hint) {
+      form.append('kind', item.kind_hint)
+    }
     form.append('auto_structure', 'false')
 
     return this.requestJson<Note>(
@@ -301,7 +304,8 @@ export class ApiSyncTransport implements SyncTransport {
         recorded_at: item.recorded_at,
         hint_tag: item.hint_tag,
         source: item.source,
-        space_id: item.space_id ?? null
+        space_id: item.space_id ?? null,
+        kind: item.kind_hint ?? null
       })
     }, 35_000)
   }

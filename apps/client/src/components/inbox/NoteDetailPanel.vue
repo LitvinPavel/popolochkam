@@ -11,7 +11,6 @@ import {
   ChevronUp,
   Copy,
   Download,
-  FileText,
   GitBranch,
   GitMerge,
   History,
@@ -47,7 +46,6 @@ import {
   fromDatetimeLocalValue,
   getNoteLifecycleStages,
   isDueOverdue,
-  NOTE_KIND_OPTIONS,
   noteListToClipboardText,
   noteToMarkdown,
   resolveNoteKind,
@@ -654,26 +652,6 @@ function downloadMarkdown() {
         <span v-for="tag in note.tags" :key="tag" class="tag-pill">#{{ tag }}</span>
       </div>
 
-      <div class="kind-switcher" role="group" aria-label="Тип мысли">
-        <button
-          v-for="opt in NOTE_KIND_OPTIONS"
-          :key="opt.id"
-          type="button"
-          class="kind-switch-btn"
-          :class="[
-            `kind-switch-btn--${opt.id}`,
-            { 'kind-switch-btn--active': activeKind === opt.id }
-          ]"
-          :title="opt.hint"
-          @click="setNoteKind(opt.id)"
-        >
-          <CheckSquare v-if="opt.id === 'task'" :size="13" />
-          <Lightbulb v-else-if="opt.id === 'idea'" :size="13" />
-          <Calendar v-else-if="opt.id === 'event'" :size="13" />
-          <FileText v-else :size="13" />
-          <span>{{ opt.label }}</span>
-        </button>
-      </div>
     </template>
 
     <div
@@ -1098,6 +1076,16 @@ function downloadMarkdown() {
         </div>
 
         <div class="service-actions-row">
+          <button
+            type="button"
+            class="service-btn"
+            @click="setNoteKind(activeKind === 'task' ? 'idea' : 'task')"
+          >
+            <Lightbulb v-if="activeKind === 'task'" :size="14" />
+            <CheckSquare v-else :size="14" />
+            <span>{{ activeKind === 'task' ? 'Сделать Идеей' : 'Перенести в Дела' }}</span>
+          </button>
+
           <button
             v-if="note.audio_url"
             type="button"

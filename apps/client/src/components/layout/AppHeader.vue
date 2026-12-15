@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { Bell, CheckCheck, CheckSquare, Inbox, LogOut, Mic, Moon, Settings, Sparkles, Sun } from 'lucide-vue-next'
+import { Bell, CheckCheck, CheckSquare, Lightbulb, LogOut, Mic, Moon, Settings, Sparkles, Sun } from 'lucide-vue-next'
 import AppLogo from '@/components/common/AppLogo.vue'
 import SyncBadge from '@/components/common/SyncBadge.vue'
 import { useSettingsDrawer } from '@/composables/useSettingsDrawer'
@@ -49,8 +49,8 @@ const showBell = computed(
 
 const navLinks = computed(() => [
   { to: '/', label: 'Запись', icon: Mic, badge: 0 },
-  { to: '/inbox', label: 'Полочки', icon: Inbox, badge: props.pendingCount },
-  { to: '/tasks', label: 'Задачи', icon: CheckSquare, badge: 0 },
+  { to: '/tasks', label: 'Дела', icon: CheckSquare, badge: props.pendingCount },
+  { to: '/ideas', label: 'Идеи', icon: Lightbulb, badge: 0 },
   { to: '/assistant', label: 'Ассистент', icon: Sparkles, badge: 0 }
 ])
 
@@ -96,8 +96,8 @@ function handleNotificationClick(id: string, noteId: string) {
           class="nav-pill"
           :class="{
             'nav-pill--active':
-              item.to === '/inbox'
-                ? route.path === '/inbox' || route.path.startsWith('/inbox/')
+              item.to === '/ideas'
+                ? route.path === '/ideas' || route.path.startsWith('/inbox/')
                 : route.path === item.to
           }"
         >
