@@ -1028,6 +1028,14 @@ export const useNotesStore = defineStore('notes', () => {
     }
   }
 
+  async function transcribeSpeech(audio: RecordedAudio): Promise<string> {
+    if (!apiTransport || isOffline.value || !authStore.isAuthenticated) {
+      throw new Error('Голосовой ввод доступен при подключении к серверу.')
+    }
+    const result = await apiTransport.transcribeAudio(audio.blob, audio.mimeType)
+    return (result.text ?? '').trim()
+  }
+
   async function askKnowledgeBase(
     question: string,
     spaceId?: string | null
@@ -1041,10 +1049,19 @@ export const useNotesStore = defineStore('notes', () => {
       return apiTransport.askNotes(trimmed, spaceId)
     }
 
-    const tokens = trimmed
-      .toLowerCase()
+    const qLower = trimmed.toLowerCase()
+    const tokens = qLower
       .split(/[^\p{L}\p{N}]+/u)
       .filter((t) => t.length >= 2)
+
+    const wantsOpenTasks =
+      /(открыт|незаверш|текущ|активн|надо|нужно|сделат|дел|задач|список|план|осталось)/u.test(qLower)
+    const wantsDoneTasks =
+      /(выполн|заверш|готово|сделал|закрыт)/u.test(qLower)
+    const wantsIdeas =
+      /(иде|мысл|задумк|вдохновен|проект)/u.test(qLower)
+    const wantsSchedule =
+      /(сегодня|завтра|недел|срок|дедлайн|напомин|когда)/u.test(qLower)
 
     const scoped = sortedNotes.value.filter((note) => {
       if (spaceId === 'personal') return !note.space_id
@@ -1063,12 +1080,26 @@ export const useNotesStore = defineStore('notes', () => {
         ]
           .join(' ')
           .toLowerCase()
-        const score = tokens.reduce((acc, tok) => (hay.includes(tok) ? acc + 1 : acc), 0)
+        let score = tokens.reduce((acc, tok) => (hay.includes(tok) ? acc + 1 : acc), 0)
+        const openCount = note.action_items.filter((a) => !a.done).length
+        const doneCount = note.action_items.filter((a) => a.done).length
+        if (wantsOpenTasks && (openCount > 0 || note.kind === 'task')) {
+          score += 2 + Math.min(openCount, 3) * 0.5
+        }
+        if (wantsDoneTasks && doneCount > 0) {
+          score += 2
+        }
+        if (wantsIdeas && note.kind === 'idea') {
+          score += 2
+        }
+        if (wantsSchedule && note.due_at) {
+          score += 1.5
+        }
         return { note, score }
       })
       .filter((item) => item.score > 0)
       .sort((a, b) => b.score - a.score)
-      .slice(0, 5)
+      .slice(0, 6)
 
     if (scored.length === 0) {
       return {
@@ -1086,7 +1117,7 @@ export const useNotesStore = defineStore('notes', () => {
       score
     }))
     const bullets = sources
-      .slice(0, 3)
+      .slice(0, 4)
       .map((s, idx) => `- [${idx + 1}] ${s.title}: ${s.snippet}`)
       .join('\n')
     return {
@@ -1292,6 +1323,7 @@ export const useNotesStore = defineStore('notes', () => {
     dismissNoteMerge,
     deleteNote,
     searchNotesSemantic,
+    transcribeSpeech,
     askKnowledgeBase,
     fetchRelatedNotes,
     fetchWeeklyDigest,

@@ -289,6 +289,22 @@ async def create_text_note(
     return await _single_note_schema(db, note)
 
 
+@router.post("/transcribe")
+async def transcribe_speech_only(
+    request: Request,
+    file: UploadFile = File(...),
+    current_user: AuthUser = Depends(get_current_user),
+):
+    _enforce_ai_rate_limit(request, current_user)
+    audio_bytes = await _read_audio_upload(file)
+    transcript = await transcribe_audio_with_ai(
+        audio_bytes=audio_bytes,
+        filename=file.filename or "query.webm",
+        content_type=file.content_type,
+    )
+    return {"text": transcript}
+
+
 @router.post("/{note_id}/transcribe", response_model=NoteRead)
 async def transcribe_existing_note(
     request: Request,

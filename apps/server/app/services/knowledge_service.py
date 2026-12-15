@@ -20,13 +20,17 @@ from .spaces_service import get_user_space_ids
 logger = logging.getLogger(__name__)
 
 ASK_NOTES_SYSTEM_PROMPT = (
-    "Ты — персональный ассистент «По полочкам», отвечающий на вопросы пользователя по его собственной базе заметок.\n"
+    "Ты — умный персональный ассистент «По полочкам», отвечающий на вопросы пользователя по его заметкам и делам.\n"
     "Отвечай кратко, структурированно и по делу на русском языке.\n"
+    "ПОНИМАНИЕ СМЫСЛА:\n"
+    "- Понимай разговорные синонимы: «дела», «задачи», «что сделать», «что из открытого», «что висит» означают незавершённые пункты [ ] и записи типа kind=task.\n"
+    "- «Идеи», «мысли», «задумки» означают записи типа kind=idea.\n"
+    "- Учитывай [CURRENT_TIME] при вопросах про «сегодня», «завтра», «на неделе» и сроки due_at.\n"
     "СТРОГИЕ ПРАВИЛА:\n"
     "- Опирайся ТОЛЬКО на факты из блока [USER_NOTES].\n"
     "- Ссылайся на номера заметок в квадратных скобках, например [1] или [2].\n"
     "- Категорически запрещено выдумывать факты, даты или задачи, которых нет в заметках.\n"
-    "- Если в заметках нет ответа на вопрос, честно скажи об этом."
+    "- Если подходящих записей действительно нет, честно скажи об этом."
 )
 
 
@@ -138,6 +142,62 @@ def _build_note_snippet(note: Note) -> str:
     return text
 
 
+_OPEN_TASKS_INTENT = (
+    "открыт", "задач", "дел", "сделат", "выполн", "активн", "незаверш",
+    "висит", "надо", "нужно", "поручен", "план", "список",
+)
+_DONE_TASKS_INTENT = ("выполнен", "сделан", "закрыт", "готов")
+_IDEAS_INTENT = ("иде", "мысл", "задум", "проект", "инсайт", "заметк")
+_SCHEDULE_INTENT = ("срок", "дедлайн", "напоминан", "сегодня", "завтра", "недел", "календар", "когда", "время")
+
+
+def _select_intent_notes(notes: list[Note], question: str) -> list[tuple[float, Note]]:
+    q = question.strip().lower()
+    wants_open = any(stem in q for stem in _OPEN_TASKS_INTENT)
+    wants_done = any(stem in q for stem in _DONE_TASKS_INTENT)
+    wants_ideas = any(stem in q for stem in _IDEAS_INTENT)
+    wants_schedule = any(stem in q for stem in _SCHEDULE_INTENT)
+
+    bm25_ranked = rank_notes_by_query(notes, question, top_k=10)
+    scores_by_id: dict[Any, float] = {note.id: score for score, note in bm25_ranked}
+    notes_by_id: dict[Any, Note] = {note.id: note for note in notes}
+
+    for note in notes:
+        bonus = 0.0
+        actions = [a for a in (note.action_items or []) if isinstance(a, dict) and a.get("text")]
+        has_open = any(not a.get("done") for a in actions)
+        has_done = any(a.get("done") for a in actions)
+        if wants_open and (has_open or note.kind == "task"):
+            bonus += 2.2 if has_open else 1.2
+        if wants_done and has_done:
+            bonus += 2.0
+        if wants_ideas and note.kind == "idea":
+            bonus += 1.8
+        if wants_schedule and note.due_at is not None:
+            bonus += 2.0
+        if bonus > 0:
+            scores_by_id[note.id] = scores_by_id.get(note.id, 0.0) + bonus
+
+    ranked = [
+        (score, notes_by_id[nid])
+        for nid, score in sorted(scores_by_id.items(), key=lambda kv: kv[1], reverse=True)
+        if nid in notes_by_id
+    ][:10]
+
+    # Если по ключевым словам/намерениям нашлось мало заметок — добавляем свежие заметки для семантического разбора LLM
+    if len(ranked) < 8:
+        seen = {note.id for _, note in ranked}
+        for note in notes:
+            if note.id in seen:
+                continue
+            ranked.append((0.1, note))
+            seen.add(note.id)
+            if len(ranked) >= 12:
+                break
+
+    return ranked
+
+
 async def ask_notes_knowledge_base(
     db: AsyncSession,
     user_id: str | None,
@@ -149,14 +209,14 @@ async def ask_notes_knowledge_base(
         raise ValueError("Введите вопрос (минимум 2 символа)")
 
     notes = await load_user_notes_scope(db, user_id, space_id=space_id, limit=250)
-    ranked = rank_notes_by_query(notes, cleaned, top_k=6)
-
-    if not ranked:
+    if not notes:
         return {
-            "answer": "В ваших заметках пока не нашлось релевантных записей по этому вопросу.",
+            "answer": "У вас пока нет сохранённых заметок.",
             "sources": [],
             "mode": "no_match",
         }
+
+    ranked = _select_intent_notes(notes, cleaned)
 
     sources = [
         {
@@ -172,6 +232,8 @@ async def ask_notes_knowledge_base(
     context_blocks: list[str] = []
     for idx, (_, note) in enumerate(ranked, start=1):
         date_str = note.recorded_at.date().isoformat() if note.recorded_at else ""
+        kind_label = "дело" if note.kind == "task" else "идея"
+        due_str = f" | срок: {note.due_at.isoformat()}" if note.due_at else ""
         tags_str = ", ".join(f"#{t}" for t in (note.tags or []))
         actions_str = "; ".join(
             f"[{'x' if a.get('done') else ' '}] {a.get('text')}"
@@ -182,14 +244,16 @@ async def ask_notes_knowledge_base(
         if note.raw_transcript and note.raw_transcript.strip() not in body:
             body = f"{body}\nРасшифровка: {note.raw_transcript.strip()[:500]}".strip()
         block_lines = [
-            f"[{idx}] {note.title or 'Заметка'} ({date_str}) {tags_str}".strip(),
+            f"[{idx}] {note.title or 'Заметка'} ({kind_label}, {date_str}{due_str}) {tags_str}".strip(),
             body[:700],
         ]
         if actions_str:
             block_lines.append(f"Задачи: {actions_str}")
         context_blocks.append("\n".join(block_lines))
 
+    now_str = datetime.now(timezone.utc).isoformat()
     user_prompt = (
+        f"[CURRENT_TIME]\n{now_str}\n\n"
         "[USER_NOTES]\n"
         + "\n\n---\n\n".join(context_blocks)
         + f"\n\n[QUESTION]\n{cleaned}"
@@ -211,7 +275,7 @@ async def ask_notes_knowledge_base(
         logger.warning("Knowledge base GigaChat call failed, using fallback: %s", exc)
         bullets = "\n".join(
             f"- [{idx}] {src['title']}: {src['snippet']}"
-            for idx, src in enumerate(sources[:3], start=1)
+            for idx, src in enumerate(sources[:4], start=1)
         )
         return {
             "answer": f"Вот что нашлось в ваших заметках по запросу:\n{bullets}",

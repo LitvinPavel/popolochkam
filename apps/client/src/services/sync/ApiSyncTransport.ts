@@ -443,6 +443,23 @@ export class ApiSyncTransport implements SyncTransport {
     )
   }
 
+  async transcribeAudio(
+    blob: Blob,
+    mimeType?: string | null
+  ): Promise<{ text: string }> {
+    const form = new FormData()
+    const ext = extFromMime(mimeType ?? blob.type ?? null)
+    form.append('file', blob, `question.${ext}`)
+    return this.requestJson<{ text: string }>(
+      '/notes/transcribe',
+      {
+        method: 'POST',
+        body: form
+      },
+      60_000
+    )
+  }
+
   async structureNote(noteId: string, tags?: string[]): Promise<Note> {
     return this.requestJson<Note>(
       `/notes/${encodeURIComponent(noteId)}/structure`,
