@@ -38,7 +38,7 @@ from ..schemas import (
     RelatedNoteRef,
     WeeklyDigestResponse,
 )
-from ..services.ai_pipeline import structure_text_with_ai, transcribe_audio_with_ai
+from ..services.ai_pipeline import get_ai_provider, structure_text_with_ai, transcribe_audio_with_ai
 from ..services.knowledge_service import (
     ask_notes_knowledge_base,
     build_weekly_digest,
@@ -66,6 +66,7 @@ from ..worker import (
     _merge_into_target_note,
     _merge_tags,
     _stamp_action_items,
+    process_audio_note_direct,
     structure_note,
     transcribe_note,
 )
@@ -225,7 +226,16 @@ async def create_audio_note(
         raise
     await db.refresh(note)
 
-    if IS_SYNC_AI or not auto_structure:
+    if IS_SYNC_AI and auto_structure and get_ai_provider() == "gemini":
+        note = await process_audio_note_direct(
+            db,
+            note,
+            audio_bytes=content,
+            audio_mime=file.content_type,
+            allow_merge=True,
+            user_timezone=request.headers.get("X-Timezone"),
+        )
+    elif IS_SYNC_AI or not auto_structure:
         note = await transcribe_note(db, note, audio_bytes=content, audio_mime=file.content_type)
         if auto_structure and note.status == NoteStatus.transcribed.value:
             note = await structure_note(db, note, allow_merge=True, user_timezone=request.headers.get("X-Timezone"))
@@ -325,6 +335,12 @@ async def transcribe_existing_note(
         async with aiofiles.open(file_path, "wb") as out_file:
             await out_file.write(audio_bytes)
         note.audio_path = file_path
+
+    if audio_bytes is None and (not note.audio_path or not os.path.isfile(note.audio_path)):
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail="Аудиозапись уже удалена с сервера — повторная расшифровка недоступна",
+        )
 
     note.status = NoteStatus.queued.value
     note.error_message = None

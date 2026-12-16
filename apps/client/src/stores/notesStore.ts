@@ -815,6 +815,7 @@ export const useNotesStore = defineStore('notes', () => {
       return
     }
 
+    const prevStatus = note.status
     processingSteps.value[noteId] = 'transcribing'
     note.status = 'queued'
     note.error_message = null
@@ -830,13 +831,37 @@ export const useNotesStore = defineStore('notes', () => {
       )
       notes.value = dedupeNotes([updated, ...remaining])
       await storage.saveCachedNotes(notes.value)
-      toast.success('Аудио расшифровано')
+
+      if (updated.status === 'transcribed' && updated.raw_transcript) {
+        toast.info('Аудио расшифровано, пересобираю заметку…', 2000)
+        delete processingSteps.value[noteId]
+        await structureNote(updated.id)
+      } else {
+        toast.success('Аудио расшифровано')
+      }
     } catch (err) {
-      const msg = humanizeError(err, 'Не удалось расшифровать аудио')
-      note.status = 'failed'
-      note.error_message = msg
-      await storage.upsertCachedNote(note)
-      toast.error(msg)
+      const statusCode =
+        err && typeof err === 'object' && 'status' in err && typeof err.status === 'number'
+          ? err.status
+          : null
+      if (statusCode === 410) {
+        note.audio_expired = true
+        note.audio_url = null
+        note.status = note.raw_transcript ? prevStatus : 'failed'
+        const msg = humanizeError(
+          err,
+          'Аудиозапись уже удалена с сервера — повторная расшифровка недоступна'
+        )
+        note.error_message = note.raw_transcript ? null : msg
+        await storage.upsertCachedNote(note)
+        toast.error(msg)
+      } else {
+        const msg = humanizeError(err, 'Не удалось расшифровать аудио')
+        note.status = 'failed'
+        note.error_message = msg
+        await storage.upsertCachedNote(note)
+        toast.error(msg)
+      }
     } finally {
       delete processingSteps.value[noteId]
     }

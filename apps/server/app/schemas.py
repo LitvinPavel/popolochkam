@@ -61,6 +61,7 @@ class NoteRead(BaseModel):
     recorded_at: datetime
     duration_sec: Optional[int] = None
     audio_url: Optional[str] = None
+    audio_expired: bool = False
     raw_transcript: Optional[str] = None
     title: str
     summary: str

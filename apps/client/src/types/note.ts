@@ -44,6 +44,7 @@ export interface Note {
   recorded_at: string
   duration_sec: number | null
   audio_url: string | null
+  audio_expired?: boolean
   raw_transcript: string | null
   title: string
   summary: string

@@ -1,6 +1,8 @@
 """Shared Spaces access control, user label resolution, and note activity helpers."""
 
 from collections.abc import Iterable
+from datetime import datetime, timedelta, timezone
+import os
 from typing import Any
 from uuid import UUID
 
@@ -10,6 +12,28 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Note, NoteActivity, Space, SpaceMember, User
 from ..schemas import ActionItemSchema, MergeCandidatePreview, NoteRead
+
+AUDIO_RETENTION_DAYS = int(os.getenv("AUDIO_RETENTION_DAYS", "7"))
+
+
+def _resolve_audio_availability(note: Note) -> tuple[bool, bool]:
+    """Return (has_playable_audio, is_expired). Lazily deletes expired files."""
+    if not note.audio_path:
+        return False, False
+    if not os.path.isfile(note.audio_path):
+        return False, True
+    if AUDIO_RETENTION_DAYS > 0:
+        ref_dt = note.recorded_at or note.created_at
+        if ref_dt is not None:
+            if ref_dt.tzinfo is None:
+                ref_dt = ref_dt.replace(tzinfo=timezone.utc)
+            if datetime.now(timezone.utc) - ref_dt > timedelta(days=AUDIO_RETENTION_DAYS):
+                try:
+                    os.remove(note.audio_path)
+                except OSError:
+                    pass
+                return False, True
+    return True, False
 
 
 def format_user_label(email: str | None, user_id: str | None) -> str:
@@ -230,7 +254,8 @@ async def enrich_notes_to_schemas(db: AsyncSession, notes: list[Note]) -> list[N
         else:
             resolved_kind = raw_kind
 
-        audio_url = f"/api/v1/notes/{note.id}/audio" if note.audio_path else None
+        has_audio, audio_expired = _resolve_audio_availability(note)
+        audio_url = f"/api/v1/notes/{note.id}/audio" if has_audio else None
         schemas.append(
             NoteRead(
                 id=note.id,
@@ -239,6 +264,7 @@ async def enrich_notes_to_schemas(db: AsyncSession, notes: list[Note]) -> list[N
                 recorded_at=note.recorded_at,
                 duration_sec=note.duration_sec,
                 audio_url=audio_url,
+                audio_expired=audio_expired,
                 raw_transcript=note.raw_transcript,
                 title=note.title or "Новая заметка",
                 summary=note.summary or "",

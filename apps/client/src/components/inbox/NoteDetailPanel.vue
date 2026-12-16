@@ -120,6 +120,24 @@ let deleteConfirmTimer: ReturnType<typeof setTimeout> | null = null
 const isBusy = computed(() => Boolean(props.processingStep))
 const isAppending = computed(() => props.processingStep === 'appending')
 
+const AUDIO_RETENTION_DAYS = 7
+const isAudioExpired = computed(() => {
+  if (props.note.audio_expired) return true
+  if (props.note.id.startsWith('local-')) return false
+  if (props.note.audio_url?.startsWith('idb://') || props.note.audio_url?.startsWith('mock://')) {
+    return false
+  }
+  if (props.note.duration_sec !== null && !props.note.audio_url) {
+    return true
+  }
+  const recordedMs = new Date(props.note.recorded_at).getTime()
+  if (!Number.isNaN(recordedMs)) {
+    const ageDays = (Date.now() - recordedMs) / (1000 * 60 * 60 * 24)
+    if (ageDays > AUDIO_RETENTION_DAYS) return true
+  }
+  return false
+})
+
 const totalTasks = computed(() => props.note.action_items.length)
 const doneTasks = computed(() => props.note.action_items.filter((a) => a.done).length)
 
@@ -850,7 +868,7 @@ function downloadMarkdown() {
           <span>Отправить повторно</span>
         </button>
         <button
-          v-if="!note.id.startsWith('local-') && note.audio_url"
+          v-if="!note.id.startsWith('local-') && note.audio_url && !isAudioExpired"
           type="button"
           class="retry-btn"
           :disabled="isBusy"
@@ -872,7 +890,7 @@ function downloadMarkdown() {
           <span>{{ processingStep === 'structuring' ? 'Обработка…' : 'Пересобрать AI' }}</span>
         </button>
         <button
-          v-if="!note.id.startsWith('local-') && !note.audio_url && !note.raw_transcript"
+          v-if="!note.id.startsWith('local-') && (!note.audio_url || isAudioExpired) && !note.raw_transcript"
           type="button"
           class="retry-btn"
           :disabled="isBusy"
@@ -892,7 +910,7 @@ function downloadMarkdown() {
       <p class="transcript-body">{{ note.raw_transcript }}</p>
     </div>
 
-    <div v-if="note.audio_url" class="audio-bar">
+    <div v-if="note.audio_url && !isAudioExpired" class="audio-bar">
       <button
         type="button"
         class="play-btn"
@@ -1185,15 +1203,24 @@ function downloadMarkdown() {
           </button>
 
           <button
-            v-if="note.audio_url"
+            v-if="note.audio_url || note.duration_sec !== null"
             type="button"
             class="service-btn"
-            :disabled="isBusy"
+            :disabled="isBusy || isAudioExpired"
+            :title="isAudioExpired ? 'Аудиозапись хранится 7 дней и уже удалена с сервера' : undefined"
             @click="emit('transcribe', note.id)"
           >
             <Loader2 v-if="processingStep === 'transcribing'" :size="14" class="spin-icon" />
             <Mic v-else :size="14" />
-            <span>{{ processingStep === 'transcribing' ? 'Расшифровка…' : 'Расшифровать заново' }}</span>
+            <span>
+              {{
+                processingStep === 'transcribing'
+                  ? 'Расшифровка…'
+                  : isAudioExpired
+                    ? 'Аудио устарело'
+                    : 'Расшифровать заново'
+              }}
+            </span>
           </button>
 
           <button
@@ -1217,6 +1244,9 @@ function downloadMarkdown() {
             <span>{{ confirmDelete ? 'Точно удалить?' : 'Удалить заметку' }}</span>
           </button>
         </div>
+        <p v-if="isAudioExpired && (note.audio_url || note.duration_sec !== null)" class="audio-expired-hint">
+          Аудиозапись хранится на сервере 7 дней и уже удалена для экономии места — расшифровка заново недоступна, но заметку можно пересобрать из текста.
+        </p>
       </div>
     </div>
   </section>
@@ -2196,7 +2226,14 @@ function downloadMarkdown() {
 
 .service-btn:disabled {
   opacity: 0.55;
-  cursor: wait;
+  cursor: not-allowed;
+}
+
+.audio-expired-hint {
+  margin: 0;
+  font-size: 0.76rem;
+  line-height: 1.4;
+  color: var(--text-muted);
 }
 
 .service-btn--danger {

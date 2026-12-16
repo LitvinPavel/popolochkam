@@ -195,6 +195,7 @@ class _StructuredActionItemModel(BaseModel):
 class _StructuredResponseModel(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
+    raw_transcript: str = ""
     interpretation: str = ""
     target_note_id: str | None = None
     target_space_id: str | None = None
@@ -1085,6 +1086,105 @@ async def structure_text_with_ai(
         }
 
 
+def _build_audio_prompt(
+    existing_tags: list[str] | None = None,
+    existing_notes: list[dict[str, Any]] | None = None,
+    available_spaces: list[dict[str, Any]] | None = None,
+    dynamic_context: list[dict[str, Any]] | None = None,
+    user_timezone: str | None = None,
+    hint_kind: str | None = None,
+) -> str:
+    compact_tags = _compact_existing_tags(existing_tags)
+    tags_hint = f"Текущие теги пользователя: {', '.join(compact_tags)}.\n" if compact_tags else ""
+    existing_block = _format_existing_notes_block(existing_notes)
+    spaces_block = _format_available_spaces_block(available_spaces)
+    dynamic_block = _format_dynamic_context_block(dynamic_context)
+    now_str = _resolve_current_time_str(user_timezone)
+    space_field_line = (
+        '- "target_space_id": UUID подходящего общего пространства из [AVAILABLE_SPACES], иначе null\n'
+        if available_spaces
+        else ""
+    )
+    kind_hint_line = (
+        f'Пользователь явно выбрал тип записи: "{hint_kind}". Обязательно верни kind="{hint_kind}".\n'
+        if hint_kind in _VALID_NOTE_KINDS
+        else ""
+    )
+    return (
+        f"[CURRENT_TIME]\n{now_str}\n\n"
+        f"{dynamic_block}"
+        f"{spaces_block}"
+        f"{existing_block}"
+        "[AUDIO_NOTE_INPUT]\n"
+        f"{tags_hint}"
+        f"{kind_hint_line}"
+        "Прослушай прикреплённую голосовую заметку на русском языке и верни один JSON-объект со следующими полями (строго в этом порядке):\n"
+        '- "raw_transcript": дословная расшифровка речи на русском языке со знаками препинания и заглавными буквами в именах\n'
+        '- "interpretation": 1-2 коротких предложения — что именно имел в виду автор в реальной жизни перед заполнением остальных полей\n'
+        '- "target_note_id": UUID существующей заметки из [EXISTING_NOTES], если пользователь явно просит дополнить именно её или это продолжение похожего открытого списка, иначе null\n'
+        f"{space_field_line}"
+        '- "title": короткий заголовок до 60 символов от лица автора заметки\n'
+        '- "summary": для kind="task" возвращай ""; для kind="idea" — ёмкое резюме сути (1-3 предложения) от лица автора (без «У пользователя...»)\n'
+        '- "action_items": для kind="task" — чистый список пунктов/шагов (без выдуманных подзадач); для kind="idea" — только если автор явно назвал шаги\n'
+        '- "due_at": ISO 8601 дата и время события/напоминания с часовым поясом из [CURRENT_TIME], ТОЛЬКО если дата/время названы явно (не выдумывай из «нужно», «не забыть», «скоро»/«потом»; если названа только дата без часа — ставь 10:00, не 23:59), иначе null\n'
+        '- "tags": 1-4 смысловых тега темы/сферы в нижнем регистре без # (например: ["работа", "дом", "семья", "коммуналка", "покупки", "здоровье"]); НЕ добавляй общие теги "дела", "дело", "задача", "идея", "заметка"\n'
+        '- "kind": ровно одно из 2 значений: "task" (дело, список, напоминание) или "idea" (идея, мысль, заметка)\n'
+        '- "ambiguity_note": для kind="idea" — 1 короткий вопрос/направление для размышления (или null); для kind="task" — только если есть явная неясность, иначе null\n'
+    )
+
+
+async def _call_gemini_audio_json(
+    audio_bytes: bytes,
+    filename: str,
+    content_type: str | None,
+    prompt: str,
+    custom_instructions: str | None = None,
+) -> dict[str, Any]:
+    mime_type = _normalize_gemini_audio_mime(filename, content_type)
+    b64_audio = base64.b64encode(audio_bytes).decode("ascii")
+    system_prompt = _build_system_prompt(custom_instructions)
+    audio_part = {
+        "inline_data": {
+            "mime_type": mime_type,
+            "data": b64_audio,
+        }
+    }
+    contents: list[dict[str, Any]] = [
+        {
+            "role": "user",
+            "parts": [{"text": prompt}, audio_part],
+        }
+    ]
+    last_parse_error: Exception | None = None
+    for attempt in range(2):
+        raw_text = await _gemini_generate_content(
+            contents,
+            system_prompt=system_prompt,
+            response_mime_type="application/json",
+            max_output_tokens=2048,
+            timeout=60.0,
+        )
+        try:
+            parsed = _extract_json_object(raw_text)
+            _StructuredResponseModel.model_validate(parsed)
+            return parsed
+        except (ValueError, ValidationError) as exc:
+            last_parse_error = exc
+            if attempt == 0:
+                logger.warning("Gemini audio JSON parse/validation failed, retrying once: %s", last_parse_error)
+                contents = [
+                    {
+                        "role": "user",
+                        "parts": [
+                            {"text": prompt + "\nПредыдущий ответ не прошёл проверку JSON-схемы. Верни строго валидный JSON-объект без markdown."},
+                            audio_part,
+                        ],
+                    }
+                ]
+    assert last_parse_error is not None
+    raise last_parse_error
+
+
 async def process_audio_with_ai(
     audio_bytes: bytes,
     filename: str = "note.webm",
@@ -1092,8 +1192,35 @@ async def process_audio_with_ai(
     existing_tags: list[str] | None = None,
     custom_instructions: str | None = None,
     existing_notes: list[dict[str, Any]] | None = None,
+    available_spaces: list[dict[str, Any]] | None = None,
+    dynamic_context: list[dict[str, Any]] | None = None,
     user_timezone: str | None = None,
+    hint_kind: str | None = None,
 ) -> dict[str, Any]:
+    if get_ai_provider() == "gemini":
+        prompt = _build_audio_prompt(
+            existing_tags=existing_tags,
+            existing_notes=existing_notes,
+            available_spaces=available_spaces,
+            dynamic_context=dynamic_context,
+            user_timezone=user_timezone,
+            hint_kind=hint_kind,
+        )
+        raw = await _call_gemini_audio_json(
+            audio_bytes=audio_bytes,
+            filename=filename,
+            content_type=content_type,
+            prompt=prompt,
+            custom_instructions=custom_instructions,
+        )
+        transcript = str(raw.get("raw_transcript") or "").strip()
+        return _normalize_structured_payload(
+            raw,
+            transcript,
+            existing_tags=existing_tags,
+            hint_kind=hint_kind,
+        )
+
     transcript = await transcribe_audio_with_ai(
         audio_bytes=audio_bytes,
         filename=filename,
@@ -1104,5 +1231,8 @@ async def process_audio_with_ai(
         existing_tags=existing_tags,
         custom_instructions=custom_instructions,
         existing_notes=existing_notes,
+        available_spaces=available_spaces,
+        dynamic_context=dynamic_context,
         user_timezone=user_timezone,
+        hint_kind=hint_kind,
     )
