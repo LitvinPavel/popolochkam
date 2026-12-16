@@ -1,0 +1,12 @@
+# Replace with your domain (e.g. app.example.com)
+your-domain.example {
+	encode zstd gzip
+
+	# Health & API + built SPA served by FastAPI
+	reverse_proxy 127.0.0.1:8000 {
+		transport http {
+			read_timeout 90s
+			write_timeout 90s
+		}
+	}
+}

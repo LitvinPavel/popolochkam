@@ -1,6 +1,7 @@
-"""AI pipeline for PoPoLochkam: Yandex SpeechKit (STT) + Sber GigaChat-3-Ultra (LLM)."""
+"""AI pipeline for PoPoLochkam: configurable Gemini (native audio + LLM) or Yandex SpeechKit + GigaChat."""
 
 import asyncio
+import base64
 from datetime import datetime, timezone
 import json
 import logging
@@ -22,6 +23,8 @@ logger = logging.getLogger(__name__)
 SBER_OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
 YANDEX_STT_URL = "https://stt.api.cloud.yandex.net/speech/v1/stt:recognize"
 GIGACHAT_CHAT_URL = "https://api.giga.chat/v1/chat/completions"
+DEFAULT_GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 DEFAULT_GIGACHAT_MODEL = "GigaChat-3-Ultra"
 DEFAULT_GIGACHAT_SCOPE = "GIGACHAT_API_PERS"
@@ -654,11 +657,136 @@ async def _recognize_yandex_chunk(
     return str(body.get("result") or "").strip()
 
 
+def get_ai_provider() -> str:
+    """Return active AI provider: 'gemini' or 'gigachat'.
+
+    Controlled by AI_PROVIDER env var for instant, zero-downtime rollback.
+    """
+    explicit = (os.getenv("AI_PROVIDER") or "").strip().lower()
+    if explicit in {"gemini", "google"}:
+        return "gemini"
+    if explicit in {"gigachat", "sber", "yandex"}:
+        return "gigachat"
+    has_gemini = bool((os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip())
+    has_giga = bool((os.getenv("GIGACHAT_AUTH_KEY") or os.getenv("SBER_GIGACHAT_AUTH_KEY") or "").strip())
+    if has_gemini and not has_giga:
+        return "gemini"
+    return "gigachat"
+
+
+def _get_gemini_config() -> tuple[str, str, str]:
+    api_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+    if not api_key:
+        raise RuntimeError(
+            "Не задан ключ Gemini: установите переменную окружения GEMINI_API_KEY"
+        )
+    model = (os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+    api_base = (os.getenv("GEMINI_API_BASE") or DEFAULT_GEMINI_API_BASE).strip().rstrip("/") or DEFAULT_GEMINI_API_BASE
+    return api_key, model, api_base
+
+
+def _normalize_gemini_audio_mime(filename: str | None, content_type: str | None) -> str:
+    mime = _guess_audio_mime(filename, content_type)
+    if mime in {"audio/x-m4a", "audio/m4a"}:
+        return "audio/mp4"
+    if mime == "audio/x-wav":
+        return "audio/wav"
+    if mime == "audio/opus":
+        return "audio/ogg"
+    return mime
+
+
+async def _gemini_generate_content(
+    contents: list[dict[str, Any]],
+    *,
+    system_prompt: str | None = None,
+    response_mime_type: str | None = None,
+    max_output_tokens: int = 1024,
+    timeout: float = 45.0,
+) -> str:
+    api_key, model, api_base = _get_gemini_config()
+    url = f"{api_base}/models/{model}:generateContent"
+    generation_config: dict[str, Any] = {
+        "maxOutputTokens": max_output_tokens,
+    }
+    if response_mime_type:
+        generation_config["responseMimeType"] = response_mime_type
+
+    payload: dict[str, Any] = {
+        "contents": contents,
+        "generationConfig": generation_config,
+    }
+    if system_prompt:
+        payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
+
+    headers = {
+        "x-goog-api-key": api_key,
+        "Content-Type": "application/json",
+    }
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        response = await client.post(url, headers=headers, json=payload)
+        response.raise_for_status()
+        body = response.json()
+
+    candidates = body.get("candidates") or []
+    if not candidates:
+        raise ValueError(f"Gemini returned no candidates: {body}")
+    parts = ((candidates[0].get("content") or {}).get("parts")) or []
+    text = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
+    if not text:
+        raise ValueError("Gemini returned empty content")
+    return text
+
+
+async def _transcribe_with_gemini(
+    audio_bytes: bytes,
+    filename: str = "note.webm",
+    content_type: str | None = None,
+) -> str:
+    mime_type = _normalize_gemini_audio_mime(filename, content_type)
+    b64_audio = base64.b64encode(audio_bytes).decode("ascii")
+    contents = [
+        {
+            "role": "user",
+            "parts": [
+                {
+                    "text": (
+                        "Дословно расшифруй эту голосовую заметку на русском языке. "
+                        "Расставь знаки препинания и заглавные буквы в именах. "
+                        "Не добавляй комментариев, вступлений или пояснений — верни только текст расшифровки."
+                    )
+                },
+                {
+                    "inline_data": {
+                        "mime_type": mime_type,
+                        "data": b64_audio,
+                    }
+                },
+            ],
+        }
+    ]
+    transcript = await _gemini_generate_content(
+        contents,
+        max_output_tokens=2048,
+        timeout=60.0,
+    )
+    if not transcript:
+        raise ValueError("Gemini вернул пустую расшифровку")
+    return transcript
+
+
 async def transcribe_audio_with_ai(
     audio_bytes: bytes,
     filename: str = "note.webm",
     content_type: str | None = None,
 ) -> str:
+    if get_ai_provider() == "gemini":
+        return await _transcribe_with_gemini(
+            audio_bytes=audio_bytes,
+            filename=filename,
+            content_type=content_type,
+        )
+
     api_key = (
         os.getenv("YANDEX_SPEECHKIT_API_KEY")
         or os.getenv("YANDEX_API_KEY")
@@ -777,13 +905,61 @@ async def _call_gigachat_json(
     raise last_parse_error
 
 
+async def _call_gemini_json(
+    prompt: str,
+    custom_instructions: str | None = None,
+) -> dict[str, Any]:
+    system_prompt = _build_system_prompt(custom_instructions)
+    contents: list[dict[str, Any]] = [{"role": "user", "parts": [{"text": prompt}]}]
+    last_parse_error: Exception | None = None
+
+    for attempt in range(2):
+        raw_text = await _gemini_generate_content(
+            contents,
+            system_prompt=system_prompt,
+            response_mime_type="application/json",
+            max_output_tokens=1200,
+            timeout=35.0,
+        )
+        try:
+            parsed = _extract_json_object(raw_text)
+            _StructuredResponseModel.model_validate(parsed)
+            return parsed
+        except (ValueError, ValidationError) as exc:
+            last_parse_error = exc
+            if attempt == 0:
+                logger.warning("Gemini JSON parse/validation failed, retrying once: %s", last_parse_error)
+                contents = [
+                    {"role": "user", "parts": [{"text": prompt}]},
+                    {
+                        "role": "user",
+                        "parts": [
+                            {
+                                "text": "Предыдущий ответ не прошёл проверку JSON-схемы. Верни строго валидный JSON-объект без markdown и пояснений."
+                            }
+                        ],
+                    },
+                ]
+
+    assert last_parse_error is not None
+    raise last_parse_error
+
+
 async def call_gigachat_text(
     system_prompt: str,
     user_prompt: str,
     temperature: float = 0.1,
     max_tokens: int = 450,
 ) -> str:
-    """Call GigaChat-3-Ultra for grounded free-text responses (e.g. FAQ assistant)."""
+    """Call active LLM provider (Gemini or GigaChat) for grounded free-text responses."""
+    if get_ai_provider() == "gemini":
+        return await _gemini_generate_content(
+            [{"role": "user", "parts": [{"text": user_prompt}]}],
+            system_prompt=system_prompt,
+            max_output_tokens=max_tokens,
+            timeout=30.0,
+        )
+
     auth_key = (
         os.getenv("GIGACHAT_AUTH_KEY")
         or os.getenv("SBER_GIGACHAT_AUTH_KEY")
@@ -832,6 +1008,9 @@ async def call_gigachat_text(
     return raw_text
 
 
+call_llm_text = call_gigachat_text
+
+
 async def structure_text_with_ai(
     transcript: str,
     existing_tags: list[str] | None = None,
@@ -842,15 +1021,18 @@ async def structure_text_with_ai(
     user_timezone: str | None = None,
     hint_kind: str | None = None,
 ) -> dict[str, Any]:
-    auth_key = (
-        os.getenv("GIGACHAT_AUTH_KEY")
-        or os.getenv("SBER_GIGACHAT_AUTH_KEY")
-        or ""
-    ).strip()
-    if not auth_key:
-        raise RuntimeError(
-            "Не задан ключ GigaChat: установите переменную окружения GIGACHAT_AUTH_KEY"
-        )
+    provider = get_ai_provider()
+    auth_key = ""
+    if provider != "gemini":
+        auth_key = (
+            os.getenv("GIGACHAT_AUTH_KEY")
+            or os.getenv("SBER_GIGACHAT_AUTH_KEY")
+            or ""
+        ).strip()
+        if not auth_key:
+            raise RuntimeError(
+                "Не задан ключ GigaChat: установите переменную окружения GIGACHAT_AUTH_KEY"
+            )
 
     prompt = _build_text_prompt(
         transcript,
@@ -862,11 +1044,17 @@ async def structure_text_with_ai(
         hint_kind=hint_kind,
     )
     try:
-        raw = await _call_gigachat_json(
-            prompt,
-            auth_key,
-            custom_instructions=custom_instructions,
-        )
+        if provider == "gemini":
+            raw = await _call_gemini_json(
+                prompt,
+                custom_instructions=custom_instructions,
+            )
+        else:
+            raw = await _call_gigachat_json(
+                prompt,
+                auth_key,
+                custom_instructions=custom_instructions,
+            )
         return _normalize_structured_payload(
             raw,
             transcript,

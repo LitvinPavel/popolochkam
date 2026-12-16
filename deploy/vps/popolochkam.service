@@ -1,0 +1,18 @@
+[Unit]
+Description=PoPoLochkam FastAPI Backend (VPS Low-RAM Profile)
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=popolochkam
+Group=popolochkam
+WorkingDirectory=/opt/popolochkam/apps/server
+EnvironmentFile=/opt/popolochkam/apps/server/.env
+ExecStart=/opt/popolochkam/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1 --limit-concurrency 24 --timeout-keep-alive 15
+Restart=always
+RestartSec=3
+MemoryMax=320M
+
+[Install]
+WantedBy=multi-user.target
