@@ -938,13 +938,13 @@ export const useNotesStore = defineStore('notes', () => {
     await transcribeNote(noteId)
   }
 
-  async function confirmNoteMerge(noteId: string): Promise<Note | null> {
+  async function confirmNoteMerge(noteId: string, targetNoteId?: string): Promise<Note | null> {
     const note = notes.value.find((n) => n.id === noteId)
     if (!note) return null
 
     if (apiTransport && !isOffline.value && !note.id.startsWith('local-')) {
       try {
-        const merged = await apiTransport.confirmNoteMerge(note.id)
+        const merged = await apiTransport.confirmNoteMerge(note.id, targetNoteId)
         const remaining = notes.value.filter(
           (n) => n.id !== note.id && n.id !== merged.id && n.client_id !== merged.client_id
         )
@@ -960,7 +960,7 @@ export const useNotesStore = defineStore('notes', () => {
       }
     }
 
-    const targetId = note.merge_candidate_note_id
+    const targetId = targetNoteId ?? note.merge_candidate_note_id
     const target = targetId ? notes.value.find((n) => n.id === targetId) : undefined
     if (!target) {
       toast.error('Исходная заметка не найдена')

@@ -89,6 +89,9 @@ const showSecondary = shallowRef(false)
 const showTranscript = shallowRef(false)
 const showMergeComparison = shallowRef(false)
 const mergeBusy = shallowRef(false)
+const showManualMerge = shallowRef(false)
+const manualMergeQuery = shallowRef('')
+const selectedMergeTargetId = shallowRef<string | null>(null)
 const showActivity = shallowRef(false)
 const activityLoading = shallowRef(false)
 const activityItems = ref<NoteActivityItem[]>([])
@@ -235,6 +238,54 @@ async function handleDismissMerge() {
   }
 }
 
+const manualMergeCandidates = computed(() => {
+  const q = manualMergeQuery.value.trim().toLowerCase()
+  const others = notesStore.sortedNotes.filter(
+    (n) => n.id !== props.note.id && !n.id.startsWith('local-')
+  )
+  if (!q) return others.slice(0, 12)
+  return others
+    .filter((n) => {
+      const hay = [n.title, n.summary, ...n.tags].join(' ').toLowerCase()
+      return hay.includes(q)
+    })
+    .slice(0, 20)
+})
+
+const selectedMergeTarget = computed(() => {
+  if (!selectedMergeTargetId.value) return null
+  return (
+    notesStore.notes.find((n) => n.id === selectedMergeTargetId.value) ?? null
+  )
+})
+
+function toggleManualMerge() {
+  showManualMerge.value = !showManualMerge.value
+  if (!showManualMerge.value) {
+    manualMergeQuery.value = ''
+    selectedMergeTargetId.value = null
+  }
+}
+
+async function handleManualMerge() {
+  if (mergeBusy.value || !selectedMergeTargetId.value) return
+  mergeBusy.value = true
+  try {
+    const merged = await notesStore.confirmNoteMerge(
+      props.note.id,
+      selectedMergeTargetId.value
+    )
+    if (merged) {
+      showManualMerge.value = false
+      manualMergeQuery.value = ''
+      selectedMergeTargetId.value = null
+      emit('selectNote', merged.id)
+    }
+  } finally {
+    mergeBusy.value = false
+  }
+}
+
 const unresolvedQuestions = computed(() =>
   (props.note.ai_questions ?? []).filter((q) => !q.resolved && q.text?.trim())
 )
@@ -305,6 +356,9 @@ watch(
     showTranscript.value = false
     showMergeComparison.value = false
     mergeBusy.value = false
+    showManualMerge.value = false
+    manualMergeQuery.value = ''
+    selectedMergeTargetId.value = null
     showActivity.value = false
     activityItems.value = []
     relatedNotes.value = []
@@ -1236,6 +1290,17 @@ function downloadMarkdown() {
           </button>
 
           <button
+            v-if="!note.id.startsWith('local-') && notesStore.sortedNotes.length > 1"
+            type="button"
+            class="service-btn"
+            :disabled="isBusy || mergeBusy"
+            @click="toggleManualMerge"
+          >
+            <GitMerge :size="14" />
+            <span>{{ showManualMerge ? 'Скрыть слияние' : 'Объединить с другой' }}</span>
+          </button>
+
+          <button
             type="button"
             class="service-btn service-btn--danger"
             @click="requestDelete"
@@ -1243,6 +1308,59 @@ function downloadMarkdown() {
             <Trash2 :size="14" />
             <span>{{ confirmDelete ? 'Точно удалить?' : 'Удалить заметку' }}</span>
           </button>
+        </div>
+        <div v-if="showManualMerge" class="manual-merge-box">
+          <input
+            v-model="manualMergeQuery"
+            type="search"
+            class="manual-merge-search"
+            placeholder="Найти заметку для объединения…"
+          />
+          <div v-if="manualMergeCandidates.length === 0" class="manual-merge-empty">
+            Подходящих заметок не найдено.
+          </div>
+          <div v-else class="manual-merge-list">
+            <button
+              v-for="cand in manualMergeCandidates"
+              :key="cand.id"
+              type="button"
+              class="manual-merge-item"
+              :class="{ 'manual-merge-item--selected': selectedMergeTargetId === cand.id }"
+              @click="selectedMergeTargetId = cand.id"
+            >
+              <span class="manual-merge-item-title">{{ cand.title }}</span>
+              <span class="manual-merge-item-meta">
+                {{ formatRecordedAt(cand.recorded_at) }}
+                <template v-if="cand.tags.length > 0">
+                  · #{{ cand.tags.slice(0, 3).join(' #') }}
+                </template>
+              </span>
+            </button>
+          </div>
+          <div v-if="selectedMergeTarget" class="manual-merge-confirm">
+            <span class="manual-merge-confirm-text">
+              Текущая заметка будет добавлена в «<strong>{{ selectedMergeTarget.title }}</strong>» и удалена.
+            </span>
+            <div class="manual-merge-confirm-actions">
+              <button
+                type="button"
+                class="merge-btn merge-btn--primary"
+                :disabled="mergeBusy || isBusy"
+                @click="handleManualMerge"
+              >
+                <Loader2 v-if="mergeBusy" :size="13" class="spin-icon" />
+                <span>Объединить</span>
+              </button>
+              <button
+                type="button"
+                class="merge-btn"
+                :disabled="mergeBusy"
+                @click="toggleManualMerge"
+              >
+                Отмена
+              </button>
+            </div>
+          </div>
         </div>
         <p v-if="isAudioExpired && (note.audio_url || note.duration_sec !== null)" class="audio-expired-hint">
           Аудиозапись хранится на сервере 7 дней и уже удалена для экономии места — расшифровка заново недоступна, но заметку можно пересобрать из текста.
@@ -2234,6 +2352,89 @@ function downloadMarkdown() {
   font-size: 0.76rem;
   line-height: 1.4;
   color: var(--text-muted);
+}
+
+.manual-merge-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-muted);
+}
+
+.manual-merge-search {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 0.84rem;
+}
+
+.manual-merge-empty {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  padding: 4px 2px;
+}
+
+.manual-merge-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.manual-merge-item {
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.manual-merge-item:hover {
+  border-color: var(--accent-primary);
+}
+
+.manual-merge-item--selected {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+}
+
+.manual-merge-item-title {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.manual-merge-item-meta {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.manual-merge-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.manual-merge-confirm-text {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+.manual-merge-confirm-actions {
+  display: flex;
+  gap: 6px;
 }
 
 .service-btn--danger {

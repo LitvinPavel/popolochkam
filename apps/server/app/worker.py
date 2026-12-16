@@ -2,6 +2,7 @@ import asyncio
 from datetime import datetime, timezone
 import logging
 import os
+import re
 from typing import Any
 from uuid import UUID
 
@@ -93,10 +94,10 @@ async def _load_existing_notes_context(
     user_id: str | None,
     exclude_note_id: UUID,
     space_id: UUID | None = None,
-    limit: int = 20,
+    limit: int = 30,
 ) -> list[dict[str, Any]]:
     stmt = (
-        select(Note.id, Note.title, Note.tags, Note.recorded_at)
+        select(Note.id, Note.title, Note.summary, Note.action_items, Note.tags, Note.recorded_at)
         .where(Note.id != exclude_note_id)
         .where(Note.status == NoteStatus.structured.value)
     )
@@ -123,15 +124,24 @@ async def _load_existing_notes_context(
         logger.warning("Failed to load existing notes context")
         return []
 
-    return [
-        {
-            "id": str(row.id),
-            "title": row.title or "",
-            "tags": list(row.tags or []),
-            "date": row.recorded_at.date().isoformat() if row.recorded_at else "",
-        }
-        for row in rows
-    ]
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        action_texts = [
+            str(a.get("text") or "").strip()
+            for a in (row.action_items or [])
+            if isinstance(a, dict) and a.get("text")
+        ]
+        raw_snippet = (row.summary or "").strip() or "; ".join(action_texts[:4])
+        items.append(
+            {
+                "id": str(row.id),
+                "title": row.title or "",
+                "snippet": raw_snippet[:120],
+                "tags": list(row.tags or []),
+                "date": row.recorded_at.date().isoformat() if row.recorded_at else "",
+            }
+        )
+    return items
 
 
 def _merge_dict_items(
@@ -166,6 +176,61 @@ def _merge_tags(existing: list[str] | None, incoming: list[str] | None, limit: i
             if len(merged) >= limit:
                 break
     return merged
+
+
+_EXPLICIT_MERGE_INTENT_RE = re.compile(
+    r"\b(дополн\w*|допиш\w*|объедин\w*|прикреп\w*|добав\w*\s+(?:в|к)\s+(?:заметк\w*|спис\w*|дел\w*|иде\w*|не[йё]|ту|эту|прошл\w*)|(?:в|к)\s+(?:ту\s+же\s+)?(?:заметк\w*|спис\w*))\b",
+    flags=re.IGNORECASE,
+)
+_MERGE_STOPWORDS = {
+    "хочу", "надо", "нужно", "можно", "пожалуйста", "давай", "буду",
+    "дополнить", "дополни", "добавить", "добавь", "дописать", "допиши",
+    "объединить", "объедини", "заметка", "заметку", "заметке", "заметки",
+    "список", "списку", "списке", "эту", "этот", "этой", "прошлую",
+    "туда", "сюда", "ещё", "еще", "про", "для", "или", "как", "что", "это",
+}
+
+
+def _tokenize_for_merge(text: str) -> list[str]:
+    tokens = re.findall(r"[а-яА-ЯёЁa-zA-Z0-9]{3,}", (text or "").lower())
+    return [t for t in tokens if t not in _MERGE_STOPWORDS]
+
+
+def _fallback_match_merge_target(
+    transcript: str,
+    existing_notes: list[dict[str, Any]],
+) -> str | None:
+    if not transcript or not existing_notes:
+        return None
+    if not _EXPLICIT_MERGE_INTENT_RE.search(transcript):
+        return None
+
+    query_tokens = _tokenize_for_merge(transcript)
+    if not query_tokens:
+        return None
+
+    best_id: str | None = None
+    best_score = 0.0
+    for item in existing_notes:
+        title_tokens = _tokenize_for_merge(str(item.get("title") or ""))
+        tag_tokens = _tokenize_for_merge(" ".join(str(t) for t in (item.get("tags") or [])))
+        snippet_tokens = _tokenize_for_merge(str(item.get("snippet") or ""))
+
+        score = 0.0
+        for qt in query_tokens:
+            q_stem = qt[:5] if len(qt) >= 5 else qt[:4]
+            if any(tt == qt or (len(q_stem) >= 4 and tt.startswith(q_stem)) for tt in title_tokens):
+                score += 2.0
+            elif any(tg == qt or (len(q_stem) >= 4 and tg.startswith(q_stem)) for tg in tag_tokens):
+                score += 1.5
+            elif any(st == qt or (len(q_stem) >= 4 and st.startswith(q_stem)) for st in snippet_tokens):
+                score += 1.0
+
+        if score > best_score:
+            best_score = score
+            best_id = str(item.get("id") or "") or None
+
+    return best_id if best_score >= 1.5 else None
 
 
 async def _find_merge_target(
@@ -249,6 +314,9 @@ async def _merge_into_target_note(
         "append",
         details=addition_summary or addition_transcript[:160],
     )
+
+    if target_note.merge_candidate_note_id == source_note.id:
+        target_note.merge_candidate_note_id = None
 
     if source_note.audio_path and os.path.isfile(source_note.audio_path):
         try:
@@ -350,6 +418,13 @@ async def structure_note(
                 note,
                 ai_result.get("target_note_id"),
             )
+            if target_note is None:
+                fallback_target_id = _fallback_match_merge_target(
+                    note.raw_transcript or "",
+                    existing_notes,
+                )
+                if fallback_target_id:
+                    target_note = await _find_merge_target(session, note, fallback_target_id)
             if target_note is not None:
                 merge_candidate_id = target_note.id
 
@@ -436,6 +511,13 @@ async def process_audio_note_direct(
                 note,
                 ai_result.get("target_note_id"),
             )
+            if target_note is None:
+                fallback_target_id = _fallback_match_merge_target(
+                    str(ai_result.get("raw_transcript") or note.raw_transcript or ""),
+                    existing_notes,
+                )
+                if fallback_target_id:
+                    target_note = await _find_merge_target(session, note, fallback_target_id)
             if target_note is not None:
                 merge_candidate_id = target_note.id
 

@@ -330,12 +330,16 @@ def _format_existing_notes_block(existing_notes: list[dict[str, Any]] | None) ->
     if not existing_notes:
         return "[EXISTING_NOTES]\nНет\n\n"
     lines = ["[EXISTING_NOTES]"]
-    for item in existing_notes[:20]:
+    for item in existing_notes[:30]:
         note_id = str(item.get("id") or "").strip()
         title = str(item.get("title") or "").strip()
         tags = ", ".join(str(t) for t in (item.get("tags") or []) if t)
         date = str(item.get("date") or "").strip()
-        lines.append(f'- id="{note_id}" | title="{title}" | tags=[{tags}] | date="{date}"')
+        snippet = str(item.get("snippet") or "").strip().replace('"', "'")
+        line = f'- id="{note_id}" | title="{title}" | tags=[{tags}] | date="{date}"'
+        if snippet:
+            line += f' | summary="{snippet}"'
+        lines.append(line)
     return "\n".join(lines) + "\n\n"
 
 
@@ -422,7 +426,7 @@ def _build_text_prompt(
         f"{kind_hint_line}"
         "Проанализируй заметку и верни JSON со следующими полями (строго в этом порядке):\n"
         '- "interpretation": 1-2 коротких предложения — что именно имел в виду автор в реальной жизни (восстанови знаки препинания, границы фраз и кто к чему относится в разговорной речи) перед заполнением остальных полей\n'
-        '- "target_note_id": UUID существующей заметки из [EXISTING_NOTES], если пользователь явно просит дополнить именно её или это продолжение похожего открытого списка, иначе null\n'
+        '- "target_note_id": UUID существующей заметки из [EXISTING_NOTES], если пользователь просит дополнить/добавить/дописать в существующую заметку или это продолжение похожего открытого списка (подбирай по смыслу заголовка, summary и тегов, даже если формулировка не дословная), иначе null\n'
         f"{space_field_line}"
         '- "title": короткий заголовок до 60 символов от лица автора заметки\n'
         '- "summary": для kind="task" возвращай ""; для kind="idea" — ёмкое резюме сути (1-3 предложения) от лица автора (без «У пользователя...»)\n'
@@ -1121,7 +1125,7 @@ def _build_audio_prompt(
         "Прослушай прикреплённую голосовую заметку на русском языке и верни один JSON-объект со следующими полями (строго в этом порядке):\n"
         '- "raw_transcript": дословная расшифровка речи на русском языке со знаками препинания и заглавными буквами в именах\n'
         '- "interpretation": 1-2 коротких предложения — что именно имел в виду автор в реальной жизни перед заполнением остальных полей\n'
-        '- "target_note_id": UUID существующей заметки из [EXISTING_NOTES], если пользователь явно просит дополнить именно её или это продолжение похожего открытого списка, иначе null\n'
+        '- "target_note_id": UUID существующей заметки из [EXISTING_NOTES], если пользователь просит дополнить/добавить/дописать в существующую заметку или это продолжение похожего открытого списка (подбирай по смыслу заголовка, summary и тегов, даже если формулировка не дословная), иначе null\n'
         f"{space_field_line}"
         '- "title": короткий заголовок до 60 символов от лица автора заметки\n'
         '- "summary": для kind="task" возвращай ""; для kind="idea" — ёмкое резюме сути (1-3 предложения) от лица автора (без «У пользователя...»)\n'
