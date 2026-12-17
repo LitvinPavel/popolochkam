@@ -23,7 +23,6 @@ import {
   RotateCcw,
   Save,
   Sparkles,
-  Square,
   Trash2,
   Volume2,
   X
@@ -97,6 +96,8 @@ const streamingText = shallowRef('')
 let streamTimer: number | null = null
 
 // TTS state + per-chat audio cache (survives pauses & call interruptions)
+const SILENT_WAV_DATA_URL =
+  'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA='
 const playingMessageId = shallowRef<string | null>(null)
 const pausedMessageId = shallowRef<string | null>(null)
 const ttsLoadingId = shallowRef<string | null>(null)
@@ -104,6 +105,76 @@ const ttsCache = new Map<string, { url: string; model: string }>()
 const ttsInflight = new Map<string, Promise<{ url: string; model: string } | null>>()
 let currentAudio: HTMLAudioElement | null = null
 let currentAudioMessageId: string | null = null
+
+const activeTtsMessage = computed(() => {
+  const id = playingMessageId.value || pausedMessageId.value || ttsLoadingId.value
+  if (!id) return null
+  return messages.value.find((m) => m.id === id) ?? null
+})
+
+function memoryFileName(slug: string): string {
+  const parts = (slug || '').split('/')
+  return parts[parts.length - 1] || slug
+}
+
+function ensureAudioElement(): HTMLAudioElement {
+  if (!currentAudio) {
+    const audio = new Audio()
+    audio.preload = 'auto'
+    audio.addEventListener('play', () => {
+      if (currentAudioMessageId) {
+        playingMessageId.value = currentAudioMessageId
+        pausedMessageId.value = null
+      }
+    })
+    audio.addEventListener('pause', () => {
+      if (currentAudioMessageId && !audio.ended) {
+        playingMessageId.value = null
+        if (audio.currentTime > 0 && audio.currentTime < (audio.duration || Infinity)) {
+          pausedMessageId.value = currentAudioMessageId
+        }
+      }
+    })
+    audio.addEventListener('ended', () => {
+      if (currentAudioMessageId) {
+        playingMessageId.value = null
+        pausedMessageId.value = null
+        audio.currentTime = 0
+      }
+    })
+    audio.addEventListener('error', () => {
+      if (currentAudioMessageId) {
+        stopAudioPlayback(true)
+      }
+    })
+    currentAudio = audio
+  }
+  return currentAudio
+}
+
+function unlockAudioForAutoplay() {
+  try {
+    const audio = ensureAudioElement()
+    if (!playingMessageId.value) {
+      audio.src = SILENT_WAV_DATA_URL
+      audio.muted = true
+      const p = audio.play()
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          audio.pause()
+          audio.currentTime = 0
+          audio.muted = false
+        }).catch(() => {
+          audio.muted = false
+        })
+      } else {
+        audio.muted = false
+      }
+    }
+  } catch {
+    // ignore autoplay unlock failures
+  }
+}
 
 // Voice recording state
 const recorder = new RecorderService()
@@ -182,7 +253,6 @@ function stopAudioPlayback(resetPosition = true) {
       // ignore audio state errors
     }
     if (resetPosition) {
-      currentAudio = null
       currentAudioMessageId = null
     }
   }
@@ -554,9 +624,10 @@ function preloadTts(msg: BrainMessage) {
 }
 
 async function playMessageTts(msg: BrainMessage, silent = false) {
-  if (currentAudio && currentAudioMessageId === msg.id && pausedMessageId.value === msg.id) {
+  const audio = ensureAudioElement()
+  if (currentAudioMessageId === msg.id && pausedMessageId.value === msg.id) {
     try {
-      await currentAudio.play()
+      await audio.play()
       return
     } catch (err) {
       if (!silent) {
@@ -567,47 +638,16 @@ async function playMessageTts(msg: BrainMessage, silent = false) {
   }
 
   stopAudioPlayback(true)
+  currentAudioMessageId = msg.id
   if (!ttsCache.has(msg.id)) {
     ttsLoadingId.value = msg.id
   }
   try {
     const entry = await fetchOrGetTts(msg, silent)
-    if (!entry) return
-    const audio = new Audio(entry.url)
-    audio.preload = 'auto'
-    currentAudio = audio
-    currentAudioMessageId = msg.id
-
-    audio.addEventListener('play', () => {
-      if (currentAudioMessageId === msg.id) {
-        playingMessageId.value = msg.id
-        pausedMessageId.value = null
-      }
-    })
-    audio.addEventListener('pause', () => {
-      if (currentAudioMessageId === msg.id && !audio.ended) {
-        playingMessageId.value = null
-        if (audio.currentTime > 0 && audio.currentTime < (audio.duration || Infinity)) {
-          pausedMessageId.value = msg.id
-        }
-      }
-    })
-    audio.addEventListener('ended', () => {
-      if (currentAudioMessageId === msg.id) {
-        playingMessageId.value = null
-        pausedMessageId.value = null
-        audio.currentTime = 0
-      }
-    })
-    audio.addEventListener('error', () => {
-      if (currentAudioMessageId === msg.id) {
-        stopAudioPlayback(true)
-      }
-      if (!silent) {
-        toast.error('Не удалось воспроизвести аудио.')
-      }
-    })
-
+    if (!entry || currentAudioMessageId !== msg.id) return
+    audio.muted = false
+    audio.src = entry.url
+    audio.currentTime = 0
     await audio.play()
   } catch (err) {
     if (!silent) {
@@ -670,7 +710,44 @@ async function cancelRecording() {
 async function stopAndSendRecording() {
   clearRecordingTimer()
   isRecording.value = false
-  transcribingAudio.value = true
+  unlockAudioForAutoplay()
+
+  if (!activeCategoryId.value) {
+    try {
+      const cat = await brainApi.createCategory('Общее', '')
+      categories.value.push(cat)
+      activeCategoryId.value = cat.id
+    } catch (err) {
+      toast.error(humanizeError(err, 'Создайте категорию, чтобы начать чат.'))
+      recordingSeconds.value = 0
+      return
+    }
+  }
+  if (!activeThreadId.value) {
+    try {
+      const created = await brainApi.createThread(activeCategoryId.value, 'Новый чат')
+      threads.value.unshift(created)
+      activeThreadId.value = created.id
+    } catch (err) {
+      toast.error(humanizeError(err, 'Не удалось создать чат.'))
+      recordingSeconds.value = 0
+      return
+    }
+  }
+
+  const targetThreadId = activeThreadId.value
+  const tempUserId = `temp-audio-${Date.now()}`
+  messages.value.push({
+    id: tempUserId,
+    thread_id: targetThreadId,
+    role: 'user',
+    content: '🎤 Голосовое сообщение…',
+    meta: { input_mode: 'audio' },
+    created_at: new Date().toISOString()
+  })
+  await scrollToBottom()
+
+  sending.value = true
   try {
     const recorded = await recorder.stop()
     const ext = recorded.mimeType.includes('ogg')
@@ -678,18 +755,38 @@ async function stopAndSendRecording() {
       : recorded.mimeType.includes('mp4')
         ? 'm4a'
         : 'webm'
-    const { text } = await brainApi.transcribeAudio(recorded.blob, `brain-voice.${ext}`)
-    const cleaned = text.trim()
-    if (!cleaned) {
-      toast.info('Не удалось разобрать речь. Попробуйте ещё раз.')
-      return
+    const res = await brainApi.sendAudioMessage(
+      targetThreadId,
+      recorded.blob,
+      `brain-voice.${ext}`,
+      useNotesContext.value
+    )
+    const tempIdx = messages.value.findIndex((m) => m.id === tempUserId)
+    if (tempIdx !== -1) {
+      messages.value.splice(tempIdx, 1, res.user_message)
+    } else {
+      messages.value.push(res.user_message)
     }
-    transcribingAudio.value = false
-    await handleSend(cleaned, 'audio')
+    messages.value.push(res.assistant_message)
+    const idx = threads.value.findIndex((t) => t.id === targetThreadId)
+    if (idx !== -1) {
+      threads.value[idx] = {
+        ...threads.value[idx],
+        title: res.thread_title,
+        message_count: threads.value[idx].message_count + 2,
+        updated_at: res.assistant_message.created_at
+      }
+      const [moved] = threads.value.splice(idx, 1)
+      threads.value.unshift(moved)
+    }
+    startProgressiveReveal(res.assistant_message)
+    preloadTts(res.assistant_message)
+    void playMessageTts(res.assistant_message, true)
   } catch (err) {
-    toast.error(humanizeError(err, 'Не удалось расшифровать запись.'))
+    messages.value = messages.value.filter((m) => m.id !== tempUserId)
+    toast.error(humanizeError(err, 'Не удалось обработать голосовое сообщение.'))
   } finally {
-    transcribingAudio.value = false
+    sending.value = false
     recordingSeconds.value = 0
   }
 }
@@ -1277,24 +1374,16 @@ function openAppNote(noteId: string) {
                             : 'Озвучить'
                       }}</span>
                     </button>
-                    <button
-                      v-if="playingMessageId === msg.id || pausedMessageId === msg.id"
-                      type="button"
-                      class="tts-btn tts-btn--stop"
-                      title="Сбросить в начало"
-                      @click="stopTtsMessage(msg)"
-                    >
-                      <Square :size="11" />
-                      <span>Стоп</span>
-                    </button>
+
                     <span v-if="msg.meta?.model" class="meta-pill">{{ msg.meta.model }}</span>
                     <span
                       v-for="slug in msg.meta?.used_memory_slugs || []"
                       :key="`${msg.id}-${slug}`"
                       class="meta-pill meta-pill--mem"
+                      :title="slug"
                     >
-                      <Database :size="10" />
-                      {{ slug }}
+                      <Database :size="10" class="meta-pill-icon" />
+                      <span class="meta-pill-text">{{ memoryFileName(slug) }}</span>
                     </span>
                   </div>
 
@@ -1349,6 +1438,38 @@ function openAppNote(noteId: string) {
           </div>
         </div>
 
+        <div v-if="activeTtsMessage" class="tts-floating-wrap">
+          <div class="tts-floating-pill">
+            <button
+              type="button"
+              class="tts-floating-toggle"
+              :disabled="ttsLoadingId === activeTtsMessage.id"
+              :aria-label="playingMessageId === activeTtsMessage.id ? 'Поставить на паузу' : 'Продолжить озвучку'"
+              @click="toggleTts(activeTtsMessage)"
+            >
+              <Loader2 v-if="ttsLoadingId === activeTtsMessage.id" :size="15" class="spin-icon" />
+              <Pause v-else-if="playingMessageId === activeTtsMessage.id" :size="15" />
+              <Play v-else :size="15" />
+              <span>{{
+                ttsLoadingId === activeTtsMessage.id
+                  ? 'Озвучка…'
+                  : playingMessageId === activeTtsMessage.id
+                    ? 'Пауза'
+                    : 'Продолжить'
+              }}</span>
+            </button>
+            <button
+              type="button"
+              class="tts-floating-close"
+              title="Остановить и закрыть"
+              aria-label="Остановить и закрыть"
+              @click="stopTtsMessage(activeTtsMessage)"
+            >
+              <X :size="14" />
+            </button>
+          </div>
+        </div>
+
         <div class="composer-wrap">
           <form class="composer" :class="{ 'composer--recording': isRecording }" @submit.prevent="handleSend()">
             <template v-if="isRecording">
@@ -1380,7 +1501,7 @@ function openAppNote(noteId: string) {
                 v-model="composerText"
                 rows="1"
                 class="composer-input"
-                :placeholder="transcribingAudio ? 'Расшифровываю голос…' : 'Напишите или продиктуйте… (Enter — отправить)'"
+                placeholder="Сообщение"
                 :disabled="sending || transcribingAudio"
                 @keydown="handleComposerKeydown"
               />
@@ -1725,6 +1846,7 @@ function openAppNote(noteId: string) {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 18px 16px;
   display: flex;
   flex-direction: column;
@@ -1804,11 +1926,13 @@ function openAppNote(noteId: string) {
 }
 
 .msg-bubble {
+  min-width: 0;
   max-width: min(680px, 88%);
   padding: 11px 14px;
   border-radius: var(--radius-lg);
   font-size: 0.92rem;
   line-height: 1.55;
+  overflow: hidden;
 }
 
 .msg-row--user .msg-bubble {
@@ -1849,6 +1973,8 @@ function openAppNote(noteId: string) {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .tts-btn {
@@ -1946,6 +2072,73 @@ function openAppNote(noteId: string) {
 
 .meta-pill--mem {
   color: var(--accent-primary-text);
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.meta-pill-icon {
+  flex-shrink: 0;
+}
+
+.meta-pill-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tts-floating-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 6px 16px 2px;
+  background: transparent;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.tts-floating-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px 4px 4px;
+  border-radius: var(--radius-full);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 38%, var(--border-subtle));
+  background: var(--bg-surface);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+}
+
+.tts-floating-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: none;
+  border-radius: var(--radius-full);
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.tts-floating-toggle:disabled {
+  opacity: 0.75;
+}
+
+.tts-floating-close {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-full);
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  display: grid;
+  place-items: center;
+}
+
+.tts-floating-close:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
 }
 
 .used-notes {

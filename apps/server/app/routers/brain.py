@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import asc, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,9 +20,10 @@ from ..models import (
     BrainMessage,
     BrainThread,
 )
-from ..services.ai_pipeline import synthesize_speech_with_gemini, transcribe_audio_with_ai
+from ..services.ai_pipeline import _normalize_gemini_audio_mime, synthesize_speech_with_gemini, transcribe_audio_with_ai
 from ..services.brain_service import (
     ensure_index_file,
+    generate_brain_audio_reply,
     generate_brain_reply,
     normalize_memory_slug,
     retrieve_relevant_notes,
@@ -590,6 +591,93 @@ async def send_message(
         thread_title=thread.title,
         used_memory_slugs=used_slugs,
         used_notes=relevant_notes,
+        used_model=used_model,
+    )
+
+
+@router.post("/threads/{thread_id}/messages/audio", response_model=ChatTurnResponse)
+async def send_audio_message(
+    thread_id: UUID,
+    file: UploadFile = File(...),
+    use_notes_context: bool = Form(True),
+    current_user: AuthUser = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+):
+    await ensure_schema_initialized()
+    uid = current_user.user_id or ""
+    thread = await _get_user_thread(db, uid, thread_id)
+    category = await _get_user_category(db, uid, thread.category_id)
+
+    audio_bytes = await file.read()
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Аудиофайл пуст")
+    if len(audio_bytes) > MAX_TRANSCRIBE_BYTES:
+        raise HTTPException(status_code=413, detail="Аудиофайл слишком большой (макс. 20 МБ)")
+
+    audio_mime = _normalize_gemini_audio_mime(file.filename or "voice.webm", file.content_type)
+    prior_msgs = list(
+        (
+            await db.execute(
+                select(BrainMessage)
+                .where(BrainMessage.thread_id == thread.id)
+                .order_by(asc(BrainMessage.created_at))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    index_file = await ensure_index_file(db, uid)
+
+    try:
+        user_transcript, reply_text, suggestions, used_model = await generate_brain_audio_reply(
+            audio_bytes=audio_bytes,
+            audio_mime_type=audio_mime,
+            index_content=index_file.content or "",
+            category_name=category.name,
+            category_prompt=category.system_prompt or "",
+            history=[{"role": m.role, "content": m.content} for m in prior_msgs],
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Ошибка обращения к AI: {exc}",
+        ) from exc
+
+    user_msg = BrainMessage(
+        thread_id=thread.id,
+        role="user",
+        content=user_transcript,
+        meta_json={"input_mode": "audio"},
+    )
+    assistant_msg = BrainMessage(
+        thread_id=thread.id,
+        role="assistant",
+        content=reply_text,
+        meta_json={
+            "model": used_model,
+            "memory_suggestions": suggestions,
+            "used_memory_slugs": [],
+            "used_notes": [],
+        },
+    )
+    db.add(user_msg)
+    db.add(assistant_msg)
+
+    if not prior_msgs and thread.title == "Новый чат":
+        first_line = user_transcript.splitlines()[0].strip()
+        thread.title = (first_line[:60] + "…") if len(first_line) > 60 else first_line
+
+    thread.updated_at = datetime.utcnow()
+    await db.commit()
+    await db.refresh(user_msg)
+    await db.refresh(assistant_msg)
+
+    return ChatTurnResponse(
+        user_message=_serialize_message(user_msg),
+        assistant_message=_serialize_message(assistant_msg),
+        thread_title=thread.title,
+        used_memory_slugs=[],
+        used_notes=[],
         used_model=used_model,
     )
 

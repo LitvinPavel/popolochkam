@@ -201,6 +201,28 @@ export const brainApi = {
     })
   },
 
+  async sendAudioMessage(
+    threadId: string,
+    blob: Blob,
+    filename = 'voice.webm',
+    use_notes_context = true
+  ): Promise<BrainChatTurnResponse> {
+    const headers = await authHeaders()
+    const formData = new FormData()
+    formData.append('file', blob, filename)
+    formData.append('use_notes_context', use_notes_context ? 'true' : 'false')
+    const resp = await fetch(`${getBrainApiBase()}/threads/${encodeURIComponent(threadId)}/messages/audio`, {
+      method: 'POST',
+      headers,
+      body: formData
+    })
+    if (!resp.ok) {
+      const body = (await resp.json().catch(() => ({}))) as { detail?: string }
+      throw new Error(body.detail || `Ошибка сервера (${resp.status})`)
+    }
+    return (await resp.json()) as BrainChatTurnResponse
+  },
+
   listMemory(): Promise<BrainMemoryFile[]> {
     return requestJson('/memory')
   },

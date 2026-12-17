@@ -309,3 +309,82 @@ async def generate_brain_reply(
     )
     cleaned_reply, suggestions = parse_memory_suggestions(raw_reply)
     return cleaned_reply or raw_reply, suggestions, used_model
+
+
+_TRANSCRIPT_TAG_RE = re.compile(
+    r"^\s*\[\[TRANSCRIPT:\s*([\s\S]*?)\]\]\s*",
+    flags=re.IGNORECASE,
+)
+
+
+def _extract_audio_transcript_prefix(raw_reply: str) -> tuple[str, str]:
+    match = _TRANSCRIPT_TAG_RE.match(raw_reply or "")
+    if not match:
+        return "🎤 Голосовое сообщение", (raw_reply or "").strip()
+    transcript = re.sub(r"\s+", " ", match.group(1)).strip()[:1000]
+    cleaned = _TRANSCRIPT_TAG_RE.sub("", raw_reply, count=1).strip()
+    return (transcript or "🎤 Голосовое сообщение"), (cleaned or (raw_reply or "").strip())
+
+
+async def generate_brain_audio_reply(
+    *,
+    audio_bytes: bytes,
+    audio_mime_type: str,
+    index_content: str,
+    category_name: str,
+    category_prompt: str,
+    history: list[dict[str, str]],
+) -> tuple[str, str, list[dict[str, str]], str]:
+    """Send raw audio directly to Gemini in one turn and return (transcript, reply, suggestions, model)."""
+    import base64
+
+    system_parts = [
+        "Ты — личный AI-ассистент и Second Brain владельца приложения «По полочкам».",
+        "У тебя нет ограничений только рамками приложения: помогай с любыми темами — код, проекты, планы, быт, идеи, обучение, тексты.",
+        "Пользователь прислал голосовое сообщение. Отвечай по-русски, структурированно, конкретно и без воды. Можно использовать Markdown.",
+        "В САМОЙ ПЕРВОЙ СТРОКЕ ответа укажи краткую дословную расшифровку вопроса пользователя в формате:\n[[TRANSCRIPT: текст вопроса]]\nПосле этого с новой строки дай сам ответ.",
+    ]
+    if category_prompt.strip():
+        system_parts.append(
+            f"[CATEGORY_CONTEXT: {category_name}]\n{category_prompt.strip()}"
+        )
+    if index_content.strip():
+        system_parts.append(f"[MEMORY_INDEX: index.md]\n{index_content.strip()[:6000]}")
+
+    system_parts.append(
+        "[MEMORY_UPDATE_PROTOCOL]\n"
+        "Если пользователь явно сообщил устойчивый факт, решение, предпочтение или важное обновление по проекту, "
+        "которое стоит сохранить в долгосрочную память между чатами, добавь В САМЫЙ КОНЕЦ ответа ровно один блок:\n"
+        "```memory_suggestion\n"
+        '{"slug":"topics/short_name.md","title":"Название файла","description":"Кратко о чём файл","content_append":"- Короткий факт для сохранения"}\n'
+        "```\n"
+        "Не добавляй этот блок на обычные вопросы без новых устойчивых фактов."
+    )
+
+    contents: list[dict[str, Any]] = []
+    for msg in history[-16:]:
+        role = "model" if msg["role"] == "assistant" else "user"
+        contents.append({"role": role, "parts": [{"text": msg["content"]}]})
+
+    b64_audio = base64.b64encode(audio_bytes).decode("ascii")
+    contents.append(
+        {
+            "role": "user",
+            "parts": [
+                {"text": "Прослушай голосовое сообщение и ответь на него."},
+                {"inline_data": {"mime_type": audio_mime_type, "data": b64_audio}},
+            ],
+        }
+    )
+
+    raw_reply, used_model = await gemini_generate_content_with_meta(
+        contents,
+        system_prompt="\n\n".join(system_parts),
+        max_output_tokens=2048,
+        temperature=0.4,
+        timeout=60.0,
+        per_model_timeout_cap=30.0,
+    )
+    user_transcript, reply_body = _extract_audio_transcript_prefix(raw_reply)
+    cleaned_reply, suggestions = parse_memory_suggestions(reply_body)
+    return user_transcript, (cleaned_reply or reply_body), suggestions, used_model
