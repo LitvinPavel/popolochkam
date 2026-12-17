@@ -50,14 +50,30 @@ def normalize_memory_slug(raw_slug: str) -> str:
 
 
 def _render_auto_index_block(chunks: list[BrainMemoryFile]) -> str:
-    lines = [AUTO_INDEX_START, "## Файлы памяти"]
+    lines = [AUTO_INDEX_START, "## Файлы памяти (верхний уровень)"]
     if not chunks:
         lines.append("_Пока нет тематических файлов памяти._")
     else:
-        for ch in sorted(chunks, key=lambda c: c.slug):
+        sub_counts: dict[str, int] = {}
+        top_level: list[BrainMemoryFile] = []
+        for ch in chunks:
+            parts = ch.slug.split("/")
+            if len(parts) <= 2:
+                top_level.append(ch)
+            else:
+                parent_hub = "/".join(parts[:-1]) + ".md"
+                sub_counts[parent_hub] = sub_counts.get(parent_hub, 0) + 1
+        if not top_level:
+            top_level = list(chunks)
+        for ch in sorted(top_level, key=lambda c: c.slug)[:40]:
             desc_text = (ch.description or "").strip()
+            cnt = sub_counts.get(ch.slug, 0)
+            extra = f" (+{cnt} подтем)" if cnt else ""
             suffix = f" — {desc_text}" if desc_text else ""
-            lines.append(f"- `{ch.slug}` ({ch.title}){suffix}")
+            lines.append(f"- `{ch.slug}` ({ch.title}){extra}{suffix}")
+        extra_total = len(chunks) - len(top_level)
+        if extra_total > 0 and not sub_counts:
+            lines.append(f"_+ ещё {extra_total} вложенных файлов._")
     lines.append(AUTO_INDEX_END)
     return "\n".join(lines)
 
