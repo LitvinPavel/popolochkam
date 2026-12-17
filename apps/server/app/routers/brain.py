@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import asc, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,7 +20,7 @@ from ..models import (
     BrainMessage,
     BrainThread,
 )
-from ..services.ai_pipeline import synthesize_speech_with_gemini
+from ..services.ai_pipeline import synthesize_speech_with_gemini, transcribe_audio_with_ai
 from ..services.brain_service import (
     ensure_index_file,
     generate_brain_reply,
@@ -85,6 +85,7 @@ class ThreadOut(BaseModel):
 class MessageCreate(BaseModel):
     content: str = Field(..., min_length=1, max_length=16000)
     use_notes_context: bool = True
+    input_mode: str = Field("text", max_length=16)
 
 
 class MessageOut(BaseModel):
@@ -552,11 +553,12 @@ async def send_message(
             detail=f"Ошибка обращения к AI: {exc}",
         ) from exc
 
+    normalized_input_mode = "audio" if payload.input_mode == "audio" else "text"
     user_msg = BrainMessage(
         thread_id=thread.id,
         role="user",
         content=user_text,
-        meta_json={},
+        meta_json={"input_mode": normalized_input_mode},
     )
     used_slugs = [ch.slug for ch in relevant_chunks]
     assistant_msg = BrainMessage(
@@ -899,6 +901,35 @@ async def delete_memory_file(
 # ---------------------------------------------------------------------------
 # Text-to-Speech (Gemini 3.8 Flash TTS with Flash-Lite fallback)
 # ---------------------------------------------------------------------------
+
+
+MAX_TRANSCRIBE_BYTES = 20 * 1024 * 1024
+
+
+@router.post("/transcribe")
+async def transcribe_brain_audio(
+    file: UploadFile = File(...),
+    current_user: AuthUser = Depends(require_superadmin),
+):
+    audio_bytes = await file.read()
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Аудиофайл пуст")
+    if len(audio_bytes) > MAX_TRANSCRIBE_BYTES:
+        raise HTTPException(status_code=413, detail="Аудиофайл слишком большой (макс. 20 МБ)")
+    try:
+        transcript = await transcribe_audio_with_ai(
+            audio_bytes=audio_bytes,
+            filename=file.filename or "voice.webm",
+            content_type=file.content_type,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Не удалось расшифровать аудио: {exc}",
+        ) from exc
+    return {"text": transcript}
 
 
 @router.post("/tts")

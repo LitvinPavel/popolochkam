@@ -305,6 +305,7 @@ async def generate_brain_reply(
         max_output_tokens=2048,
         temperature=0.4,
         timeout=60.0,
+        per_model_timeout_cap=25.0,
     )
     cleaned_reply, suggestions = parse_memory_suggestions(raw_reply)
     return cleaned_reply or raw_reply, suggestions, used_model

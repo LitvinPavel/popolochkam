@@ -41,6 +41,7 @@ export interface BrainMessage {
   content: string
   meta: {
     model?: string
+    input_mode?: 'text' | 'audio'
     memory_suggestions?: BrainMemorySuggestion[]
     used_memory_slugs?: string[]
     used_notes?: BrainNoteRef[]
@@ -191,11 +192,12 @@ export const brainApi = {
   sendMessage(
     threadId: string,
     content: string,
-    use_notes_context = true
+    use_notes_context = true,
+    input_mode: 'text' | 'audio' = 'text'
   ): Promise<BrainChatTurnResponse> {
     return requestJson(`/threads/${encodeURIComponent(threadId)}/messages`, {
       method: 'POST',
-      body: JSON.stringify({ content, use_notes_context })
+      body: JSON.stringify({ content, use_notes_context, input_mode })
     })
   },
 
@@ -243,6 +245,22 @@ export const brainApi = {
     )
   },
 
+  async transcribeAudio(blob: Blob, filename = 'voice.webm'): Promise<{ text: string }> {
+    const headers = await authHeaders()
+    const formData = new FormData()
+    formData.append('file', blob, filename)
+    const resp = await fetch(`${getBrainApiBase()}/transcribe`, {
+      method: 'POST',
+      headers,
+      body: formData
+    })
+    if (!resp.ok) {
+      const body = (await resp.json().catch(() => ({}))) as { detail?: string }
+      throw new Error(body.detail || `Ошибка распознавания (${resp.status})`)
+    }
+    return (await resp.json()) as { text: string }
+  },
+
   async synthesizeTts(text: string): Promise<{ blob: Blob; model: string }> {
     const headers = await authHeaders({ 'Content-Type': 'application/json' })
     const resp = await fetch(`${getBrainApiBase()}/tts`, {
@@ -255,7 +273,7 @@ export const brainApi = {
       throw new Error(body.detail || `Ошибка озвучки (${resp.status})`)
     }
     const blob = await resp.blob()
-    const model = resp.headers.get('X-TTS-Model') || 'gemini-3.8-flash-tts'
+    const model = resp.headers.get('X-TTS-Model') || 'gemini-3.8-flash-lite-tts'
     return { blob, model }
   }
 }

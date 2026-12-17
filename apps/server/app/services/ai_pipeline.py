@@ -27,8 +27,8 @@ DEFAULT_GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
 DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-3.8-flash"
 DEFAULT_GEMINI_FALLBACK_MODELS = ("gemini-3.8-flash", "gemini-3.5-flash-lite")
-DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-tts"
-DEFAULT_GEMINI_TTS_FALLBACK_MODEL = "gemini-3.8-flash-lite-tts"
+DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts"
+DEFAULT_GEMINI_TTS_FALLBACK_MODEL = "gemini-3.8-flash-tts"
 DEFAULT_GEMINI_TTS_VOICE = "Kore"
 _GEMINI_FALLBACK_STATUS_CODES = {404, 429, 500, 502, 503, 504}
 
@@ -748,6 +748,7 @@ async def gemini_generate_content_with_meta(
     max_output_tokens: int = 1024,
     temperature: float | None = None,
     timeout: float = 45.0,
+    per_model_timeout_cap: float | None = None,
 ) -> tuple[str, str]:
     api_key, primary_model, _fallback_model, api_base = _get_gemini_config()
     models_to_try = [primary_model, *_get_gemini_fallback_models(primary_model)]
@@ -784,6 +785,8 @@ async def gemini_generate_content_with_meta(
         has_fallback = idx < len(models_to_try) - 1
         if has_fallback:
             attempt_timeout = min(timeout, 20.0) if is_sync_mode else max(timeout, bg_model_timeout)
+            if per_model_timeout_cap is not None:
+                attempt_timeout = min(attempt_timeout, per_model_timeout_cap)
         else:
             attempt_timeout = timeout
         url = f"{api_base}/models/{model}:generateContent"

@@ -14,7 +14,10 @@ import {
   Loader2,
   Menu,
   MessageSquarePlus,
+  Mic,
+  Pause,
   Pencil,
+  Play,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -26,6 +29,7 @@ import {
   X
 } from 'lucide-vue-next'
 import { useToast } from '@/composables/useToast'
+import { RecorderService } from '@/services/audio/RecorderService'
 import {
   brainApi,
   type BrainCategory,
@@ -87,11 +91,26 @@ const backupsLoading = shallowRef(false)
 const backupsList = ref<BrainMemoryBackup[]>([])
 const restoringBackupId = shallowRef<string | null>(null)
 
-// TTS state
+// Progressive response reveal state
+const streamingMessageId = shallowRef<string | null>(null)
+const streamingText = shallowRef('')
+let streamTimer: number | null = null
+
+// TTS state + per-chat audio cache (survives pauses & call interruptions)
 const playingMessageId = shallowRef<string | null>(null)
+const pausedMessageId = shallowRef<string | null>(null)
 const ttsLoadingId = shallowRef<string | null>(null)
+const ttsCache = new Map<string, { url: string; model: string }>()
+const ttsInflight = new Map<string, Promise<{ url: string; model: string } | null>>()
 let currentAudio: HTMLAudioElement | null = null
-let currentAudioUrl: string | null = null
+let currentAudioMessageId: string | null = null
+
+// Voice recording state
+const recorder = new RecorderService()
+const isRecording = shallowRef(false)
+const transcribingAudio = shallowRef(false)
+const recordingSeconds = shallowRef(0)
+let recordingTimer: number | null = null
 
 const activeCategory = computed(() =>
   categories.value.find((c) => c.id === activeCategoryId.value) ?? null
@@ -108,21 +127,95 @@ const selectedMemory = computed(() =>
   memoryFiles.value.find((m) => m.id === selectedMemoryId.value) ?? null
 )
 
-function stopAudio() {
-  if (currentAudio) {
-    currentAudio.pause()
-    currentAudio.src = ''
-    currentAudio = null
+function stopStreaming() {
+  if (streamTimer !== null) {
+    window.clearTimeout(streamTimer)
+    streamTimer = null
   }
-  if (currentAudioUrl) {
-    URL.revokeObjectURL(currentAudioUrl)
-    currentAudioUrl = null
+  streamingMessageId.value = null
+  streamingText.value = ''
+}
+
+function getDisplayedContent(msg: BrainMessage): string {
+  if (streamingMessageId.value === msg.id) {
+    return streamingText.value
+  }
+  return msg.content
+}
+
+function startProgressiveReveal(msg: BrainMessage) {
+  stopStreaming()
+  const full = msg.content || ''
+  if (full.length <= 40) {
+    void scrollToBottom()
+    return
+  }
+  streamingMessageId.value = msg.id
+  streamingText.value = ''
+  const totalSteps = Math.min(75, Math.max(12, Math.ceil(full.length / 45)))
+  const stepSize = Math.max(16, Math.ceil(full.length / totalSteps))
+  let cursor = 0
+
+  const tick = () => {
+    if (streamingMessageId.value !== msg.id) return
+    cursor = Math.min(full.length, cursor + stepSize)
+    streamingText.value = full.slice(0, cursor)
+    void scrollToBottom()
+    if (cursor < full.length) {
+      streamTimer = window.setTimeout(tick, 22)
+    } else {
+      stopStreaming()
+      void scrollToBottom()
+    }
+  }
+  tick()
+}
+
+function stopAudioPlayback(resetPosition = true) {
+  if (currentAudio) {
+    try {
+      currentAudio.pause()
+      if (resetPosition) {
+        currentAudio.currentTime = 0
+      }
+    } catch {
+      // ignore audio state errors
+    }
+    if (resetPosition) {
+      currentAudio = null
+      currentAudioMessageId = null
+    }
   }
   playingMessageId.value = null
+  if (resetPosition) {
+    pausedMessageId.value = null
+  }
+}
+
+function clearTtsCache() {
+  stopAudioPlayback(true)
+  for (const entry of ttsCache.values()) {
+    URL.revokeObjectURL(entry.url)
+  }
+  ttsCache.clear()
+  ttsInflight.clear()
+}
+
+function clearRecordingTimer() {
+  if (recordingTimer !== null) {
+    window.clearInterval(recordingTimer)
+    recordingTimer = null
+  }
 }
 
 onBeforeUnmount(() => {
-  stopAudio()
+  stopStreaming()
+  clearTtsCache()
+  clearRecordingTimer()
+  if (isRecording.value) {
+    void recorder.cancel()
+    isRecording.value = false
+  }
 })
 
 async function scrollToBottom() {
@@ -254,10 +347,13 @@ async function createNewThread() {
 }
 
 async function openThread(threadId: string) {
+  if (activeThreadId.value !== threadId) {
+    clearTtsCache()
+    stopStreaming()
+  }
   activeThreadId.value = threadId
   activePanel.value = 'chat'
   sidebarOpen.value = false
-  stopAudio()
   loadingMessages.value = true
   try {
     messages.value = await brainApi.listMessages(threadId)
@@ -299,7 +395,8 @@ async function removeThread(t: BrainThread) {
     if (activeThreadId.value === t.id) {
       activeThreadId.value = null
       messages.value = []
-      stopAudio()
+      stopStreaming()
+      clearTtsCache()
     }
     toast.success('Чат удалён')
   } catch (err) {
@@ -307,8 +404,8 @@ async function removeThread(t: BrainThread) {
   }
 }
 
-async function handleSend() {
-  const text = composerText.value.trim()
+async function handleSend(overrideText?: string, inputMode: 'text' | 'audio' = 'text') {
+  const text = (overrideText ?? composerText.value).trim()
   if (!text || sending.value) return
 
   if (!activeCategoryId.value) {
@@ -334,11 +431,36 @@ async function handleSend() {
   }
 
   const targetThreadId = activeThreadId.value
-  composerText.value = ''
+  const tempUserId = `temp-user-${Date.now()}`
+  const optimisticMsg: BrainMessage = {
+    id: tempUserId,
+    thread_id: targetThreadId,
+    role: 'user',
+    content: text,
+    meta: { input_mode: inputMode },
+    created_at: new Date().toISOString()
+  }
+  if (overrideText === undefined) {
+    composerText.value = ''
+  }
+  messages.value.push(optimisticMsg)
+  await scrollToBottom()
+
   sending.value = true
   try {
-    const res = await brainApi.sendMessage(targetThreadId, text, useNotesContext.value)
-    messages.value.push(res.user_message, res.assistant_message)
+    const res = await brainApi.sendMessage(
+      targetThreadId,
+      text,
+      useNotesContext.value,
+      inputMode
+    )
+    const tempIdx = messages.value.findIndex((m) => m.id === tempUserId)
+    if (tempIdx !== -1) {
+      messages.value.splice(tempIdx, 1, res.user_message)
+    } else {
+      messages.value.push(res.user_message)
+    }
+    messages.value.push(res.assistant_message)
     const idx = threads.value.findIndex((t) => t.id === targetThreadId)
     if (idx !== -1) {
       threads.value[idx] = {
@@ -350,9 +472,16 @@ async function handleSend() {
       const [moved] = threads.value.splice(idx, 1)
       threads.value.unshift(moved)
     }
-    await scrollToBottom()
+    startProgressiveReveal(res.assistant_message)
+    preloadTts(res.assistant_message)
+    if (inputMode === 'audio') {
+      void playMessageTts(res.assistant_message, true)
+    }
   } catch (err) {
-    composerText.value = text
+    messages.value = messages.value.filter((m) => m.id !== tempUserId)
+    if (overrideText === undefined) {
+      composerText.value = text
+    }
     toast.error(humanizeError(err, 'Не удалось получить ответ AI.'))
   } finally {
     sending.value = false
@@ -388,33 +517,180 @@ async function applyMemorySuggestion(msgId: string, idx: number, sug: BrainMemor
   }
 }
 
-async function toggleTts(msg: BrainMessage) {
-  if (playingMessageId.value === msg.id) {
-    stopAudio()
-    return
+async function fetchOrGetTts(
+  msg: BrainMessage,
+  silent = false
+): Promise<{ url: string; model: string } | null> {
+  const cached = ttsCache.get(msg.id)
+  if (cached) return cached
+
+  const existing = ttsInflight.get(msg.id)
+  if (existing) return existing
+
+  const promise = (async () => {
+    try {
+      const { blob, model } = await brainApi.synthesizeTts(msg.content)
+      const url = URL.createObjectURL(blob)
+      const entry = { url, model }
+      ttsCache.set(msg.id, entry)
+      return entry
+    } catch (err) {
+      if (!silent) {
+        toast.error(humanizeError(err, 'Не удалось озвучить ответ.'))
+      }
+      return null
+    } finally {
+      ttsInflight.delete(msg.id)
+    }
+  })()
+
+  ttsInflight.set(msg.id, promise)
+  return promise
+}
+
+function preloadTts(msg: BrainMessage) {
+  if (!msg.content?.trim() || ttsCache.has(msg.id) || ttsInflight.has(msg.id)) return
+  void fetchOrGetTts(msg, true)
+}
+
+async function playMessageTts(msg: BrainMessage, silent = false) {
+  if (currentAudio && currentAudioMessageId === msg.id && pausedMessageId.value === msg.id) {
+    try {
+      await currentAudio.play()
+      return
+    } catch (err) {
+      if (!silent) {
+        toast.error(humanizeError(err, 'Не удалось продолжить воспроизведение.'))
+      }
+      return
+    }
   }
-  stopAudio()
-  ttsLoadingId.value = msg.id
+
+  stopAudioPlayback(true)
+  if (!ttsCache.has(msg.id)) {
+    ttsLoadingId.value = msg.id
+  }
   try {
-    const { blob } = await brainApi.synthesizeTts(msg.content)
-    const url = URL.createObjectURL(blob)
-    const audio = new Audio(url)
+    const entry = await fetchOrGetTts(msg, silent)
+    if (!entry) return
+    const audio = new Audio(entry.url)
+    audio.preload = 'auto'
     currentAudio = audio
-    currentAudioUrl = url
-    playingMessageId.value = msg.id
-    audio.onended = () => {
-      if (playingMessageId.value === msg.id) stopAudio()
-    }
-    audio.onerror = () => {
-      if (playingMessageId.value === msg.id) stopAudio()
-      toast.error('Не удалось воспроизвести аудио.')
-    }
+    currentAudioMessageId = msg.id
+
+    audio.addEventListener('play', () => {
+      if (currentAudioMessageId === msg.id) {
+        playingMessageId.value = msg.id
+        pausedMessageId.value = null
+      }
+    })
+    audio.addEventListener('pause', () => {
+      if (currentAudioMessageId === msg.id && !audio.ended) {
+        playingMessageId.value = null
+        if (audio.currentTime > 0 && audio.currentTime < (audio.duration || Infinity)) {
+          pausedMessageId.value = msg.id
+        }
+      }
+    })
+    audio.addEventListener('ended', () => {
+      if (currentAudioMessageId === msg.id) {
+        playingMessageId.value = null
+        pausedMessageId.value = null
+        audio.currentTime = 0
+      }
+    })
+    audio.addEventListener('error', () => {
+      if (currentAudioMessageId === msg.id) {
+        stopAudioPlayback(true)
+      }
+      if (!silent) {
+        toast.error('Не удалось воспроизвести аудио.')
+      }
+    })
+
     await audio.play()
   } catch (err) {
-    stopAudio()
-    toast.error(humanizeError(err, 'Не удалось озвучить ответ.'))
+    if (!silent) {
+      toast.error(humanizeError(err, 'Не удалось воспроизвести аудио.'))
+    }
   } finally {
-    ttsLoadingId.value = null
+    if (ttsLoadingId.value === msg.id) {
+      ttsLoadingId.value = null
+    }
+  }
+}
+
+async function toggleTts(msg: BrainMessage) {
+  if (playingMessageId.value === msg.id && currentAudio) {
+    currentAudio.pause()
+    return
+  }
+  await playMessageTts(msg, false)
+}
+
+function stopTtsMessage(msg: BrainMessage) {
+  if (currentAudioMessageId === msg.id) {
+    stopAudioPlayback(true)
+  }
+}
+
+function formatDuration(sec: number): string {
+  const m = Math.floor(sec / 60)
+  const s = sec % 60
+  return `${m}:${String(s).padStart(2, '0')}`
+}
+
+async function toggleRecording() {
+  if (transcribingAudio.value || sending.value) return
+  if (isRecording.value) {
+    await stopAndSendRecording()
+    return
+  }
+  try {
+    stopAudioPlayback(false)
+    await recorder.start()
+    isRecording.value = true
+    recordingSeconds.value = 0
+    clearRecordingTimer()
+    recordingTimer = window.setInterval(() => {
+      recordingSeconds.value += 1
+    }, 1000)
+  } catch (err) {
+    toast.error(humanizeError(err, 'Не удалось начать запись аудио.'))
+  }
+}
+
+async function cancelRecording() {
+  clearRecordingTimer()
+  isRecording.value = false
+  recordingSeconds.value = 0
+  await recorder.cancel()
+}
+
+async function stopAndSendRecording() {
+  clearRecordingTimer()
+  isRecording.value = false
+  transcribingAudio.value = true
+  try {
+    const recorded = await recorder.stop()
+    const ext = recorded.mimeType.includes('ogg')
+      ? 'ogg'
+      : recorded.mimeType.includes('mp4')
+        ? 'm4a'
+        : 'webm'
+    const { text } = await brainApi.transcribeAudio(recorded.blob, `brain-voice.${ext}`)
+    const cleaned = text.trim()
+    if (!cleaned) {
+      toast.info('Не удалось разобрать речь. Попробуйте ещё раз.')
+      return
+    }
+    transcribingAudio.value = false
+    await handleSend(cleaned, 'audio')
+  } catch (err) {
+    toast.error(humanizeError(err, 'Не удалось расшифровать запись.'))
+  } finally {
+    transcribingAudio.value = false
+    recordingSeconds.value = 0
   }
 }
 
@@ -951,8 +1227,8 @@ function openAppNote(noteId: string) {
             </div>
             <h2>Личный Second Brain</h2>
             <p>
-              Свободный чат без ограничений темой приложения: Gemini 4 Hydrogen (fallback: 3.8 Flash),
-              двухуровневая память <code>index.md</code> + чанки и контекст ваших заметок.
+              Свободный чат с памятью <code>index.md</code> + чанки и контекстом ваших заметок.
+              Можно писать текстом или отправлять голосовые — ответ озвучится автоматически.
             </p>
           </div>
 
@@ -968,22 +1244,48 @@ function openAppNote(noteId: string) {
               </div>
 
               <div class="msg-bubble">
-                <p class="msg-content">{{ msg.content }}</p>
+                <p class="msg-content">{{ msg.role === 'assistant' ? getDisplayedContent(msg) : msg.content }}</p>
 
                 <div v-if="msg.role === 'assistant'" class="msg-footer">
                   <div class="msg-meta-pills">
                     <button
                       type="button"
                       class="tts-btn"
-                      :class="{ 'tts-btn--playing': playingMessageId === msg.id }"
+                      :class="{
+                        'tts-btn--playing': playingMessageId === msg.id,
+                        'tts-btn--paused': pausedMessageId === msg.id
+                      }"
                       :disabled="ttsLoadingId === msg.id"
-                      :title="playingMessageId === msg.id ? 'Остановить озвучку' : 'Озвучить ответ'"
+                      :title="
+                        playingMessageId === msg.id
+                          ? 'Поставить на паузу'
+                          : pausedMessageId === msg.id
+                            ? 'Продолжить воспроизведение'
+                            : 'Озвучить ответ'
+                      "
                       @click="toggleTts(msg)"
                     >
                       <Loader2 v-if="ttsLoadingId === msg.id" :size="13" class="spin-icon" />
-                      <Square v-else-if="playingMessageId === msg.id" :size="12" />
+                      <Pause v-else-if="playingMessageId === msg.id" :size="12" />
+                      <Play v-else-if="pausedMessageId === msg.id" :size="12" />
                       <Volume2 v-else :size="13" />
-                      <span>{{ playingMessageId === msg.id ? 'Стоп' : 'Озвучить' }}</span>
+                      <span>{{
+                        playingMessageId === msg.id
+                          ? 'Пауза'
+                          : pausedMessageId === msg.id
+                            ? 'Продолжить'
+                            : 'Озвучить'
+                      }}</span>
+                    </button>
+                    <button
+                      v-if="playingMessageId === msg.id || pausedMessageId === msg.id"
+                      type="button"
+                      class="tts-btn tts-btn--stop"
+                      title="Сбросить в начало"
+                      @click="stopTtsMessage(msg)"
+                    >
+                      <Square :size="11" />
+                      <span>Стоп</span>
                     </button>
                     <span v-if="msg.meta?.model" class="meta-pill">{{ msg.meta.model }}</span>
                     <span
@@ -1048,24 +1350,61 @@ function openAppNote(noteId: string) {
         </div>
 
         <div class="composer-wrap">
-          <form class="composer" @submit.prevent="handleSend">
-            <textarea
-              v-model="composerText"
-              rows="1"
-              class="composer-input"
-              placeholder="Напишите сообщение… (Enter — отправить, Shift+Enter — перенос)"
-              :disabled="sending"
-              @keydown="handleComposerKeydown"
-            />
-            <button
-              type="submit"
-              class="send-btn"
-              :disabled="sending || !composerText.trim()"
-              aria-label="Отправить"
-            >
-              <Loader2 v-if="sending" :size="16" class="spin-icon" />
-              <ArrowUp v-else :size="18" />
-            </button>
+          <form class="composer" :class="{ 'composer--recording': isRecording }" @submit.prevent="handleSend()">
+            <template v-if="isRecording">
+              <div class="recording-bar">
+                <span class="rec-dot" />
+                <span class="rec-label">Запись… {{ formatDuration(recordingSeconds) }}</span>
+              </div>
+              <button
+                type="button"
+                class="mic-btn mic-btn--cancel"
+                title="Отменить запись"
+                aria-label="Отменить запись"
+                @click="cancelRecording"
+              >
+                <X :size="16" />
+              </button>
+              <button
+                type="button"
+                class="send-btn send-btn--stop"
+                title="Остановить и отправить"
+                aria-label="Остановить и отправить"
+                @click="stopAndSendRecording"
+              >
+                <ArrowUp :size="18" />
+              </button>
+            </template>
+            <template v-else>
+              <textarea
+                v-model="composerText"
+                rows="1"
+                class="composer-input"
+                :placeholder="transcribingAudio ? 'Расшифровываю голос…' : 'Напишите или продиктуйте… (Enter — отправить)'"
+                :disabled="sending || transcribingAudio"
+                @keydown="handleComposerKeydown"
+              />
+              <button
+                type="button"
+                class="mic-btn"
+                :disabled="sending || transcribingAudio"
+                title="Записать голосовое сообщение"
+                aria-label="Записать голосовое сообщение"
+                @click="toggleRecording"
+              >
+                <Loader2 v-if="transcribingAudio" :size="16" class="spin-icon" />
+                <Mic v-else :size="17" />
+              </button>
+              <button
+                type="submit"
+                class="send-btn"
+                :disabled="sending || transcribingAudio || !composerText.trim()"
+                aria-label="Отправить"
+              >
+                <Loader2 v-if="sending" :size="16" class="spin-icon" />
+                <ArrowUp v-else :size="18" />
+              </button>
+            </template>
           </form>
         </div>
       </template>
@@ -1436,6 +1775,7 @@ function openAppNote(noteId: string) {
   width: 100%;
   max-width: 780px;
   margin: 0 auto;
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -1524,10 +1864,73 @@ function openAppNote(noteId: string) {
   font-weight: 600;
 }
 
-.tts-btn--playing {
+.tts-btn--playing,
+.tts-btn--paused {
   border-color: var(--accent-primary);
   background: var(--accent-primary-soft);
   color: var(--accent-primary-text);
+}
+
+.tts-btn--stop {
+  padding: 3px 8px;
+}
+
+.composer--recording {
+  border-color: var(--status-danger);
+}
+
+.recording-bar {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  font-size: 0.9rem;
+  color: var(--status-danger);
+  font-weight: 600;
+}
+
+.rec-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--status-danger);
+  animation: rec-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes rec-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+.mic-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.mic-btn:hover:not(:disabled) {
+  color: var(--accent-primary);
+  border-color: var(--accent-primary);
+}
+
+.mic-btn:disabled {
+  opacity: 0.55;
+}
+
+.mic-btn--cancel {
+  color: var(--status-danger);
+  border-color: color-mix(in srgb, var(--status-danger) 35%, transparent);
+}
+
+.send-btn--stop {
+  background: var(--status-danger);
 }
 
 .meta-pill {
