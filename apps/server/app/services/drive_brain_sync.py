@@ -284,25 +284,68 @@ def _is_supported_drive_file(item: dict[str, Any]) -> bool:
     return False
 
 
+DEFAULT_EXCLUDED_FOLDERS = {
+    ".obsidian",
+    "gitlab",
+    "github",
+    "merge requests raw",
+    "raw",
+}
+
+
+def _get_excluded_folders() -> set[str]:
+    raw = (os.getenv("DRIVE_BRAIN_EXCLUDE_DIRS") or "").strip()
+    if raw:
+        return {part.strip().lower() for part in raw.split(",") if part.strip()}
+    return set(DEFAULT_EXCLUDED_FOLDERS)
+
+
+def _get_max_depth() -> int:
+    try:
+        return max(0, min(6, int(os.getenv("DRIVE_BRAIN_MAX_DEPTH") or "2")))
+    except ValueError:
+        return 2
+
+
+def _get_max_files() -> int:
+    try:
+        return max(1, min(500, int(os.getenv("DRIVE_BRAIN_MAX_FILES") or "150")))
+    except ValueError:
+        return 150
+
+
+def _get_max_file_bytes() -> int:
+    try:
+        return max(10_000, int(os.getenv("DRIVE_BRAIN_MAX_FILE_BYTES") or "512000"))
+    except ValueError:
+        return 512_000
+
+
 async def _drive_list_folder_files(
     client: httpx.AsyncClient,
     headers: dict[str, str],
     folder_id: str,
-    max_depth: int = 6,
+    max_depth: int | None = None,
     max_folders: int = 100,
+    max_files: int | None = None,
 ) -> list[dict[str, Any]]:
+    eff_depth = _get_max_depth() if max_depth is None else max_depth
+    eff_max_files = _get_max_files() if max_files is None else max_files
+    max_bytes = _get_max_file_bytes()
+    excluded = _get_excluded_folders()
+
     files: list[dict[str, Any]] = []
     queue: list[tuple[str, str, int]] = [(folder_id, "", 0)]
     visited_folders: set[str] = {folder_id}
 
-    while queue:
+    while queue and len(files) < eff_max_files:
         current_folder_id, rel_prefix, depth = queue.pop(0)
         page_token: str | None = None
         query = f"'{current_folder_id}' in parents and trashed = false"
-        while True:
+        while len(files) < eff_max_files:
             params: dict[str, str] = {
                 "q": query,
-                "fields": "nextPageToken,files(id,name,mimeType,modifiedTime,description)",
+                "fields": "nextPageToken,files(id,name,mimeType,modifiedTime,description,size)",
                 "pageSize": "100",
                 "supportsAllDrives": "true",
                 "includeItemsFromAllDrives": "true",
@@ -319,18 +362,38 @@ async def _drive_list_folder_files(
                 item_name = str(item.get("name") or "").strip()
                 item_mime = str(item.get("mimeType") or "").lower()
                 if item_mime == FOLDER_MIME:
+                    if item_name.lower() in excluded:
+                        logger.info("Skipping excluded Drive folder: %s/%s", rel_prefix or "", item_name)
+                        continue
                     if (
                         item_id
                         and item_id not in visited_folders
-                        and depth < max_depth
+                        and depth < eff_depth
                         and len(visited_folders) < max_folders
                     ):
                         visited_folders.add(item_id)
                         next_prefix = f"{rel_prefix}/{item_name}" if rel_prefix else item_name
                         queue.append((item_id, next_prefix, depth + 1))
                 elif _is_supported_drive_file(item):
+                    raw_size = item.get("size")
+                    if raw_size is not None:
+                        try:
+                            if int(raw_size) > max_bytes:
+                                logger.warning(
+                                    "Skipping oversized Drive file %s/%s (%s bytes > %d)",
+                                    rel_prefix or "",
+                                    item_name,
+                                    raw_size,
+                                    max_bytes,
+                                )
+                                continue
+                        except (TypeError, ValueError):
+                            pass
                     item["_rel_path"] = f"{rel_prefix}/{item_name}" if rel_prefix else item_name
                     files.append(item)
+                    if len(files) >= eff_max_files:
+                        logger.warning("Reached DRIVE_BRAIN_MAX_FILES limit (%d); truncating scan", eff_max_files)
+                        break
             page_token = body.get("nextPageToken")
             if not page_token:
                 break
