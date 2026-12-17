@@ -37,6 +37,7 @@ GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
 
 GDOC_MIME = "application/vnd.google-apps.document"
+FOLDER_MIME = "application/vnd.google-apps.folder"
 SUPPORTED_TEXT_MIMES = {
     "text/markdown",
     "text/x-markdown",
@@ -122,7 +123,18 @@ def _parse_iso_dt(raw: str | None) -> datetime | None:
 
 
 def _derive_slug_from_drive_name(name: str, is_gdoc: bool) -> str:
-    cleaned = (name or "").strip()
+    cleaned = (name or "").strip().replace("\\", "/").strip("/")
+    if "/" in cleaned:
+        parts = [p.strip() for p in cleaned.split("/") if p.strip()]
+        if parts:
+            base = parts[-1]
+            base_lower = base.lower()
+            for ext in (".md", ".markdown", ".txt"):
+                if base_lower.endswith(ext):
+                    base = base[: -len(ext)]
+                    break
+            parts[-1] = base
+            return normalize_memory_slug("/".join(parts))
     lower = cleaned.lower()
     if lower in {"index", "index.md", "index.txt", "_index", "_index.md", "_index.txt"}:
         return "index.md"
@@ -276,29 +288,52 @@ async def _drive_list_folder_files(
     client: httpx.AsyncClient,
     headers: dict[str, str],
     folder_id: str,
+    max_depth: int = 6,
+    max_folders: int = 100,
 ) -> list[dict[str, Any]]:
     files: list[dict[str, Any]] = []
-    page_token: str | None = None
-    query = f"'{folder_id}' in parents and trashed = false"
-    while True:
-        params: dict[str, str] = {
-            "q": query,
-            "fields": "nextPageToken,files(id,name,mimeType,modifiedTime,description)",
-            "pageSize": "100",
-            "supportsAllDrives": "true",
-            "includeItemsFromAllDrives": "true",
-        }
-        if page_token:
-            params["pageToken"] = page_token
-        resp = await client.get(f"{DRIVE_API_BASE}/files", headers=headers, params=params)
-        resp.raise_for_status()
-        body = resp.json()
-        for item in body.get("files") or []:
-            if isinstance(item, dict) and _is_supported_drive_file(item):
-                files.append(item)
-        page_token = body.get("nextPageToken")
-        if not page_token:
-            break
+    queue: list[tuple[str, str, int]] = [(folder_id, "", 0)]
+    visited_folders: set[str] = {folder_id}
+
+    while queue:
+        current_folder_id, rel_prefix, depth = queue.pop(0)
+        page_token: str | None = None
+        query = f"'{current_folder_id}' in parents and trashed = false"
+        while True:
+            params: dict[str, str] = {
+                "q": query,
+                "fields": "nextPageToken,files(id,name,mimeType,modifiedTime,description)",
+                "pageSize": "100",
+                "supportsAllDrives": "true",
+                "includeItemsFromAllDrives": "true",
+            }
+            if page_token:
+                params["pageToken"] = page_token
+            resp = await client.get(f"{DRIVE_API_BASE}/files", headers=headers, params=params)
+            resp.raise_for_status()
+            body = resp.json()
+            for item in body.get("files") or []:
+                if not isinstance(item, dict):
+                    continue
+                item_id = str(item.get("id") or "").strip()
+                item_name = str(item.get("name") or "").strip()
+                item_mime = str(item.get("mimeType") or "").lower()
+                if item_mime == FOLDER_MIME:
+                    if (
+                        item_id
+                        and item_id not in visited_folders
+                        and depth < max_depth
+                        and len(visited_folders) < max_folders
+                    ):
+                        visited_folders.add(item_id)
+                        next_prefix = f"{rel_prefix}/{item_name}" if rel_prefix else item_name
+                        queue.append((item_id, next_prefix, depth + 1))
+                elif _is_supported_drive_file(item):
+                    item["_rel_path"] = f"{rel_prefix}/{item_name}" if rel_prefix else item_name
+                    files.append(item)
+            page_token = body.get("nextPageToken")
+            if not page_token:
+                break
     return files
 
 
@@ -523,13 +558,14 @@ async def sync_user_brain_memory(user_id: str) -> dict[str, Any]:
                     for item in remote_items:
                         r_id = str(item["id"])
                         r_name = str(item.get("name") or "")
+                        r_rel_path = str(item.get("_rel_path") or r_name)
                         r_mime = str(item.get("mimeType") or "")
                         r_mod = _parse_iso_dt(item.get("modifiedTime"))
                         r_desc = str(item.get("description") or "").strip()[:320]
                         seen_drive_ids.add(r_id)
 
                         local = by_drive_id.get(r_id)
-                        derived_slug = _derive_slug_from_drive_name(r_name, r_mime == GDOC_MIME)
+                        derived_slug = _derive_slug_from_drive_name(r_rel_path, r_mime == GDOC_MIME)
                         if local is None:
                             local = by_slug.get(derived_slug)
 
