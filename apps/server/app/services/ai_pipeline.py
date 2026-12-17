@@ -26,6 +26,7 @@ GIGACHAT_CHAT_URL = "https://api.giga.chat/v1/chat/completions"
 DEFAULT_GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
 DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-3.8-flash"
+DEFAULT_GEMINI_FALLBACK_MODELS = ("gemini-3.8-flash", "gemini-3.5-flash-lite")
 DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-tts"
 DEFAULT_GEMINI_TTS_FALLBACK_MODEL = "gemini-3.8-flash-lite-tts"
 DEFAULT_GEMINI_TTS_VOICE = "Kore"
@@ -719,6 +720,26 @@ def _should_fallback_gemini(exc: Exception) -> bool:
     return False
 
 
+def _get_gemini_fallback_models(primary_model: str) -> list[str]:
+    raw_multi = (os.getenv("GEMINI_FALLBACK_MODELS") or "").strip()
+    candidates: list[str] = []
+    if raw_multi:
+        candidates.extend(m.strip() for m in raw_multi.split(",") if m.strip())
+    else:
+        raw_single = (os.getenv("GEMINI_FALLBACK_MODEL") or "").strip()
+        if raw_single:
+            candidates.append(raw_single)
+        candidates.extend(DEFAULT_GEMINI_FALLBACK_MODELS)
+
+    seen = {primary_model}
+    result: list[str] = []
+    for model in candidates:
+        if model and model not in seen:
+            seen.add(model)
+            result.append(model)
+    return result
+
+
 async def gemini_generate_content_with_meta(
     contents: list[dict[str, Any]],
     *,
@@ -728,10 +749,8 @@ async def gemini_generate_content_with_meta(
     temperature: float | None = None,
     timeout: float = 45.0,
 ) -> tuple[str, str]:
-    api_key, primary_model, fallback_model, api_base = _get_gemini_config()
-    models_to_try = [primary_model]
-    if fallback_model and fallback_model != primary_model:
-        models_to_try.append(fallback_model)
+    api_key, primary_model, _fallback_model, api_base = _get_gemini_config()
+    models_to_try = [primary_model, *_get_gemini_fallback_models(primary_model)]
 
     generation_config: dict[str, Any] = {
         "maxOutputTokens": max_output_tokens,
@@ -754,33 +773,35 @@ async def gemini_generate_content_with_meta(
     }
 
     last_exc: Exception | None = None
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        for idx, model in enumerate(models_to_try):
-            url = f"{api_base}/models/{model}:generateContent"
-            try:
+    for idx, model in enumerate(models_to_try):
+        has_fallback = idx < len(models_to_try) - 1
+        attempt_timeout = min(timeout, 20.0) if has_fallback else timeout
+        url = f"{api_base}/models/{model}:generateContent"
+        try:
+            async with httpx.AsyncClient(timeout=attempt_timeout) as client:
                 response = await client.post(url, headers=headers, json=payload)
-                response.raise_for_status()
-                body = response.json()
-                candidates = body.get("candidates") or []
-                if not candidates:
-                    raise ValueError(f"Gemini ({model}) returned no candidates: {body}")
-                parts = ((candidates[0].get("content") or {}).get("parts")) or []
-                text = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
-                if not text:
-                    raise ValueError(f"Gemini ({model}) returned empty content")
-                return text, model
-            except Exception as exc:
-                last_exc = exc
-                has_fallback = idx < len(models_to_try) - 1
-                if has_fallback and _should_fallback_gemini(exc):
-                    logger.warning(
-                        "Gemini model %s failed (%s); falling back to %s",
-                        model,
-                        exc,
-                        models_to_try[idx + 1],
-                    )
-                    continue
-                raise
+            response.raise_for_status()
+            body = response.json()
+            candidates = body.get("candidates") or []
+            if not candidates:
+                raise ValueError(f"Gemini ({model}) returned no candidates: {body}")
+            parts = ((candidates[0].get("content") or {}).get("parts")) or []
+            text = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
+            if not text:
+                raise ValueError(f"Gemini ({model}) returned empty content")
+            return text, model
+        except Exception as exc:
+            last_exc = exc
+            if has_fallback and _should_fallback_gemini(exc):
+                logger.warning(
+                    "Gemini model %s failed (%s: %s); falling back to %s",
+                    model,
+                    type(exc).__name__,
+                    exc,
+                    models_to_try[idx + 1],
+                )
+                continue
+            raise
 
     assert last_exc is not None
     raise last_exc
