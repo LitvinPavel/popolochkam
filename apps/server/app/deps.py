@@ -102,6 +102,36 @@ async def ensure_schema_initialized(force: bool = False) -> None:
                 text("ALTER TABLE users ADD COLUMN IF NOT EXISTS role VARCHAR(32) NOT NULL DEFAULT 'user'")
             )
             await conn.execute(
+                text("ALTER TABLE brain_memory_files ADD COLUMN IF NOT EXISTS drive_file_id VARCHAR(128)")
+            )
+            await conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_brain_memory_files_drive_file_id "
+                    "ON brain_memory_files (drive_file_id)"
+                )
+            )
+            await conn.execute(
+                text("ALTER TABLE brain_memory_files ADD COLUMN IF NOT EXISTS drive_mime_type VARCHAR(128)")
+            )
+            await conn.execute(
+                text("ALTER TABLE brain_memory_files ADD COLUMN IF NOT EXISTS drive_modified_time TIMESTAMPTZ")
+            )
+            await conn.execute(
+                text("ALTER TABLE brain_memory_files ADD COLUMN IF NOT EXISTS content_hash VARCHAR(64)")
+            )
+            await conn.execute(
+                text("ALTER TABLE brain_memory_files ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ")
+            )
+            await conn.execute(
+                text(
+                    "ALTER TABLE brain_memory_files ADD COLUMN IF NOT EXISTS sync_status VARCHAR(24) "
+                    "NOT NULL DEFAULT 'local'"
+                )
+            )
+            await conn.execute(
+                text("ALTER TABLE brain_memory_files ADD COLUMN IF NOT EXISTS sync_error TEXT")
+            )
+            await conn.execute(
                 text("ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS telegram_chat_id VARCHAR(64)")
             )
             await conn.execute(

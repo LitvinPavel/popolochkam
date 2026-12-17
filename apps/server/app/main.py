@@ -12,6 +12,7 @@ from sqlalchemy import text
 from .auth import get_current_user, require_superadmin
 from .deps import ensure_schema_initialized, get_db
 from .routers import auth_proxy, brain, faq, integrations, notes, profile, spaces
+from .services.drive_brain_sync import launch_drive_sync_loop
 from .worker import launch_worker
 
 logger = logging.getLogger(__name__)
@@ -113,6 +114,8 @@ async def startup_event():
     sync_ai = os.getenv("AI_SYNC_PROCESS", "true").strip().lower() in {"1", "true", "yes"}
     if not os.getenv("VERCEL") and not sync_ai:
         asyncio.create_task(launch_worker())
+    if not os.getenv("VERCEL"):
+        asyncio.create_task(launch_drive_sync_loop())
 
 
 # Serve built Vite SPA on Layero / fullstack single-server deployments

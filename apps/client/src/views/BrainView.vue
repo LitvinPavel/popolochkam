@@ -2,17 +2,22 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useRouter } from 'vue-router'
 import {
+  AlertTriangle,
   ArrowUp,
   BookOpen,
   Brain,
   Check,
+  Cloud,
   Database,
   FolderPlus,
+  History,
   Loader2,
   Menu,
   MessageSquarePlus,
   Pencil,
   Plus,
+  RefreshCw,
+  RotateCcw,
   Save,
   Sparkles,
   Square,
@@ -24,9 +29,11 @@ import { useToast } from '@/composables/useToast'
 import {
   brainApi,
   type BrainCategory,
+  type BrainMemoryBackup,
   type BrainMemoryFile,
   type BrainMemorySuggestion,
   type BrainMessage,
+  type BrainSyncStatus,
   type BrainThread
 } from '@/services/brain/brainApi'
 import { humanizeError } from '@/utils/errorMessages'
@@ -71,6 +78,14 @@ const memContent = shallowRef('')
 const isCreatingMemory = shallowRef(false)
 const savingMemory = shallowRef(false)
 const savedSuggestionKeys = ref<Set<string>>(new Set())
+
+// Google Drive sync state
+const syncStatus = ref<BrainSyncStatus | null>(null)
+const syncingNow = shallowRef(false)
+const showBackupsModal = shallowRef(false)
+const backupsLoading = shallowRef(false)
+const backupsList = ref<BrainMemoryBackup[]>([])
+const restoringBackupId = shallowRef<string | null>(null)
 
 // TTS state
 const playingMessageId = shallowRef<string | null>(null)
@@ -404,9 +419,101 @@ async function toggleTts(msg: BrainMessage) {
 }
 
 // Memory panel functions
+async function loadSyncStatus() {
+  try {
+    syncStatus.value = await brainApi.getSyncStatus()
+  } catch {
+    // non-fatal status check
+  }
+}
+
+async function runManualSync() {
+  if (syncingNow.value) return
+  syncingNow.value = true
+  try {
+    const res = await brainApi.syncMemoryNow()
+    syncStatus.value = res
+    memoryFiles.value = await brainApi.listMemory()
+    if (selectedMemoryId.value) {
+      const fresh = memoryFiles.value.find((m) => m.id === selectedMemoryId.value)
+      if (fresh) selectMemoryFile(fresh)
+    } else if (memoryFiles.value.length > 0) {
+      selectMemoryFile(memoryFiles.value[0])
+    }
+    if (res.last_status === 'ok') {
+      const s = res.last_summary || {}
+      toast.success(
+        `Синхронизация завершена: ↓ ${s.pulled ?? 0} · ↑ ${s.pushed ?? 0}${s.conflicts ? ` · ⚠ ${s.conflicts}` : ''}`
+      )
+    } else if (res.last_status === 'skipped') {
+      toast.info(res.last_error || 'Синхронизация с Google Диском не настроена')
+    } else if (res.last_error) {
+      toast.error(res.last_error)
+    }
+  } catch (err) {
+    toast.error(humanizeError(err, 'Не удалось выполнить синхронизацию.'))
+  } finally {
+    syncingNow.value = false
+  }
+}
+
+async function openBackupsModal(file: BrainMemoryFile) {
+  showBackupsModal.value = true
+  backupsLoading.value = true
+  backupsList.value = []
+  try {
+    backupsList.value = await brainApi.listMemoryBackups(file.id)
+  } catch (err) {
+    toast.error(humanizeError(err, 'Не удалось загрузить резервные копии.'))
+  } finally {
+    backupsLoading.value = false
+  }
+}
+
+async function restoreBackup(backup: BrainMemoryBackup) {
+  const file = selectedMemory.value
+  if (!file || restoringBackupId.value) return
+  if (!window.confirm('Восстановить эту версию? Текущая версия будет сохранена в резервные копии.')) {
+    return
+  }
+  restoringBackupId.value = backup.id
+  try {
+    const updated = await brainApi.restoreMemoryBackup(file.id, backup.id)
+    memoryFiles.value = await brainApi.listMemory()
+    const fresh = memoryFiles.value.find((m) => m.id === updated.id) ?? updated
+    selectMemoryFile(fresh)
+    showBackupsModal.value = false
+    toast.success('Версия восстановлена')
+  } catch (err) {
+    toast.error(humanizeError(err, 'Не удалось восстановить версию.'))
+  } finally {
+    restoringBackupId.value = null
+  }
+}
+
+function formatSyncTime(iso: string | null | undefined): string {
+  if (!iso) return 'ещё не выполнялась'
+  const dt = new Date(iso)
+  if (Number.isNaN(dt.getTime())) return iso
+  return dt.toLocaleString('ru-RU', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  })
+}
+
+function syncBadgeLabel(status: string | undefined): string {
+  if (status === 'synced') return 'Drive'
+  if (status === 'pending_push') return 'ожидает'
+  if (status === 'conflict') return 'конфликт'
+  return 'локально'
+}
+
 function openMemoryPanel() {
   activePanel.value = 'memory'
   sidebarOpen.value = false
+  void loadSyncStatus()
   if (memoryFiles.value.length === 0) {
     void brainApi.listMemory().then((list) => {
       memoryFiles.value = list
@@ -676,83 +783,156 @@ function openAppNote(noteId: string) {
       </header>
 
       <!-- MEMORY PANEL -->
-      <div v-if="activePanel === 'memory'" class="memory-workspace">
-        <div class="memory-files-col">
-          <div class="memory-files-head">
-            <span>Файлы</span>
-            <button type="button" class="topbar-action-btn" @click="startNewMemoryFile">
-              <Plus :size="13" />
-              <span>Новый</span>
-            </button>
+      <div v-if="activePanel === 'memory'" class="memory-pane">
+        <div class="sync-bar">
+          <div class="sync-bar-info">
+            <Cloud :size="14" class="sync-icon" />
+            <template v-if="syncStatus && !syncStatus.configured">
+              <span class="sync-text sync-text--muted">Google Диск не настроен</span>
+            </template>
+            <template v-else-if="syncStatus">
+              <span
+                class="sync-dot"
+                :class="`sync-dot--${syncStatus.last_status}`"
+              />
+              <span class="sync-text">
+                Последняя синхронизация: <strong>{{ formatSyncTime(syncStatus.last_sync_at) }}</strong>
+              </span>
+              <span
+                v-if="syncStatus.last_status === 'ok' && syncStatus.last_summary"
+                class="sync-counts"
+              >
+                ↓ {{ syncStatus.last_summary.pulled ?? 0 }} · ↑ {{ syncStatus.last_summary.pushed ?? 0 }}
+                <template v-if="syncStatus.last_summary.conflicts">
+                  · ⚠ {{ syncStatus.last_summary.conflicts }}
+                </template>
+              </span>
+              <span
+                v-if="syncStatus.last_error"
+                class="sync-error"
+                :title="syncStatus.last_error"
+              >
+                <AlertTriangle :size="12" />
+                {{ syncStatus.last_error }}
+              </span>
+            </template>
+            <span v-else class="sync-text sync-text--muted">Проверка статуса…</span>
           </div>
           <button
-            v-for="file in memoryFiles"
-            :key="file.id"
             type="button"
-            class="memory-file-item"
-            :class="{ 'memory-file-item--active': !isCreatingMemory && selectedMemoryId === file.id }"
-            @click="selectMemoryFile(file)"
+            class="topbar-action-btn"
+            :disabled="syncingNow || (syncStatus !== null && !syncStatus.configured)"
+            @click="runManualSync"
           >
-            <span class="mf-slug">{{ file.slug }}</span>
-            <span class="mf-title">{{ file.title }}</span>
-            <span v-if="file.is_index" class="mf-badge">index</span>
+            <RefreshCw :size="13" :class="{ 'spin-icon': syncingNow }" />
+            <span>{{ syncingNow ? 'Синхронизация…' : 'Синхронизировать сейчас' }}</span>
           </button>
         </div>
 
-        <div class="memory-editor-col">
-          <div class="mem-form-grid">
+        <div class="memory-workspace">
+          <div class="memory-files-col">
+            <div class="memory-files-head">
+              <span>Файлы</span>
+              <button type="button" class="topbar-action-btn" @click="startNewMemoryFile">
+                <Plus :size="13" />
+                <span>Новый</span>
+              </button>
+            </div>
+            <button
+              v-for="file in memoryFiles"
+              :key="file.id"
+              type="button"
+              class="memory-file-item"
+              :class="{ 'memory-file-item--active': !isCreatingMemory && selectedMemoryId === file.id }"
+              @click="selectMemoryFile(file)"
+            >
+              <span class="mf-slug">{{ file.slug }}</span>
+              <span class="mf-title">{{ file.title }}</span>
+              <div class="mf-badges">
+                <span v-if="file.is_index" class="mf-badge">index</span>
+                <span
+                  class="mf-sync-badge"
+                  :class="`mf-sync-badge--${file.sync_status || 'local'}`"
+                  :title="file.sync_error || undefined"
+                >
+                  {{ syncBadgeLabel(file.sync_status) }}
+                </span>
+              </div>
+            </button>
+          </div>
+
+          <div class="memory-editor-col">
+            <div
+              v-if="selectedMemory?.sync_error"
+              class="mem-conflict-banner"
+            >
+              <AlertTriangle :size="14" />
+              <span>{{ selectedMemory.sync_error }}</span>
+            </div>
+            <div class="mem-form-grid">
+              <label class="mem-field">
+                <span>Путь (slug)</span>
+                <input
+                  v-model="memSlug"
+                  type="text"
+                  :disabled="!isCreatingMemory && Boolean(selectedMemory?.is_index)"
+                  placeholder="topics/my_project.md"
+                />
+              </label>
+              <label class="mem-field">
+                <span>Название</span>
+                <input v-model="memTitle" type="text" placeholder="Краткое название темы" />
+              </label>
+            </div>
             <label class="mem-field">
-              <span>Путь (slug)</span>
+              <span>Описание (для оглавления в index.md)</span>
               <input
-                v-model="memSlug"
+                v-model="memDescription"
                 type="text"
-                :disabled="!isCreatingMemory && Boolean(selectedMemory?.is_index)"
-                placeholder="topics/my_project.md"
+                placeholder="Одно предложение — о чём этот файл"
               />
             </label>
-            <label class="mem-field">
-              <span>Название</span>
-              <input v-model="memTitle" type="text" placeholder="Краткое название темы" />
+            <label class="mem-field mem-field--grow">
+              <span>Содержимое (Markdown)</span>
+              <textarea
+                v-model="memContent"
+                class="mem-textarea"
+                placeholder="Факты, решения, правила и контекст…"
+              />
             </label>
-          </div>
-          <label class="mem-field">
-            <span>Описание (для оглавления в index.md)</span>
-            <input
-              v-model="memDescription"
-              type="text"
-              placeholder="Одно предложение — о чём этот файл"
-            />
-          </label>
-          <label class="mem-field mem-field--grow">
-            <span>Содержимое (Markdown)</span>
-            <textarea
-              v-model="memContent"
-              class="mem-textarea"
-              placeholder="Факты, решения, правила и контекст…"
-            />
-          </label>
 
-          <div class="mem-editor-actions">
-            <button
-              v-if="!isCreatingMemory && selectedMemory && !selectedMemory.is_index"
-              type="button"
-              class="btn-danger-ghost"
-              @click="removeSelectedMemory"
-            >
-              <Trash2 :size="14" />
-              <span>Удалить</span>
-            </button>
-            <span v-else />
-            <button
-              type="button"
-              class="btn-primary"
-              :disabled="savingMemory"
-              @click="saveMemoryEditor"
-            >
-              <Loader2 v-if="savingMemory" :size="14" class="spin-icon" />
-              <Save v-else :size="14" />
-              <span>Сохранить</span>
-            </button>
+            <div class="mem-editor-actions">
+              <div class="mem-actions-left">
+                <button
+                  v-if="!isCreatingMemory && selectedMemory && !selectedMemory.is_index"
+                  type="button"
+                  class="btn-danger-ghost"
+                  @click="removeSelectedMemory"
+                >
+                  <Trash2 :size="14" />
+                  <span>Удалить</span>
+                </button>
+                <button
+                  v-if="!isCreatingMemory && selectedMemory && ((selectedMemory.backup_count ?? 0) > 0 || selectedMemory.sync_status === 'conflict')"
+                  type="button"
+                  class="topbar-action-btn"
+                  @click="openBackupsModal(selectedMemory)"
+                >
+                  <History :size="13" />
+                  <span>Бэкапы ({{ selectedMemory.backup_count ?? 0 }})</span>
+                </button>
+              </div>
+              <button
+                type="button"
+                class="btn-primary"
+                :disabled="savingMemory"
+                @click="saveMemoryEditor"
+              >
+                <Loader2 v-if="savingMemory" :size="14" class="spin-icon" />
+                <Save v-else :size="14" />
+                <span>Сохранить</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -920,6 +1100,45 @@ function openAppNote(noteId: string) {
               <Save :size="14" />
               <span>Сохранить</span>
             </button>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="showBackupsModal" class="modal-backdrop" @click="showBackupsModal = false">
+        <div class="modal-card modal-card--wide" role="dialog" aria-modal="true" @click.stop>
+          <div class="modal-head">
+            <h3>Резервные копии: {{ selectedMemory?.slug }}</h3>
+            <button type="button" class="icon-mini-btn" @click="showBackupsModal = false">
+              <X :size="16" />
+            </button>
+          </div>
+          <div v-if="backupsLoading" class="chat-center-muted">
+            <Loader2 :size="16" class="spin-icon" />
+            <span>Загрузка…</span>
+          </div>
+          <div v-else-if="backupsList.length === 0" class="sidebar-empty">
+            Резервных копий пока нет.
+          </div>
+          <div v-else class="backups-list">
+            <div v-for="b in backupsList" :key="b.id" class="backup-item">
+              <div class="backup-head">
+                <span class="backup-meta">
+                  <strong>{{ b.source === 'drive' ? 'Google Диск' : 'Локальная БД' }}</strong>
+                  · {{ formatSyncTime(b.created_at) }}
+                </span>
+                <button
+                  type="button"
+                  class="topbar-action-btn"
+                  :disabled="restoringBackupId === b.id"
+                  @click="restoreBackup(b)"
+                >
+                  <Loader2 v-if="restoringBackupId === b.id" :size="12" class="spin-icon" />
+                  <RotateCcw v-else :size="12" />
+                  <span>Восстановить</span>
+                </button>
+              </div>
+              <pre class="backup-preview">{{ b.content.slice(0, 600) }}{{ b.content.length > 600 ? '…' : '' }}</pre>
+            </div>
           </div>
         </div>
       </div>
@@ -1438,6 +1657,82 @@ function openAppNote(noteId: string) {
 }
 
 /* MEMORY PANEL */
+.memory-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.sync-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 0.78rem;
+  flex-shrink: 0;
+}
+
+.sync-bar-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--text-secondary);
+}
+
+.sync-icon {
+  color: var(--accent-primary);
+  flex-shrink: 0;
+}
+
+.sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.sync-dot--ok {
+  background: var(--status-success, #22c55e);
+}
+
+.sync-dot--error {
+  background: var(--status-danger);
+}
+
+.sync-dot--running {
+  background: var(--accent-primary);
+}
+
+.sync-text--muted {
+  color: var(--text-muted);
+}
+
+.sync-counts {
+  color: var(--text-muted);
+  font-family: monospace;
+  font-size: 0.74rem;
+}
+
+.sync-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--status-danger);
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .memory-workspace {
   flex: 1;
   min-height: 0;
@@ -1475,7 +1770,7 @@ function openAppNote(noteId: string) {
   background: var(--bg-canvas);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 
 .memory-file-item--active {
@@ -1496,14 +1791,99 @@ function openAppNote(noteId: string) {
   color: var(--text-primary);
 }
 
-.mf-badge {
-  position: absolute;
-  top: 6px;
-  right: 8px;
-  font-size: 0.65rem;
+.mf-badges {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.mf-badge,
+.mf-sync-badge {
+  font-size: 0.62rem;
   font-weight: 700;
-  color: var(--text-muted);
   text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-muted);
+  color: var(--text-muted);
+}
+
+.mf-sync-badge--synced {
+  color: var(--status-success, #16a34a);
+}
+
+.mf-sync-badge--pending_push {
+  color: var(--accent-primary-text);
+}
+
+.mf-sync-badge--conflict {
+  color: var(--status-danger);
+  background: color-mix(in srgb, var(--status-danger) 12%, transparent);
+}
+
+.mem-conflict-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--status-danger) 35%, transparent);
+  background: color-mix(in srgb, var(--status-danger) 10%, transparent);
+  color: var(--status-danger);
+  font-size: 0.8rem;
+}
+
+.mem-actions-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.modal-card--wide {
+  width: min(640px, 100%);
+  max-height: 82vh;
+}
+
+.backups-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  max-height: 60vh;
+}
+
+.backup-item {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.backup-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.backup-meta {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.backup-preview {
+  margin: 0;
+  font-size: 0.75rem;
+  font-family: monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-muted);
+  max-height: 150px;
+  overflow-y: auto;
 }
 
 .memory-editor-col {

@@ -64,8 +64,42 @@ export interface BrainMemoryFile {
   description: string
   content: string
   is_index: boolean
+  drive_file_id?: string | null
+  drive_mime_type?: string | null
+  drive_modified_time?: string | null
+  last_synced_at?: string | null
+  sync_status: string
+  sync_error?: string | null
+  backup_count?: number
   created_at: string
   updated_at: string
+}
+
+export interface BrainMemoryBackup {
+  id: string
+  memory_file_id: string
+  slug: string
+  source: string
+  content: string
+  content_hash: string
+  created_at: string
+}
+
+export interface BrainSyncStatus {
+  configured: boolean
+  auth_mode: string
+  folder_configured: boolean
+  last_sync_at: string | null
+  last_status: string
+  last_error: string | null
+  last_summary: {
+    pulled?: number
+    pushed?: number
+    conflicts?: number
+    unchanged?: number
+    skipped_deletes?: number
+  }
+  interval_sec: number
 }
 
 function getBrainApiBase(): string {
@@ -191,6 +225,22 @@ export const brainApi = {
   },
   deleteMemory(id: string): Promise<{ status: string }> {
     return requestJson(`/memory/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+
+  getSyncStatus(): Promise<BrainSyncStatus> {
+    return requestJson('/memory/sync/status')
+  },
+  syncMemoryNow(): Promise<BrainSyncStatus> {
+    return requestJson('/memory/sync', { method: 'POST' })
+  },
+  listMemoryBackups(fileId: string): Promise<BrainMemoryBackup[]> {
+    return requestJson(`/memory/${encodeURIComponent(fileId)}/backups`)
+  },
+  restoreMemoryBackup(fileId: string, backupId: string): Promise<BrainMemoryFile> {
+    return requestJson(
+      `/memory/${encodeURIComponent(fileId)}/backups/${encodeURIComponent(backupId)}/restore`,
+      { method: 'POST' }
+    )
   },
 
   async synthesizeTts(text: string): Promise<{ blob: Blob; model: string }> {

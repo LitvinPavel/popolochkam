@@ -13,7 +13,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import AuthUser, require_superadmin
 from ..deps import ensure_schema_initialized, get_db
-from ..models import BrainCategory, BrainMemoryFile, BrainMessage, BrainThread
+from ..models import (
+    BrainCategory,
+    BrainMemoryBackup,
+    BrainMemoryFile,
+    BrainMessage,
+    BrainThread,
+)
 from ..services.ai_pipeline import synthesize_speech_with_gemini
 from ..services.brain_service import (
     ensure_index_file,
@@ -22,6 +28,12 @@ from ..services.brain_service import (
     retrieve_relevant_notes,
     select_relevant_chunks,
     sync_index_file,
+)
+from ..services.drive_brain_sync import (
+    compute_content_hash,
+    schedule_debounced_push,
+    serialize_sync_status,
+    sync_user_brain_memory,
 )
 
 router = APIRouter(tags=["brain"])
@@ -115,8 +127,36 @@ class MemoryFileOut(BaseModel):
     description: str
     content: str
     is_index: bool
+    drive_file_id: str | None = None
+    drive_mime_type: str | None = None
+    drive_modified_time: datetime | None = None
+    last_synced_at: datetime | None = None
+    sync_status: str = "local"
+    sync_error: str | None = None
+    backup_count: int = 0
     created_at: datetime
     updated_at: datetime
+
+
+class MemoryBackupOut(BaseModel):
+    id: str
+    memory_file_id: str
+    slug: str
+    source: str
+    content: str
+    content_hash: str
+    created_at: datetime
+
+
+class SyncStatusOut(BaseModel):
+    configured: bool
+    auth_mode: str
+    folder_configured: bool
+    last_sync_at: str | None = None
+    last_status: str
+    last_error: str | None = None
+    last_summary: dict[str, Any]
+    interval_sec: int
 
 
 class TtsRequest(BaseModel):
@@ -141,7 +181,7 @@ def _serialize_message(m: BrainMessage) -> MessageOut:
     )
 
 
-def _serialize_memory(f: BrainMemoryFile) -> MemoryFileOut:
+def _serialize_memory(f: BrainMemoryFile, backup_count: int = 0) -> MemoryFileOut:
     return MemoryFileOut(
         id=str(f.id),
         slug=f.slug,
@@ -149,6 +189,13 @@ def _serialize_memory(f: BrainMemoryFile) -> MemoryFileOut:
         description=f.description or "",
         content=f.content or "",
         is_index=bool(f.is_index),
+        drive_file_id=f.drive_file_id,
+        drive_mime_type=f.drive_mime_type,
+        drive_modified_time=f.drive_modified_time,
+        last_synced_at=f.last_synced_at,
+        sync_status=f.sync_status or "local",
+        sync_error=f.sync_error,
+        backup_count=backup_count,
         created_at=f.created_at,
         updated_at=f.updated_at,
     )
@@ -570,7 +617,36 @@ async def list_memory_files(
         .scalars()
         .all()
     )
-    return [_serialize_memory(f) for f in files]
+    backup_rows = (
+        await db.execute(
+            select(BrainMemoryBackup.memory_file_id, func.count(BrainMemoryBackup.id))
+            .where(BrainMemoryBackup.user_id == uid)
+            .group_by(BrainMemoryBackup.memory_file_id)
+        )
+    ).all()
+    backup_counts = {fid: int(cnt) for fid, cnt in backup_rows}
+    return [_serialize_memory(f, backup_count=backup_counts.get(f.id, 0)) for f in files]
+
+
+@router.get("/memory/sync/status", response_model=SyncStatusOut)
+async def get_memory_sync_status(
+    current_user: AuthUser = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+):
+    await ensure_schema_initialized()
+    uid = current_user.user_id or ""
+    data = await serialize_sync_status(db, uid)
+    await db.commit()
+    return SyncStatusOut(**data)
+
+
+@router.post("/memory/sync", response_model=SyncStatusOut)
+async def trigger_memory_sync(
+    current_user: AuthUser = Depends(require_superadmin),
+):
+    uid = current_user.user_id or ""
+    data = await sync_user_brain_memory(uid)
+    return SyncStatusOut(**data)
 
 
 @router.post("/memory", response_model=MemoryFileOut, status_code=status.HTTP_201_CREATED)
@@ -590,9 +666,12 @@ async def upsert_memory_file(
             index_file.content = payload.content
         if payload.description:
             index_file.description = payload.description.strip()[:320]
+        index_file.sync_status = "pending_push"
+        index_file.sync_error = None
         await sync_index_file(db, uid)
         await db.commit()
         await db.refresh(index_file)
+        schedule_debounced_push(uid)
         return _serialize_memory(index_file)
 
     existing = (
@@ -616,6 +695,8 @@ async def upsert_memory_file(
             existing.title = payload.title.strip()[:160]
         if payload.description.strip():
             existing.description = payload.description.strip()[:320]
+        existing.sync_status = "pending_push"
+        existing.sync_error = None
         target = existing
     else:
         target = BrainMemoryFile(
@@ -625,6 +706,8 @@ async def upsert_memory_file(
             description=payload.description.strip()[:320],
             content=payload.content.strip() + ("\n" if payload.content.strip() else ""),
             is_index=False,
+            sync_status="pending_push",
+            sync_error=None,
         )
         db.add(target)
         await db.flush()
@@ -632,6 +715,7 @@ async def upsert_memory_file(
     await sync_index_file(db, uid)
     await db.commit()
     await db.refresh(target)
+    schedule_debounced_push(uid)
     return _serialize_memory(target)
 
 
@@ -666,11 +750,122 @@ async def update_memory_file(
         target.description = payload.description.strip()[:320]
     if payload.content is not None:
         target.content = payload.content
+    target.sync_status = "pending_push"
+    target.sync_error = None
 
     await sync_index_file(db, uid)
     await db.commit()
     await db.refresh(target)
+    schedule_debounced_push(uid)
     return _serialize_memory(target)
+
+
+@router.get("/memory/{file_id}/backups", response_model=list[MemoryBackupOut])
+async def list_memory_backups(
+    file_id: UUID,
+    current_user: AuthUser = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+):
+    await ensure_schema_initialized()
+    uid = current_user.user_id or ""
+    target = (
+        await db.execute(
+            select(BrainMemoryFile).where(
+                BrainMemoryFile.id == file_id,
+                BrainMemoryFile.user_id == uid,
+            )
+        )
+    ).scalar_one_or_none()
+    if target is None:
+        raise HTTPException(status_code=404, detail="Файл памяти не найден")
+
+    backups = list(
+        (
+            await db.execute(
+                select(BrainMemoryBackup)
+                .where(
+                    BrainMemoryBackup.memory_file_id == file_id,
+                    BrainMemoryBackup.user_id == uid,
+                )
+                .order_by(desc(BrainMemoryBackup.created_at))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return [
+        MemoryBackupOut(
+            id=str(b.id),
+            memory_file_id=str(b.memory_file_id),
+            slug=b.slug,
+            source=b.source,
+            content=b.content,
+            content_hash=b.content_hash,
+            created_at=b.created_at,
+        )
+        for b in backups
+    ]
+
+
+@router.post("/memory/{file_id}/backups/{backup_id}/restore", response_model=MemoryFileOut)
+async def restore_memory_backup(
+    file_id: UUID,
+    backup_id: UUID,
+    current_user: AuthUser = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+):
+    await ensure_schema_initialized()
+    uid = current_user.user_id or ""
+    target = (
+        await db.execute(
+            select(BrainMemoryFile).where(
+                BrainMemoryFile.id == file_id,
+                BrainMemoryFile.user_id == uid,
+            )
+        )
+    ).scalar_one_or_none()
+    if target is None:
+        raise HTTPException(status_code=404, detail="Файл памяти не найден")
+
+    backup = (
+        await db.execute(
+            select(BrainMemoryBackup).where(
+                BrainMemoryBackup.id == backup_id,
+                BrainMemoryBackup.memory_file_id == file_id,
+                BrainMemoryBackup.user_id == uid,
+            )
+        )
+    ).scalar_one_or_none()
+    if backup is None:
+        raise HTTPException(status_code=404, detail="Резервная копия не найдена")
+
+    current_content = target.content or ""
+    db.add(
+        BrainMemoryBackup(
+            memory_file_id=target.id,
+            user_id=uid,
+            slug=target.slug,
+            source="local",
+            content=current_content,
+            content_hash=compute_content_hash(current_content),
+        )
+    )
+    target.content = backup.content
+    target.sync_status = "pending_push"
+    target.sync_error = None
+    await sync_index_file(db, uid)
+    await db.commit()
+    await db.refresh(target)
+    backup_cnt = (
+        await db.execute(
+            select(func.count(BrainMemoryBackup.id)).where(
+                BrainMemoryBackup.memory_file_id == target.id,
+                BrainMemoryBackup.user_id == uid,
+            )
+        )
+    ).scalar_one()
+    schedule_debounced_push(uid)
+    return _serialize_memory(target, backup_count=int(backup_cnt or 0))
 
 
 @router.delete("/memory/{file_id}", status_code=status.HTTP_200_OK)

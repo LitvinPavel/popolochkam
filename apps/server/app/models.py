@@ -180,5 +180,41 @@ class BrainMemoryFile(Base):
     description = Column(String(320), nullable=False, default="", server_default="")
     content = Column(Text, nullable=False, default="", server_default="")
     is_index = Column(Boolean, nullable=False, default=False, server_default="false")
+    drive_file_id = Column(String(128), nullable=True, index=True)
+    drive_mime_type = Column(String(128), nullable=True)
+    drive_modified_time = Column(DateTime(timezone=True), nullable=True)
+    content_hash = Column(String(64), nullable=True)
+    last_synced_at = Column(DateTime(timezone=True), nullable=True)
+    sync_status = Column(String(24), nullable=False, default="local", server_default="local")
+    sync_error = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class BrainMemoryBackup(Base):
+    __tablename__ = "brain_memory_backups"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid())
+    memory_file_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("brain_memory_files.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id = Column(String(64), nullable=False, index=True)
+    slug = Column(String(120), nullable=False)
+    source = Column(String(16), nullable=False, server_default="local")
+    content = Column(Text, nullable=False, default="", server_default="")
+    content_hash = Column(String(64), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class BrainSyncState(Base):
+    __tablename__ = "brain_sync_state"
+
+    user_id = Column(String(64), primary_key=True)
+    last_sync_at = Column(DateTime(timezone=True), nullable=True)
+    last_status = Column(String(24), nullable=False, default="idle", server_default="idle")
+    last_error = Column(Text, nullable=True)
+    last_summary = Column(JSONB, nullable=False, default=dict, server_default="{}")
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
