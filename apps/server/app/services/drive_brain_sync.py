@@ -124,7 +124,7 @@ def _parse_iso_dt(raw: str | None) -> datetime | None:
 def _derive_slug_from_drive_name(name: str, is_gdoc: bool) -> str:
     cleaned = (name or "").strip()
     lower = cleaned.lower()
-    if lower in {"index", "index.md", "index.txt"}:
+    if lower in {"index", "index.md", "index.txt", "_index", "_index.md", "_index.txt"}:
         return "index.md"
     for ext in (".md", ".markdown", ".txt"):
         if lower.endswith(ext):
@@ -666,14 +666,29 @@ async def sync_user_brain_memory(user_id: str) -> dict[str, Any]:
                         content_to_push = existing_local.content or ""
                         if not content_to_push.strip():
                             continue
-                        meta = await _drive_create_file(
-                            client,
-                            headers,
-                            folder_id,
-                            existing_local.slug,
-                            existing_local.description or "",
-                            content_to_push,
-                        )
+                        try:
+                            meta = await _drive_create_file(
+                                client,
+                                headers,
+                                folder_id,
+                                existing_local.slug,
+                                existing_local.description or "",
+                                content_to_push,
+                            )
+                        except httpx.HTTPStatusError as create_exc:
+                            if create_exc.response.status_code == 403 and "storageQuotaExceeded" in create_exc.response.text:
+                                existing_local.sync_status = "error"
+                                existing_local.sync_error = (
+                                    "Service Account не может создавать новые файлы в личной папке Google Диска "
+                                    "(квота 0 байт). Создайте пустой документ в папке на Диске вручную — "
+                                    "дальше он будет обновляться автоматически."
+                                )
+                                logger.warning(
+                                    "Skipped creating Drive file for %s due to Service Account storageQuotaExceeded",
+                                    existing_local.slug,
+                                )
+                                continue
+                            raise
                         existing_local.drive_file_id = str(meta["id"])
                         existing_local.drive_mime_type = str(meta.get("mimeType") or "text/markdown")
                         existing_local.drive_modified_time = _parse_iso_dt(meta.get("modifiedTime"))
