@@ -773,9 +773,19 @@ async def gemini_generate_content_with_meta(
     }
 
     last_exc: Exception | None = None
+    is_sync_mode = os.getenv("AI_SYNC_PROCESS", "true").strip().lower() in {"1", "true", "yes"}
+    bg_timeout_raw = (os.getenv("GEMINI_BG_MODEL_TIMEOUT_SEC") or "90").strip()
+    try:
+        bg_model_timeout = max(20.0, float(bg_timeout_raw))
+    except ValueError:
+        bg_model_timeout = 90.0
+
     for idx, model in enumerate(models_to_try):
         has_fallback = idx < len(models_to_try) - 1
-        attempt_timeout = min(timeout, 20.0) if has_fallback else timeout
+        if has_fallback:
+            attempt_timeout = min(timeout, 20.0) if is_sync_mode else max(timeout, bg_model_timeout)
+        else:
+            attempt_timeout = timeout
         url = f"{api_base}/models/{model}:generateContent"
         try:
             async with httpx.AsyncClient(timeout=attempt_timeout) as client:

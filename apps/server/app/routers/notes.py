@@ -315,6 +315,30 @@ async def transcribe_speech_only(
     return {"text": transcript}
 
 
+async def _bg_retranscribe_note(note_id: UUID, audio_mime: str | None, user_timezone: str | None) -> None:
+    from ..deps import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(Note).where(Note.id == note_id).with_for_update(skip_locked=True)
+        )
+        note = result.scalar_one_or_none()
+        if not note:
+            return
+        if get_ai_provider() == "gemini":
+            await process_audio_note_direct(
+                session,
+                note,
+                audio_mime=audio_mime,
+                allow_merge=True,
+                user_timezone=user_timezone,
+            )
+            return
+        note = await transcribe_note(session, note, audio_mime=audio_mime)
+        if note.status == NoteStatus.transcribed.value:
+            await structure_note(session, note, allow_merge=True, user_timezone=user_timezone)
+
+
 @router.post("/{note_id}/transcribe", response_model=NoteRead)
 async def transcribe_existing_note(
     request: Request,
@@ -348,6 +372,14 @@ async def transcribe_existing_note(
     await db.commit()
     await db.refresh(note)
 
+    if not IS_SYNC_AI:
+        import asyncio
+
+        asyncio.create_task(
+            _bg_retranscribe_note(note.id, audio_mime, request.headers.get("X-Timezone"))
+        )
+        return await _single_note_schema(db, note)
+
     note = await transcribe_note(db, note, audio_bytes=audio_bytes, audio_mime=audio_mime)
     return await _single_note_schema(db, note)
 
@@ -364,10 +396,14 @@ async def structure_existing_note(
     note = await get_accessible_note(db, note_id, current_user.user_id)
     if payload and payload.tags is not None:
         note.tags = [t.strip() for t in payload.tags if t.strip()]
+    note.status = NoteStatus.queued.value if not IS_SYNC_AI else note.status
     note.error_message = None
     note.updated_by = current_user.user_id
     await db.commit()
     await db.refresh(note)
+
+    if not IS_SYNC_AI:
+        return await _single_note_schema(db, note)
 
     note = await structure_note(db, note, allow_merge=True, user_timezone=request.headers.get("X-Timezone"))
     return await _single_note_schema(db, note)

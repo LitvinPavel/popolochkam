@@ -32,7 +32,7 @@ export type NoteProcessingStep = 'transcribing' | 'structuring' | 'appending'
 
 const DEMO_SEED_META_KEY = 'demo_seeded_v1'
 const POLL_INTERVAL_MS = 2500
-const MAX_POLL_ATTEMPTS = 48
+const MAX_POLL_ATTEMPTS = 90
 
 function createUuid(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -240,8 +240,20 @@ export const useNotesStore = defineStore('notes', () => {
           (n) => n.id === updated.id || n.client_id === updated.client_id
         )
         if (idx !== -1) {
+          const prevStatus = notes.value[idx].status
           notes.value[idx] = updated
           changed = true
+          if (
+            (prevStatus === 'queued' || prevStatus === 'transcribed') &&
+            updated.status === 'structured'
+          ) {
+            toast.success(`Заметка готова: ${updated.title || 'без названия'}`)
+          } else if (
+            (prevStatus === 'queued' || prevStatus === 'transcribed') &&
+            updated.status === 'failed'
+          ) {
+            toast.error(updated.error_message || 'Не удалось обработать заметку')
+          }
         }
       } else if (
         res.reason &&
@@ -832,7 +844,10 @@ export const useNotesStore = defineStore('notes', () => {
       notes.value = dedupeNotes([updated, ...remaining])
       await storage.saveCachedNotes(notes.value)
 
-      if (updated.status === 'transcribed' && updated.raw_transcript) {
+      if (updated.status === 'queued') {
+        toast.info('Поставлено в очередь — обработаю в фоне…', 2500)
+        startPollingIfNeeded()
+      } else if (updated.status === 'transcribed' && updated.raw_transcript) {
         toast.info('Аудио расшифровано, пересобираю заметку…', 2000)
         delete processingSteps.value[noteId]
         await structureNote(updated.id)
@@ -908,8 +923,13 @@ export const useNotesStore = defineStore('notes', () => {
       ) {
         void storage.deleteLocalAudio(note.client_id)
       }
-      toast.success('Заметка структурирована')
-      startPollingIfNeeded()
+      if (updated.status === 'queued') {
+        toast.info('Поставлено в очередь — пересоберу в фоне…', 2500)
+        startPollingIfNeeded()
+      } else {
+        toast.success('Заметка структурирована')
+        startPollingIfNeeded()
+      }
     } catch (err) {
       const msg = humanizeError(err, 'Не удалось обработать заметку')
       note.status = 'failed'
