@@ -21,6 +21,7 @@ class User(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid())
     email = Column(String(255), nullable=False, unique=True, index=True)
     password_hash = Column(String(255), nullable=False)
+    role = Column(String(32), nullable=False, default="user", server_default="user")
     token_version = Column(Integer, nullable=False, default=1, server_default="1")
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
@@ -120,5 +121,64 @@ class UserContextItem(Base):
     summary = Column(Text, nullable=False, default="", server_default="")
     keywords = Column(JSONB, nullable=False, default=list, server_default="[]")
     source_note_id = Column(UUID(as_uuid=True), ForeignKey("notes.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class BrainCategory(Base):
+    __tablename__ = "brain_categories"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid())
+    user_id = Column(String(64), nullable=False, index=True)
+    name = Column(String(120), nullable=False)
+    system_prompt = Column(Text, nullable=False, default="", server_default="")
+    sort_order = Column(Integer, nullable=False, default=0, server_default="0")
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class BrainThread(Base):
+    __tablename__ = "brain_threads"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid())
+    user_id = Column(String(64), nullable=False, index=True)
+    category_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("brain_categories.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    title = Column(String(200), nullable=False, server_default="Новый чат")
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class BrainMessage(Base):
+    __tablename__ = "brain_messages"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid())
+    thread_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("brain_threads.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    role = Column(String(16), nullable=False)
+    content = Column(Text, nullable=False)
+    meta_json = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class BrainMemoryFile(Base):
+    __tablename__ = "brain_memory_files"
+    __table_args__ = (UniqueConstraint("user_id", "slug", name="uq_brain_memory_user_slug"),)
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid())
+    user_id = Column(String(64), nullable=False, index=True)
+    slug = Column(String(120), nullable=False)
+    title = Column(String(160), nullable=False)
+    description = Column(String(320), nullable=False, default="", server_default="")
+    content = Column(Text, nullable=False, default="", server_default="")
+    is_index = Column(Boolean, nullable=False, default=False, server_default="false")
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)

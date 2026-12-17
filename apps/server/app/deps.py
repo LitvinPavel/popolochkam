@@ -99,6 +99,9 @@ async def ensure_schema_initialized(force: bool = False) -> None:
                 text("ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1")
             )
             await conn.execute(
+                text("ALTER TABLE users ADD COLUMN IF NOT EXISTS role VARCHAR(32) NOT NULL DEFAULT 'user'")
+            )
+            await conn.execute(
                 text("ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS telegram_chat_id VARCHAR(64)")
             )
             await conn.execute(

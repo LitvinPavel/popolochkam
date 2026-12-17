@@ -1,6 +1,7 @@
 export interface SupabaseUser {
   id: string
   email?: string
+  role?: string
 }
 
 export interface SupabaseSession {
@@ -124,7 +125,8 @@ function normalizeSessionResponse(data: Record<string, unknown>): SupabaseSessio
     expires_at: expiresAt,
     user: {
       id: typeof rawUser.id === 'string' ? rawUser.id : '',
-      email: typeof rawUser.email === 'string' ? rawUser.email : undefined
+      email: typeof rawUser.email === 'string' ? rawUser.email : undefined,
+      role: typeof rawUser.role === 'string' ? rawUser.role : undefined
     }
   }
 }
@@ -247,7 +249,8 @@ export async function consumeSessionFromUrlHash(): Promise<SupabaseSession | nul
       const u = (await resp.json()) as Record<string, unknown>
       user = {
         id: typeof u.id === 'string' ? u.id : '',
-        email: typeof u.email === 'string' ? u.email : undefined
+        email: typeof u.email === 'string' ? u.email : undefined,
+        role: typeof u.role === 'string' ? u.role : undefined
       }
     }
   } catch {

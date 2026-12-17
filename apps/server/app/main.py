@@ -9,9 +9,9 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
-from .auth import get_current_user
+from .auth import get_current_user, require_superadmin
 from .deps import ensure_schema_initialized, get_db
-from .routers import auth_proxy, faq, integrations, notes, profile, spaces
+from .routers import auth_proxy, brain, faq, integrations, notes, profile, spaces
 from .worker import launch_worker
 
 logger = logging.getLogger(__name__)
@@ -78,6 +78,11 @@ app.include_router(
     spaces.router,
     prefix="/api/v1/spaces",
     dependencies=[Depends(get_current_user)],
+)
+app.include_router(
+    brain.router,
+    prefix="/api/v1/brain",
+    dependencies=[Depends(require_superadmin)],
 )
 
 

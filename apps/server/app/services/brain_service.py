@@ -1,0 +1,294 @@
+"""Second Brain service: two-tier memory (index.md + topic chunks), notes retrieval, and chat."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import desc, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..models import BrainMemoryFile, Note
+from .ai_pipeline import gemini_generate_content_with_meta
+from .rag_service import tokenize
+
+logger = logging.getLogger(__name__)
+
+INDEX_SLUG = "index.md"
+AUTO_INDEX_START = "<!-- AUTO_INDEX_START -->"
+AUTO_INDEX_END = "<!-- AUTO_INDEX_END -->"
+
+DEFAULT_INDEX_CONTENT = (
+    "# Карта знаний (index.md)\n\n"
+    "Этот файл всегда передаётся ассистенту в каждом чате. "
+    "Запишите сюда общие правила общения, главные цели и стиль ответов.\n\n"
+    f"{AUTO_INDEX_START}\n"
+    "## Файлы памяти\n"
+    "_Пока нет тематических файлов памяти._\n"
+    f"{AUTO_INDEX_END}\n"
+)
+
+_MEMORY_SUGGESTION_RE = re.compile(
+    r"```memory_suggestion\s*(\{[\s\S]*?\})\s*```",
+    flags=re.IGNORECASE,
+)
+
+
+def normalize_memory_slug(raw_slug: str) -> str:
+    cleaned = (raw_slug or "").strip().lower().replace("\\", "/")
+    cleaned = re.sub(r"\s+", "_", cleaned)
+    cleaned = re.sub(r"[^a-z0-9а-яё/_.-]+", "", cleaned)
+    cleaned = cleaned.strip("/.")
+    if not cleaned:
+        cleaned = "topics/note.md"
+    if not cleaned.endswith(".md"):
+        cleaned = f"{cleaned}.md"
+    return cleaned[:120]
+
+
+def _render_auto_index_block(chunks: list[BrainMemoryFile]) -> str:
+    lines = [AUTO_INDEX_START, "## Файлы памяти"]
+    if not chunks:
+        lines.append("_Пока нет тематических файлов памяти._")
+    else:
+        for ch in sorted(chunks, key=lambda c: c.slug):
+            desc_text = (ch.description or "").strip()
+            suffix = f" — {desc_text}" if desc_text else ""
+            lines.append(f"- `{ch.slug}` ({ch.title}){suffix}")
+    lines.append(AUTO_INDEX_END)
+    return "\n".join(lines)
+
+
+def _merge_index_content(current_content: str, chunks: list[BrainMemoryFile]) -> str:
+    block = _render_auto_index_block(chunks)
+    text = (current_content or "").strip()
+    if not text:
+        return DEFAULT_INDEX_CONTENT.replace(
+            f"{AUTO_INDEX_START}\n## Файлы памяти\n_Пока нет тематических файлов памяти._\n{AUTO_INDEX_END}",
+            block,
+        )
+    if AUTO_INDEX_START in text and AUTO_INDEX_END in text:
+        pattern = re.compile(
+            re.escape(AUTO_INDEX_START) + r"[\s\S]*?" + re.escape(AUTO_INDEX_END)
+        )
+        return pattern.sub(block, text, count=1)
+    return f"{text}\n\n{block}\n"
+
+
+async def ensure_index_file(db: AsyncSession, user_id: str) -> BrainMemoryFile:
+    stmt = select(BrainMemoryFile).where(
+        BrainMemoryFile.user_id == user_id,
+        BrainMemoryFile.is_index.is_(True),
+    )
+    index_file = (await db.execute(stmt)).scalar_one_or_none()
+    if index_file is None:
+        index_file = BrainMemoryFile(
+            user_id=user_id,
+            slug=INDEX_SLUG,
+            title="Карта знаний (index.md)",
+            description="Главные правила и оглавление всех тематических файлов памяти",
+            content=DEFAULT_INDEX_CONTENT,
+            is_index=True,
+        )
+        db.add(index_file)
+        await db.flush()
+    return index_file
+
+
+async def sync_index_file(db: AsyncSession, user_id: str) -> BrainMemoryFile:
+    index_file = await ensure_index_file(db, user_id)
+    chunks = list(
+        (
+            await db.execute(
+                select(BrainMemoryFile).where(
+                    BrainMemoryFile.user_id == user_id,
+                    BrainMemoryFile.is_index.is_(False),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    index_file.content = _merge_index_content(index_file.content, chunks)
+    await db.flush()
+    return index_file
+
+
+def select_relevant_chunks(
+    query: str,
+    chunks: list[BrainMemoryFile],
+    top_k: int = 4,
+) -> list[BrainMemoryFile]:
+    query_tokens = set(tokenize(query))
+    if not query_tokens or not chunks:
+        return []
+
+    scored: list[tuple[float, BrainMemoryFile]] = []
+    for chunk in chunks:
+        hay_title = f"{chunk.slug} {chunk.title} {chunk.description}"
+        title_tokens = set(tokenize(hay_title))
+        body_tokens = set(tokenize(chunk.content[:4000]))
+        score = 0.0
+        for qt in query_tokens:
+            if qt in title_tokens:
+                score += 3.0
+            elif any(len(qt) >= 4 and len(t) >= 4 and (t.startswith(qt[:4]) or qt.startswith(t[:4])) for t in title_tokens):
+                score += 1.5
+            if qt in body_tokens:
+                score += 1.0
+            elif any(len(qt) >= 4 and len(t) >= 4 and (t.startswith(qt[:4]) or qt.startswith(t[:4])) for t in body_tokens):
+                score += 0.5
+        if score > 0:
+            scored.append((score, chunk))
+
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [item[1] for item in scored[:top_k]]
+
+
+async def retrieve_relevant_notes(
+    db: AsyncSession,
+    user_id: str,
+    query: str,
+    top_k: int = 5,
+) -> list[dict[str, Any]]:
+    query_tokens = set(tokenize(query))
+    if not query_tokens:
+        return []
+
+    stmt = (
+        select(Note)
+        .where(
+            Note.space_id.is_(None),
+            or_(Note.created_by == user_id, Note.user_id == user_id),
+        )
+        .order_by(desc(Note.recorded_at))
+        .limit(80)
+    )
+    notes = list((await db.execute(stmt)).scalars().all())
+    scored: list[tuple[float, Note]] = []
+    for n in notes:
+        tags_text = " ".join(str(t) for t in (n.tags or []) if t)
+        actions_text = " ".join(
+            str(a.get("text") or "") for a in (n.action_items or []) if isinstance(a, dict)
+        )
+        hay = f"{n.title or ''} {tags_text} {n.summary or ''} {actions_text}"
+        tokens = set(tokenize(hay))
+        overlap = sum(
+            1.0
+            if qt in tokens
+            else (0.5 if any(len(qt) >= 4 and len(t) >= 4 and (t.startswith(qt[:4]) or qt.startswith(t[:4])) for t in tokens) else 0.0)
+            for qt in query_tokens
+        )
+        if overlap > 0:
+            scored.append((overlap, n))
+
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    results: list[dict[str, Any]] = []
+    for _score, n in scored[:top_k]:
+        snippet = (n.summary or "").strip()
+        if not snippet and isinstance(n.action_items, list) and n.action_items:
+            first_items = [str(a.get("text") or "").strip() for a in n.action_items[:3] if isinstance(a, dict)]
+            snippet = "; ".join(i for i in first_items if i)
+        results.append(
+            {
+                "id": str(n.id),
+                "title": n.title or "Заметка",
+                "tags": list(n.tags or []),
+                "snippet": snippet[:240],
+                "kind": n.kind,
+            }
+        )
+    return results
+
+
+def parse_memory_suggestions(raw_text: str) -> tuple[str, list[dict[str, str]]]:
+    suggestions: list[dict[str, str]] = []
+
+    def _replace(match: re.Match[str]) -> str:
+        raw_json = match.group(1)
+        try:
+            data = json.loads(raw_json)
+            if isinstance(data, dict):
+                slug = normalize_memory_slug(str(data.get("slug") or ""))
+                title = str(data.get("title") or slug).strip()[:160]
+                description = str(data.get("description") or "").strip()[:320]
+                content_append = str(data.get("content_append") or data.get("content") or "").strip()
+                if content_append:
+                    suggestions.append(
+                        {
+                            "slug": slug,
+                            "title": title,
+                            "description": description,
+                            "content_append": content_append[:2000],
+                        }
+                    )
+        except Exception:
+            pass
+        return ""
+
+    cleaned = _MEMORY_SUGGESTION_RE.sub(_replace, raw_text).strip()
+    return cleaned, suggestions[:2]
+
+
+async def generate_brain_reply(
+    *,
+    index_content: str,
+    relevant_chunks: list[BrainMemoryFile],
+    relevant_notes: list[dict[str, Any]],
+    category_name: str,
+    category_prompt: str,
+    history: list[dict[str, str]],
+    user_message: str,
+) -> tuple[str, list[dict[str, str]], str]:
+    system_parts = [
+        "Ты — личный AI-ассистент и Second Brain владельца приложения «По полочкам».",
+        "У тебя нет ограничений только рамками приложения: помогай с любыми темами — код, проекты, планы, быт, идеи, обучение, тексты.",
+        "Отвечай по-русски, структурированно, конкретно и без воды. Можно использовать Markdown.",
+    ]
+    if category_prompt.strip():
+        system_parts.append(
+            f"[CATEGORY_CONTEXT: {category_name}]\n{category_prompt.strip()}"
+        )
+    if index_content.strip():
+        system_parts.append(f"[MEMORY_INDEX: index.md]\n{index_content.strip()[:6000]}")
+    if relevant_chunks:
+        chunk_blocks = [
+            f"### {ch.slug} — {ch.title}\n{ch.content.strip()[:3500]}"
+            for ch in relevant_chunks
+        ]
+        system_parts.append("[RELEVANT_MEMORY_CHUNKS]\n" + "\n\n".join(chunk_blocks))
+    if relevant_notes:
+        note_lines = [
+            f"- {n['title']} [{', '.join(n['tags'])}]: {n['snippet']}"
+            for n in relevant_notes
+        ]
+        system_parts.append("[RELEVANT_APP_NOTES]\n" + "\n".join(note_lines))
+
+    system_parts.append(
+        "[MEMORY_UPDATE_PROTOCOL]\n"
+        "Если пользователь явно сообщил устойчивый факт, решение, предпочтение или важное обновление по проекту, "
+        "которое стоит сохранить в долгосрочную память между чатами, добавь В САМЫЙ КОНЕЦ ответа ровно один блок:\n"
+        "```memory_suggestion\n"
+        '{"slug":"topics/short_name.md","title":"Название файла","description":"Кратко о чём файл","content_append":"- Короткий факт для сохранения"}\n'
+        "```\n"
+        "Не добавляй этот блок на обычные вопросы без новых устойчивых фактов."
+    )
+
+    contents: list[dict[str, Any]] = []
+    for msg in history[-16:]:
+        role = "model" if msg["role"] == "assistant" else "user"
+        contents.append({"role": role, "parts": [{"text": msg["content"]}]})
+    contents.append({"role": "user", "parts": [{"text": user_message}]})
+
+    raw_reply, used_model = await gemini_generate_content_with_meta(
+        contents,
+        system_prompt="\n\n".join(system_parts),
+        max_output_tokens=2048,
+        temperature=0.4,
+        timeout=60.0,
+    )
+    cleaned_reply, suggestions = parse_memory_suggestions(raw_reply)
+    return cleaned_reply or raw_reply, suggestions, used_model

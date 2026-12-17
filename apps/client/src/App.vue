@@ -195,7 +195,10 @@ async function handleLogout() {
     class="app-shell"
     :class="{
       'app-shell--chat-lock':
-        route.path === '/settings/faq' || route.path === '/welcome' || route.path === '/assistant',
+        route.path === '/settings/faq' ||
+        route.path === '/welcome' ||
+        route.path === '/assistant' ||
+        route.path === '/brain',
       'app-shell--no-nav': route.path === '/welcome' || route.path === '/login'
     }"
   >

@@ -24,7 +24,12 @@ SBER_OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
 YANDEX_STT_URL = "https://stt.api.cloud.yandex.net/speech/v1/stt:recognize"
 GIGACHAT_CHAT_URL = "https://api.giga.chat/v1/chat/completions"
 DEFAULT_GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
-DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-3.8-flash"
+DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-tts"
+DEFAULT_GEMINI_TTS_FALLBACK_MODEL = "gemini-3.8-flash-lite-tts"
+DEFAULT_GEMINI_TTS_VOICE = "Kore"
+_GEMINI_FALLBACK_STATUS_CODES = {404, 429, 500, 502, 503, 504}
 
 DEFAULT_GIGACHAT_MODEL = "GigaChat-3-Ultra"
 DEFAULT_GIGACHAT_SCOPE = "GIGACHAT_API_PERS"
@@ -679,15 +684,20 @@ def get_ai_provider() -> str:
     return "gigachat"
 
 
-def _get_gemini_config() -> tuple[str, str, str]:
+def _get_gemini_config() -> tuple[str, str, str, str]:
     api_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
     if not api_key:
         raise RuntimeError(
             "Не задан ключ Gemini: установите переменную окружения GEMINI_API_KEY"
         )
     model = (os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
-    api_base = (os.getenv("GEMINI_API_BASE") or DEFAULT_GEMINI_API_BASE).strip().rstrip("/") or DEFAULT_GEMINI_API_BASE
-    return api_key, model, api_base
+    fallback_model = (
+        os.getenv("GEMINI_FALLBACK_MODEL") or DEFAULT_GEMINI_FALLBACK_MODEL
+    ).strip() or DEFAULT_GEMINI_FALLBACK_MODEL
+    api_base = (
+        os.getenv("GEMINI_API_BASE") or DEFAULT_GEMINI_API_BASE
+    ).strip().rstrip("/") or DEFAULT_GEMINI_API_BASE
+    return api_key, model, fallback_model, api_base
 
 
 def _normalize_gemini_audio_mime(filename: str | None, content_type: str | None) -> str:
@@ -701,21 +711,35 @@ def _normalize_gemini_audio_mime(filename: str | None, content_type: str | None)
     return mime
 
 
-async def _gemini_generate_content(
+def _should_fallback_gemini(exc: Exception) -> bool:
+    if isinstance(exc, (httpx.TimeoutException, httpx.ConnectError, httpx.ReadTimeout)):
+        return True
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in _GEMINI_FALLBACK_STATUS_CODES
+    return False
+
+
+async def gemini_generate_content_with_meta(
     contents: list[dict[str, Any]],
     *,
     system_prompt: str | None = None,
     response_mime_type: str | None = None,
     max_output_tokens: int = 1024,
+    temperature: float | None = None,
     timeout: float = 45.0,
-) -> str:
-    api_key, model, api_base = _get_gemini_config()
-    url = f"{api_base}/models/{model}:generateContent"
+) -> tuple[str, str]:
+    api_key, primary_model, fallback_model, api_base = _get_gemini_config()
+    models_to_try = [primary_model]
+    if fallback_model and fallback_model != primary_model:
+        models_to_try.append(fallback_model)
+
     generation_config: dict[str, Any] = {
         "maxOutputTokens": max_output_tokens,
     }
     if response_mime_type:
         generation_config["responseMimeType"] = response_mime_type
+    if temperature is not None:
+        generation_config["temperature"] = temperature
 
     payload: dict[str, Any] = {
         "contents": contents,
@@ -728,19 +752,201 @@ async def _gemini_generate_content(
         "x-goog-api-key": api_key,
         "Content-Type": "application/json",
     }
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        response = await client.post(url, headers=headers, json=payload)
-        response.raise_for_status()
-        body = response.json()
 
-    candidates = body.get("candidates") or []
-    if not candidates:
-        raise ValueError(f"Gemini returned no candidates: {body}")
-    parts = ((candidates[0].get("content") or {}).get("parts")) or []
-    text = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
-    if not text:
-        raise ValueError("Gemini returned empty content")
+    last_exc: Exception | None = None
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        for idx, model in enumerate(models_to_try):
+            url = f"{api_base}/models/{model}:generateContent"
+            try:
+                response = await client.post(url, headers=headers, json=payload)
+                response.raise_for_status()
+                body = response.json()
+                candidates = body.get("candidates") or []
+                if not candidates:
+                    raise ValueError(f"Gemini ({model}) returned no candidates: {body}")
+                parts = ((candidates[0].get("content") or {}).get("parts")) or []
+                text = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
+                if not text:
+                    raise ValueError(f"Gemini ({model}) returned empty content")
+                return text, model
+            except Exception as exc:
+                last_exc = exc
+                has_fallback = idx < len(models_to_try) - 1
+                if has_fallback and _should_fallback_gemini(exc):
+                    logger.warning(
+                        "Gemini model %s failed (%s); falling back to %s",
+                        model,
+                        exc,
+                        models_to_try[idx + 1],
+                    )
+                    continue
+                raise
+
+    assert last_exc is not None
+    raise last_exc
+
+
+async def _gemini_generate_content(
+    contents: list[dict[str, Any]],
+    *,
+    system_prompt: str | None = None,
+    response_mime_type: str | None = None,
+    max_output_tokens: int = 1024,
+    temperature: float | None = None,
+    timeout: float = 45.0,
+) -> str:
+    text, _used_model = await gemini_generate_content_with_meta(
+        contents,
+        system_prompt=system_prompt,
+        response_mime_type=response_mime_type,
+        max_output_tokens=max_output_tokens,
+        temperature=temperature,
+        timeout=timeout,
+    )
     return text
+
+
+def clean_text_for_tts(text: str, max_chars: int = 3500) -> str:
+    """Strip Markdown syntax, code blocks, and URLs so TTS sounds natural."""
+    cleaned = text or ""
+    cleaned = re.sub(r"```[\s\S]*?```", " ", cleaned)
+    cleaned = re.sub(r"`([^`]+)`", r"\1", cleaned)
+    cleaned = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"\1", cleaned)
+    cleaned = re.sub(r"https?://\S+", "", cleaned)
+    cleaned = re.sub(r"!\[[^\]]*\]\([^)]+\)", "", cleaned)
+    cleaned = re.sub(r"(?m)^\s{0,3}(?:#{1,6}|>|[-*+•]|---+|___+|\*\*\*+)\s*", "", cleaned)
+    cleaned = re.sub(r"\*\*([^*]+)\*\*", r"\1", cleaned)
+    cleaned = re.sub(r"__([^_]+)__", r"\1", cleaned)
+    cleaned = re.sub(r"\*([^*]+)\*", r"\1", cleaned)
+    cleaned = re.sub(r"_([^_]+)_", r"\1", cleaned)
+    cleaned = re.sub(r"~~([^~]+)~~", r"\1", cleaned)
+    cleaned = re.sub(r"[*#`~|]", "", cleaned)
+    cleaned = re.sub(r"\n{2,}", ". ", cleaned)
+    cleaned = re.sub(r"\n", " ", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    if len(cleaned) > max_chars:
+        cutoff = cleaned[:max_chars].rfind(".")
+        if cutoff > max_chars // 2:
+            cleaned = cleaned[: cutoff + 1]
+        else:
+            cleaned = cleaned[:max_chars].rstrip() + "…"
+    return cleaned
+
+
+def _wrap_pcm_as_wav(pcm_bytes: bytes, sample_rate: int = 24000, channels: int = 1, sampwidth: int = 2) -> bytes:
+    import io
+    import wave
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(channels)
+        wf.setsampwidth(sampwidth)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm_bytes)
+    return buf.getvalue()
+
+
+async def synthesize_speech_with_gemini(
+    text: str,
+    *,
+    voice_name: str | None = None,
+    style: str = "",
+    timeout: float = 45.0,
+) -> tuple[bytes, str, str]:
+    """Synthesize speech using Gemini 3.8 Flash TTS with fallback to Flash-Lite TTS.
+
+    Returns (audio_bytes, mime_type, used_model).
+    """
+    cleaned = clean_text_for_tts(text)
+    if not cleaned:
+        raise ValueError("Нет текста для озвучки после очистки разметки")
+
+    api_key, _m, _fm, api_base = _get_gemini_config()
+    primary_tts = (os.getenv("GEMINI_TTS_MODEL") or DEFAULT_GEMINI_TTS_MODEL).strip() or DEFAULT_GEMINI_TTS_MODEL
+    fallback_tts = (
+        os.getenv("GEMINI_TTS_FALLBACK_MODEL") or DEFAULT_GEMINI_TTS_FALLBACK_MODEL
+    ).strip() or DEFAULT_GEMINI_TTS_FALLBACK_MODEL
+    resolved_voice = (
+        voice_name or os.getenv("GEMINI_TTS_VOICE") or DEFAULT_GEMINI_TTS_VOICE
+    ).strip() or DEFAULT_GEMINI_TTS_VOICE
+
+    models_to_try = [primary_tts]
+    if fallback_tts and fallback_tts != primary_tts:
+        models_to_try.append(fallback_tts)
+
+    part: dict[str, Any] = {"text": cleaned}
+    if style.strip():
+        part["speech_metadata"] = {"style": style.strip()}
+
+    payload: dict[str, Any] = {
+        "contents": [{"role": "user", "parts": [part]}],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {
+                "voiceConfig": {
+                    "prebuiltVoiceConfig": {
+                        "voiceName": resolved_voice,
+                    }
+                }
+            },
+        },
+    }
+    headers = {
+        "x-goog-api-key": api_key,
+        "Content-Type": "application/json",
+    }
+
+    last_exc: Exception | None = None
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        for idx, model in enumerate(models_to_try):
+            url = f"{api_base}/models/{model}:generateContent"
+            try:
+                response = await client.post(url, headers=headers, json=payload)
+                response.raise_for_status()
+                body = response.json()
+                candidates = body.get("candidates") or []
+                if not candidates:
+                    raise ValueError(f"Gemini TTS ({model}) returned no candidates")
+                parts = ((candidates[0].get("content") or {}).get("parts")) or []
+                inline_data = None
+                for p in parts:
+                    if not isinstance(p, dict):
+                        continue
+                    candidate_inline = p.get("inlineData") or p.get("inline_data")
+                    if isinstance(candidate_inline, dict) and candidate_inline.get("data"):
+                        inline_data = candidate_inline
+                        break
+                if not inline_data:
+                    raise ValueError(f"Gemini TTS ({model}) returned no audio data")
+
+                raw_b64 = str(inline_data["data"])
+                audio_bytes = base64.b64decode(raw_b64)
+                mime_type = str(
+                    inline_data.get("mimeType") or inline_data.get("mime_type") or "audio/wav"
+                ).lower()
+                if "l16" in mime_type or "pcm" in mime_type:
+                    rate_match = re.search(r"rate=(\d+)", mime_type)
+                    sample_rate = int(rate_match.group(1)) if rate_match else 24000
+                    audio_bytes = _wrap_pcm_as_wav(audio_bytes, sample_rate=sample_rate)
+                    mime_type = "audio/wav"
+                elif not mime_type.startswith("audio/"):
+                    mime_type = "audio/wav"
+                return audio_bytes, mime_type, model
+            except Exception as exc:
+                last_exc = exc
+                has_fallback = idx < len(models_to_try) - 1
+                if has_fallback and _should_fallback_gemini(exc):
+                    logger.warning(
+                        "Gemini TTS model %s failed (%s); falling back to %s",
+                        model,
+                        exc,
+                        models_to_try[idx + 1],
+                    )
+                    continue
+                raise
+
+    assert last_exc is not None
+    raise last_exc
 
 
 async def _transcribe_with_gemini(

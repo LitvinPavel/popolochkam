@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ChevronRight, HelpCircle, Link2, Smartphone, Sparkles, User, Users, X } from 'lucide-vue-next'
+import { Brain, ChevronRight, HelpCircle, Link2, Smartphone, Sparkles, User, Users, X } from 'lucide-vue-next'
 import { useSettingsDrawer } from '@/composables/useSettingsDrawer'
 import { useAuthStore } from '@/stores/authStore'
 
@@ -11,6 +11,14 @@ const authStore = useAuthStore()
 const { isOpen, close } = useSettingsDrawer()
 
 const items = computed(() => [
+  {
+    section: 'brain',
+    to: '/brain',
+    label: 'Second Brain',
+    description: 'Личный AI-чат, категории, память и озвучка',
+    icon: Brain,
+    visible: authStore.isSuperadmin
+  },
   {
     section: 'profile',
     to: '/settings/profile',

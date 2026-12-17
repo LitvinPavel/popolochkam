@@ -32,7 +32,22 @@ REFRESH_TOKEN_TTL_SEC = 60 * 60 * 24 * 30  # 30 days
 class AuthUser:
     user_id: str | None
     email: str | None = None
+    role: str = "user"
     is_legacy_token: bool = False
+
+
+def get_superadmin_emails() -> set[str]:
+    raw = (os.getenv("SUPERADMIN_EMAILS") or "").strip()
+    return {item.strip().lower() for item in raw.split(",") if item.strip()}
+
+
+def resolve_user_role(email: str | None, db_role: str | None = None) -> str:
+    if (db_role or "").strip().lower() == "superadmin":
+        return "superadmin"
+    normalized_email = (email or "").strip().lower()
+    if normalized_email and normalized_email in get_superadmin_emails():
+        return "superadmin"
+    return "user"
 
 
 def _get_static_api_token() -> str:
@@ -83,6 +98,7 @@ def create_jwt_token(
     user_id: str,
     email: str,
     *,
+    role: str = "user",
     token_type: str = "access",
     ttl_sec: int = ACCESS_TOKEN_TTL_SEC,
     token_version: int = 1,
@@ -95,6 +111,7 @@ def create_jwt_token(
             {
                 "sub": user_id,
                 "email": email,
+                "role": role,
                 "type": token_type,
                 "ver": token_version,
                 "iat": now,
@@ -154,7 +171,7 @@ async def get_current_user(
     static_token = _get_static_api_token()
     if static_token and token == static_token:
         owner_id = (os.getenv("DEFAULT_USER_ID") or "").strip() or None
-        return AuthUser(user_id=owner_id, is_legacy_token=True)
+        return AuthUser(user_id=owner_id, role="user", is_legacy_token=True)
 
     payload = decode_jwt_token(token, expected_type="access")
     user_id = str(payload.get("sub") or "").strip()
@@ -166,18 +183,34 @@ async def get_current_user(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid user ID in token") from exc
 
-    db_token_version = (
-        await db.execute(select(User.token_version).where(User.id == user_uuid))
-    ).scalar_one_or_none()
-    if db_token_version is None:
+    row = (
+        await db.execute(
+            select(User.token_version, User.role, User.email).where(User.id == user_uuid)
+        )
+    ).one_or_none()
+    if row is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account no longer exists")
 
+    db_token_version, db_role, db_email = row
     token_ver = int(payload.get("ver") or 1)
     if token_ver != int(db_token_version or 1):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has been revoked")
 
+    effective_email = db_email or payload.get("email")
     return AuthUser(
         user_id=user_id,
-        email=payload.get("email"),
+        email=effective_email,
+        role=resolve_user_role(effective_email, db_role),
         is_legacy_token=False,
     )
+
+
+async def require_superadmin(
+    current_user: AuthUser = Depends(get_current_user),
+) -> AuthUser:
+    if current_user.is_legacy_token or not current_user.user_id or current_user.role != "superadmin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Доступ разрешён только для роли superadmin",
+        )
+    return current_user

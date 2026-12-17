@@ -1,0 +1,211 @@
+import { useAuthStore } from '@/stores/authStore'
+
+export interface BrainCategory {
+  id: string
+  name: string
+  system_prompt: string
+  sort_order: number
+  thread_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface BrainThread {
+  id: string
+  category_id: string
+  title: string
+  message_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface BrainMemorySuggestion {
+  slug: string
+  title: string
+  description: string
+  content_append: string
+}
+
+export interface BrainNoteRef {
+  id: string
+  title: string
+  tags: string[]
+  snippet: string
+  kind?: string
+}
+
+export interface BrainMessage {
+  id: string
+  thread_id: string
+  role: 'user' | 'assistant'
+  content: string
+  meta: {
+    model?: string
+    memory_suggestions?: BrainMemorySuggestion[]
+    used_memory_slugs?: string[]
+    used_notes?: BrainNoteRef[]
+  }
+  created_at: string
+}
+
+export interface BrainChatTurnResponse {
+  user_message: BrainMessage
+  assistant_message: BrainMessage
+  thread_title: string
+  used_memory_slugs: string[]
+  used_notes: BrainNoteRef[]
+  used_model: string
+}
+
+export interface BrainMemoryFile {
+  id: string
+  slug: string
+  title: string
+  description: string
+  content: string
+  is_index: boolean
+  created_at: string
+  updated_at: string
+}
+
+function getBrainApiBase(): string {
+  const configured = (
+    import.meta.env.VITE_API_BASE_URL || (import.meta.env.PROD ? '/api' : '')
+  )
+    .trim()
+    .replace(/\/+$/, '')
+  if (!configured) {
+    throw new Error('API-сервер не настроен')
+  }
+  if (configured.endsWith('/api/v1')) {
+    return `${configured}/brain`
+  }
+  if (configured === '/api' || configured.endsWith('/api')) {
+    return `${configured}/v1/brain`
+  }
+  return `${configured}/api/v1/brain`
+}
+
+async function authHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
+  const authStore = useAuthStore()
+  const token = await authStore.getValidAccessToken()
+  return {
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...extra
+  }
+}
+
+async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = await authHeaders({
+    'Content-Type': 'application/json',
+    ...((init.headers as Record<string, string>) || {})
+  })
+  const resp = await fetch(`${getBrainApiBase()}${path}`, {
+    ...init,
+    headers
+  })
+  if (!resp.ok) {
+    const body = (await resp.json().catch(() => ({}))) as { detail?: string }
+    throw new Error(body.detail || `Ошибка сервера (${resp.status})`)
+  }
+  return (await resp.json()) as T
+}
+
+export const brainApi = {
+  listCategories(): Promise<BrainCategory[]> {
+    return requestJson('/categories')
+  },
+  createCategory(name: string, system_prompt = ''): Promise<BrainCategory> {
+    return requestJson('/categories', {
+      method: 'POST',
+      body: JSON.stringify({ name, system_prompt })
+    })
+  },
+  updateCategory(id: string, patch: { name?: string; system_prompt?: string }): Promise<BrainCategory> {
+    return requestJson(`/categories/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch)
+    })
+  },
+  deleteCategory(id: string): Promise<{ status: string }> {
+    return requestJson(`/categories/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+
+  listThreads(categoryId?: string): Promise<BrainThread[]> {
+    const qs = categoryId ? `?category_id=${encodeURIComponent(categoryId)}` : ''
+    return requestJson(`/threads${qs}`)
+  },
+  createThread(category_id: string, title = 'Новый чат'): Promise<BrainThread> {
+    return requestJson('/threads', {
+      method: 'POST',
+      body: JSON.stringify({ category_id, title })
+    })
+  },
+  updateThread(id: string, title: string): Promise<BrainThread> {
+    return requestJson(`/threads/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title })
+    })
+  },
+  deleteThread(id: string): Promise<{ status: string }> {
+    return requestJson(`/threads/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+
+  listMessages(threadId: string): Promise<BrainMessage[]> {
+    return requestJson(`/threads/${encodeURIComponent(threadId)}/messages`)
+  },
+  sendMessage(
+    threadId: string,
+    content: string,
+    use_notes_context = true
+  ): Promise<BrainChatTurnResponse> {
+    return requestJson(`/threads/${encodeURIComponent(threadId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ content, use_notes_context })
+    })
+  },
+
+  listMemory(): Promise<BrainMemoryFile[]> {
+    return requestJson('/memory')
+  },
+  upsertMemory(payload: {
+    slug: string
+    title: string
+    description?: string
+    content: string
+    append?: boolean
+  }): Promise<BrainMemoryFile> {
+    return requestJson('/memory', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    })
+  },
+  updateMemory(
+    id: string,
+    patch: { slug?: string; title?: string; description?: string; content?: string }
+  ): Promise<BrainMemoryFile> {
+    return requestJson(`/memory/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(patch)
+    })
+  },
+  deleteMemory(id: string): Promise<{ status: string }> {
+    return requestJson(`/memory/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+
+  async synthesizeTts(text: string): Promise<{ blob: Blob; model: string }> {
+    const headers = await authHeaders({ 'Content-Type': 'application/json' })
+    const resp = await fetch(`${getBrainApiBase()}/tts`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text })
+    })
+    if (!resp.ok) {
+      const body = (await resp.json().catch(() => ({}))) as { detail?: string }
+      throw new Error(body.detail || `Ошибка озвучки (${resp.status})`)
+    }
+    const blob = await resp.blob()
+    const model = resp.headers.get('X-TTS-Model') || 'gemini-3.8-flash-tts'
+    return { blob, model }
+  }
+}

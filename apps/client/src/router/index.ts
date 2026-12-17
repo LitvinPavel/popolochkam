@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import AssistantView from '@/views/AssistantView.vue'
+import BrainView from '@/views/BrainView.vue'
 import CaptureView from '@/views/CaptureView.vue'
 import InboxView from '@/views/InboxView.vue'
 import NoteDetailView from '@/views/NoteDetailView.vue'
@@ -24,6 +25,7 @@ export const router = createRouter({
     { path: '/inbox/:id', name: 'note-detail', component: NoteDetailView },
     { path: '/notes/:id', redirect: (to) => `/inbox/${to.params.id}` },
     { path: '/assistant', name: 'assistant', component: AssistantView },
+    { path: '/brain', name: 'brain', component: BrainView, meta: { requiresSuperadmin: true } },
     { path: '/settings', redirect: '/settings/profile' },
     { path: '/settings/:section(profile|spaces|ai|channels|app|faq)', name: 'settings', component: ProfileView },
     { path: '/profile', redirect: '/settings/profile' }
@@ -44,6 +46,9 @@ router.beforeEach(async (to) => {
       path: '/login',
       query: to.fullPath && to.fullPath !== '/' ? { redirect: to.fullPath } : undefined
     }
+  }
+  if (to.meta.requiresSuperadmin && !authStore.isSuperadmin) {
+    return { path: '/' }
   }
   if (PUBLIC_PATHS.has(to.path) && authStore.isAuthenticated) {
     const redirect = typeof to.query.redirect === 'string' ? to.query.redirect : '/'

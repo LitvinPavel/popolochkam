@@ -14,6 +14,23 @@ import {
   type SupabaseSession
 } from '@/services/auth/supabaseAuth'
 
+function resolveAuthMeUrl(): string {
+  const configuredApiBase = (
+    import.meta.env.VITE_API_BASE_URL || (import.meta.env.PROD ? '/api' : '')
+  )
+    .trim()
+    .replace(/\/+$/, '')
+
+  if (!configuredApiBase) return ''
+  if (configuredApiBase.endsWith('/api/v1')) {
+    return `${configuredApiBase.slice(0, -'/api/v1'.length)}/api/auth/user`
+  }
+  if (configuredApiBase === '/api' || configuredApiBase.endsWith('/api')) {
+    return `${configuredApiBase}/auth/user`
+  }
+  return `${configuredApiBase}/api/auth/user`
+}
+
 export const useAuthStore = defineStore('auth', () => {
   const isAuthEnabled = isSupabaseAuthConfigured()
   const session = ref<SupabaseSession | null>(isAuthEnabled ? loadStoredSession() : null)
@@ -24,6 +41,35 @@ export const useAuthStore = defineStore('auth', () => {
   const isAuthenticated = computed(() => !isAuthEnabled || Boolean(session.value?.access_token))
   const userEmail = computed(() => session.value?.user?.email ?? '')
   const userId = computed(() => session.value?.user?.id ?? null)
+  const userRole = computed(() => session.value?.user?.role ?? 'user')
+  const isSuperadmin = computed(() => userRole.value === 'superadmin')
+
+  async function syncUserRoleFromServer(): Promise<void> {
+    if (!session.value?.access_token) return
+    const url = resolveAuthMeUrl()
+    if (!url) return
+    try {
+      const resp = await fetch(url, {
+        headers: { Authorization: `Bearer ${session.value.access_token}` }
+      })
+      if (!resp.ok) return
+      const data = (await resp.json()) as { id?: string; email?: string; role?: string }
+      if (session.value && typeof data.role === 'string') {
+        session.value = {
+          ...session.value,
+          user: {
+            ...session.value.user,
+            id: typeof data.id === 'string' && data.id ? data.id : session.value.user.id,
+            email: typeof data.email === 'string' && data.email ? data.email : session.value.user.email,
+            role: data.role
+          }
+        }
+        saveStoredSession(session.value)
+      }
+    } catch {
+      // ignore offline role sync error
+    }
+  }
 
   async function init(): Promise<void> {
     if (initialized.value) return
@@ -33,12 +79,14 @@ export const useAuthStore = defineStore('auth', () => {
     const hashSession = await consumeSessionFromUrlHash()
     if (hashSession) {
       session.value = hashSession
+      await syncUserRoleFromServer()
       return
     }
 
     if (session.value) {
       try {
         await getValidAccessToken()
+        await syncUserRoleFromServer()
       } catch {
         // Сохраняем локальную сессию при временном отсутствии сети на старте
       }
@@ -58,8 +106,6 @@ export const useAuthStore = defineStore('auth', () => {
             saveStoredSession(null)
             return ''
           }
-          // При сетевом сбое, таймауте или 5xx НЕ сбрасываем сессию:
-          // пробрасываем ошибку, чтобы очередь повторила попытку позже без 401.
           throw err
         })
         .finally(() => {
@@ -117,7 +163,10 @@ export const useAuthStore = defineStore('auth', () => {
     isAuthenticated,
     userEmail,
     userId,
+    userRole,
+    isSuperadmin,
     init,
+    syncUserRoleFromServer,
     getValidAccessToken,
     signIn,
     signUp,

@@ -21,11 +21,15 @@ from ..auth import (
     decode_jwt_token,
     get_current_user,
     hash_password,
+    resolve_user_role,
     security,
     verify_password,
 )
 from ..deps import ensure_schema_initialized, get_db
 from ..models import (
+    BrainCategory,
+    BrainMemoryFile,
+    BrainThread,
     Note,
     NoteActivity,
     Space,
@@ -58,9 +62,11 @@ class AuthCredentials(BaseModel):
 def _build_session_payload(user: User) -> dict:
     user_id = str(user.id)
     token_version = int(user.token_version or 1)
+    effective_role = resolve_user_role(user.email, getattr(user, "role", None))
     access_token, expires_at = create_jwt_token(
         user_id,
         user.email,
+        role=effective_role,
         token_type="access",
         ttl_sec=ACCESS_TOKEN_TTL_SEC,
         token_version=token_version,
@@ -68,6 +74,7 @@ def _build_session_payload(user: User) -> dict:
     refresh_token, _ = create_jwt_token(
         user_id,
         user.email,
+        role=effective_role,
         token_type="refresh",
         ttl_sec=REFRESH_TOKEN_TTL_SEC,
         token_version=token_version,
@@ -81,6 +88,7 @@ def _build_session_payload(user: User) -> dict:
         "user": {
             "id": user_id,
             "email": user.email,
+            "role": effective_role,
         },
     }
 
@@ -105,7 +113,7 @@ async def signup(
             detail="Пользователь с таким email уже зарегистрирован",
         )
 
-    user = User(email=email, password_hash=hash_password(payload.password), token_version=1)
+    user = User(email=email, password_hash=hash_password(payload.password), token_version=1, role="user")
     db.add(user)
     await db.commit()
     await db.refresh(user)
@@ -186,6 +194,7 @@ async def get_me(current_user: AuthUser = Depends(get_current_user)):
     return {
         "id": current_user.user_id,
         "email": current_user.email,
+        "role": current_user.role,
     }
 
 
@@ -233,6 +242,9 @@ async def delete_account(
         await db.execute(delete(Space).where(Space.id.in_(owned_space_ids)))
     await db.execute(delete(SpaceMember).where(SpaceMember.user_id == uid))
     await db.execute(delete(NoteActivity).where(NoteActivity.user_id == uid))
+    await db.execute(delete(BrainThread).where(BrainThread.user_id == uid))
+    await db.execute(delete(BrainCategory).where(BrainCategory.user_id == uid))
+    await db.execute(delete(BrainMemoryFile).where(BrainMemoryFile.user_id == uid))
     await db.execute(
         delete(UserContextItem)
         .where(UserContextItem.space_id.is_(None))

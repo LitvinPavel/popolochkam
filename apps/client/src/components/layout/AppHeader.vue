@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { Bell, CheckCheck, CheckSquare, Lightbulb, LogOut, Mic, Moon, Settings, Sparkles, Sun } from 'lucide-vue-next'
+import { Bell, Brain, CheckCheck, CheckSquare, Lightbulb, LogOut, Mic, Moon, Settings, Sparkles, Sun } from 'lucide-vue-next'
 import AppLogo from '@/components/common/AppLogo.vue'
 import SyncBadge from '@/components/common/SyncBadge.vue'
 import { useSettingsDrawer } from '@/composables/useSettingsDrawer'
 import type { ThemeMode } from '@/composables/useTheme'
+import { useAuthStore } from '@/stores/authStore'
 import { useNotificationsStore } from '@/stores/notificationsStore'
 import { useSpacesStore } from '@/stores/spacesStore'
 import type { Note, SyncHealth } from '@/types/note'
@@ -32,6 +33,7 @@ const emit = defineEmits<Emits>()
 
 const route = useRoute()
 const router = useRouter()
+const authStore = useAuthStore()
 const notificationsStore = useNotificationsStore()
 const spacesStore = useSpacesStore()
 const { open: openSettingsDrawer } = useSettingsDrawer()
@@ -52,7 +54,10 @@ const navLinks = computed(() => [
   { to: '/', label: 'Запись', icon: Mic, badge: 0 },
   { to: '/tasks', label: 'Дела', icon: CheckSquare, badge: 0 },
   { to: '/ideas', label: 'Идеи', icon: Lightbulb, badge: 0 },
-  { to: '/assistant', label: 'Ассистент', icon: Sparkles, badge: 0 }
+  { to: '/assistant', label: 'Ассистент', icon: Sparkles, badge: 0 },
+  ...(authStore.isSuperadmin
+    ? [{ to: '/brain', label: 'Brain', icon: Brain, badge: 0 }]
+    : [])
 ])
 
 function actionLabel(action: string): string {
