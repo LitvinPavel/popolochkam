@@ -199,10 +199,12 @@ async function handleLogout() {
         route.path === '/welcome' ||
         route.path === '/assistant' ||
         route.path === '/brain',
+      'app-shell--brain-immersive': route.path === '/brain',
       'app-shell--no-nav': route.path === '/welcome' || route.path === '/login'
     }"
   >
     <AppHeader
+      class="app-shell-header"
       :health="store.syncHealth"
       :pending-count="store.pendingCount"
       :pending-notes="store.pendingNotes"
@@ -336,6 +338,12 @@ async function handleLogout() {
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
+}
+
+@media (max-width: 819px) {
+  .app-shell--brain-immersive .app-shell-header {
+    display: none;
+  }
 }
 
 @media (min-width: 820px) {

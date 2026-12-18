@@ -243,6 +243,95 @@ function stopStreaming() {
   streamingText.value = ''
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+function formatInlineMarkdown(text: string): string {
+  const codeTokens: string[] = []
+  let out = text.replace(/`([^`\n]+)`/g, (_m, code: string) => {
+    const idx = codeTokens.push(`<code class="md-code">${code}</code>`) - 1
+    return `\u0000CODE${idx}\u0000`
+  })
+  out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+  out = out.replace(/(^|[\s(«"])\*([^*\n]+)\*(?=[\s.,;:!?)»"]|$)/g, '$1<em>$2</em>')
+  out = out.replace(/\u0000CODE(\d+)\u0000/g, (_m, i: string) => codeTokens[Number(i)] || '')
+  return out
+}
+
+function renderMarkdown(raw: string): string {
+  if (!raw) return ''
+  const escaped = escapeHtml(raw.replace(/\r\n/g, '\n'))
+  const blocks: string[] = []
+  const codeBlockTokens: string[] = []
+  const withoutFences = escaped.replace(/```[a-zA-Z0-9_-]*\n?([\s\S]*?)```/g, (_m, code: string) => {
+    const idx = codeBlockTokens.push(`<pre class="md-pre"><code>${code.trimEnd()}</code></pre>`) - 1
+    return `\n\u0000BLOCK${idx}\u0000\n`
+  })
+  const lines = withoutFences.split('\n')
+  let i = 0
+  while (i < lines.length) {
+    const line = lines[i].trimEnd()
+    const trimmed = line.trim()
+    if (!trimmed) {
+      i += 1
+      continue
+    }
+    const blockMatch = trimmed.match(/^\u0000BLOCK(\d+)\u0000$/)
+    if (blockMatch) {
+      blocks.push(codeBlockTokens[Number(blockMatch[1])] || '')
+      i += 1
+      continue
+    }
+    const headingMatch = trimmed.match(/^(#{1,3})\s+(.+)$/)
+    if (headingMatch) {
+      const level = headingMatch[1].length
+      blocks.push(`<h${level + 1} class="md-h md-h--${level}">${formatInlineMarkdown(headingMatch[2])}</h${level + 1}>`)
+      i += 1
+      continue
+    }
+    if (/^[-*•]\s+/.test(trimmed)) {
+      const items: string[] = []
+      while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) {
+        items.push(`<li>${formatInlineMarkdown(lines[i].trim().replace(/^[-*•]\s+/, ''))}</li>`)
+        i += 1
+      }
+      blocks.push(`<ul class="md-list">${items.join('')}</ul>`)
+      continue
+    }
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const items: string[] = []
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+        items.push(`<li>${formatInlineMarkdown(lines[i].trim().replace(/^\d+\.\s+/, ''))}</li>`)
+        i += 1
+      }
+      blocks.push(`<ol class="md-list md-list--ol">${items.join('')}</ol>`)
+      continue
+    }
+    const paraLines: string[] = []
+    while (
+      i < lines.length &&
+      lines[i].trim() !== '' &&
+      !/^\u0000BLOCK(\d+)\u0000$/.test(lines[i].trim()) &&
+      !/^(#{1,3})\s+/.test(lines[i].trim()) &&
+      !/^[-*•]\s+/.test(lines[i].trim()) &&
+      !/^\d+\.\s+/.test(lines[i].trim())
+    ) {
+      paraLines.push(formatInlineMarkdown(lines[i].trim()))
+      i += 1
+    }
+    if (paraLines.length > 0) {
+      blocks.push(`<p class="md-p">${paraLines.join('<br />')}</p>`)
+    }
+  }
+  return blocks.join('')
+}
+
 function getDisplayedContent(msg: BrainMessage): string {
   if (streamingMessageId.value === msg.id) {
     return streamingText.value
@@ -1457,7 +1546,12 @@ function openAppNote(noteId: string) {
               :class="`msg-row--${msg.role}`"
             >
               <div class="msg-bubble">
-                <p class="msg-content">{{ msg.role === 'assistant' ? getDisplayedContent(msg) : msg.content }}</p>
+                <div
+                  v-if="msg.role === 'assistant'"
+                  class="msg-markdown"
+                  v-html="renderMarkdown(getDisplayedContent(msg))"
+                />
+                <p v-else class="msg-content">{{ msg.content }}</p>
 
                 <div v-if="msg.role === 'assistant'" class="msg-footer">
                   <div class="msg-actions-row">
@@ -1924,23 +2018,32 @@ function openAppNote(noteId: string) {
 }
 
 .brain-topbar {
-  min-height: 54px;
+  min-height: 56px;
   padding: 6px 10px;
-  border-bottom: 1px solid var(--border-subtle);
+  border-bottom: 1px solid color-mix(in srgb, var(--border-subtle) 65%, transparent);
   background: var(--bg-canvas);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
+  width: 100%;
+  box-sizing: border-box;
 }
 
-.topbar-left,
-.topbar-right {
+.topbar-left {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex: 1;
   min-width: 0;
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
 .topbar-title {
@@ -1971,7 +2074,7 @@ function openAppNote(noteId: string) {
 /* FLOATING CIRCULAR TTS BUTTON (GEMINI TOP-RIGHT STYLE) */
 .tts-float-corner {
   position: absolute;
-  top: 64px;
+  top: calc(64px + var(--safe-top));
   right: 14px;
   z-index: 25;
   display: flex;
@@ -2014,7 +2117,7 @@ function openAppNote(noteId: string) {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 20px 18px 24px;
+  padding: 16px 18px 98px;
   display: flex;
   flex-direction: column;
 }
@@ -2089,13 +2192,15 @@ function openAppNote(noteId: string) {
 }
 
 .msg-row--user .msg-bubble {
-  max-width: min(560px, 85%);
-  padding: 12px 16px;
-  border-radius: 22px;
+  max-width: min(560px, 86%);
+  padding: 12px 18px;
+  border-radius: 24px;
   border-bottom-right-radius: 6px;
-  background: var(--accent-primary);
-  color: var(--text-on-accent);
-  line-height: 1.48;
+  background: var(--bg-surface-muted);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: 1rem;
+  line-height: 1.5;
 }
 
 .msg-row--assistant .msg-bubble {
@@ -2118,6 +2223,83 @@ function openAppNote(noteId: string) {
   margin: 0;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.msg-markdown {
+  font-size: 1rem;
+  line-height: 1.64;
+  letter-spacing: -0.005em;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.msg-markdown :deep(.md-p) {
+  margin: 0 0 12px;
+}
+
+.msg-markdown :deep(.md-p:last-child) {
+  margin-bottom: 0;
+}
+
+.msg-markdown :deep(.md-h) {
+  margin: 16px 0 8px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.msg-markdown :deep(.md-h--1) {
+  font-size: 1.2rem;
+}
+
+.msg-markdown :deep(.md-h--2) {
+  font-size: 1.1rem;
+}
+
+.msg-markdown :deep(.md-h--3) {
+  font-size: 1.02rem;
+}
+
+.msg-markdown :deep(.md-list) {
+  margin: 0 0 14px;
+  padding-left: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.msg-markdown :deep(.md-list:last-child) {
+  margin-bottom: 0;
+}
+
+.msg-markdown :deep(.md-list li) {
+  padding-left: 2px;
+}
+
+.msg-markdown :deep(strong) {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.msg-markdown :deep(.md-code) {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  padding: 2px 6px;
+  border-radius: 7px;
+  background: var(--bg-surface-muted);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.msg-markdown :deep(.md-pre) {
+  margin: 10px 0 14px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  line-height: 1.5;
 }
 
 .msg-footer {
@@ -2242,22 +2424,34 @@ function openAppNote(noteId: string) {
 
 /* COMPOSER (GEMINI PILL) */
 .composer-wrap {
-  padding: 8px 14px calc(12px + var(--safe-bottom));
-  background: var(--bg-canvas);
-  flex-shrink: 0;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  padding: 22px 14px 12px;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, var(--bg-canvas) 88%, transparent) 42%,
+    var(--bg-canvas) 100%
+  );
+  pointer-events: none;
 }
 
 .composer {
+  pointer-events: auto;
   max-width: 780px;
   margin: 0 auto;
-  min-height: 56px;
+  min-height: 54px;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 8px 6px 18px;
+  padding: 5px 8px 5px 18px;
   border-radius: 28px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
 }
 
 .composer--recording {
@@ -2732,6 +2926,11 @@ function openAppNote(noteId: string) {
 @media (max-width: 819px) {
   .mobile-only {
     display: grid;
+  }
+
+  .brain-topbar {
+    padding-top: calc(8px + var(--safe-top));
+    min-height: calc(56px + var(--safe-top));
   }
 
   .sidebar-backdrop {
