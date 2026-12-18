@@ -42,6 +42,10 @@ public class QuickActionsWidgetProvider extends AppWidgetProvider {
             R.id.widget_btn_ideas_list,
             createLaunchIntent(context, "IDEAS", "/ideas", 105)
         );
+        views.setOnClickPendingIntent(
+            R.id.widget_btn_brain,
+            createLaunchIntent(context, "BRAIN", "/brain", 106)
+        );
 
         appWidgetManager.updateAppWidget(appWidgetId, views);
     }

@@ -1566,6 +1566,14 @@ function openAppNote(noteId: string) {
                       <Copy v-else :size="19" />
                     </button>
 
+                    <span
+                      v-if="msg.meta?.model"
+                      class="model-chip"
+                      :title="`Модель: ${msg.meta.model}`"
+                    >
+                      {{ msg.meta.model }}
+                    </span>
+
                     <button
                       type="button"
                       class="msg-icon-btn msg-icon-btn--right"
@@ -2324,6 +2332,22 @@ function openAppNote(noteId: string) {
   color: var(--text-secondary);
   display: grid;
   place-items: center;
+}
+
+.model-chip {
+  margin-left: 6px;
+  padding: 3px 10px;
+  border-radius: var(--radius-full);
+  background: var(--bg-surface-muted);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  font-weight: 500;
+  line-height: 1.3;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .msg-icon-btn--right {

@@ -601,7 +601,7 @@ async function loadDigest(days = digestDays.value) {
   border-radius: var(--radius-full);
   background: transparent;
   color: var(--text-secondary);
-  font-size: 0.82rem;
+  font-size: 0.88rem;
   font-weight: 500;
   white-space: nowrap;
 }
@@ -700,7 +700,7 @@ async function loadDigest(days = digestDays.value) {
 
 .chat-empty-subtitle {
   margin: 0;
-  font-size: 0.88rem;
+  font-size: 0.94rem;
   line-height: 1.5;
   color: var(--text-secondary);
   max-width: 460px;
@@ -720,8 +720,8 @@ async function loadDigest(days = digestDays.value) {
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-primary);
-  font-size: 0.83rem;
-  line-height: 1.4;
+  font-size: 0.88rem;
+  line-height: 1.5;
   text-align: left;
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
@@ -775,7 +775,7 @@ async function loadDigest(days = digestDays.value) {
   max-width: min(640px, 88%);
   padding: 11px 14px;
   border-radius: var(--radius-lg);
-  font-size: 0.92rem;
+  font-size: 0.98rem;
   line-height: 1.55;
 }
 
@@ -820,7 +820,7 @@ async function loadDigest(days = digestDays.value) {
 .chat-composer-wrap {
   position: sticky;
   bottom: 0;
-  padding: 10px 16px calc(12px + var(--safe-bottom));
+  padding: 12px 14px calc(12px + var(--safe-bottom));
   background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
@@ -851,7 +851,7 @@ async function loadDigest(days = digestDays.value) {
   outline: none;
   background: transparent;
   color: var(--text-primary);
-  font-size: 0.94rem;
+  font-size: 1rem;
   padding: 6px 0;
 }
 
@@ -920,7 +920,7 @@ async function loadDigest(days = digestDays.value) {
 }
 
 .recording-label {
-  font-size: 0.9rem;
+  font-size: 0.96rem;
   font-weight: 500;
   color: var(--text-primary);
 }
@@ -968,9 +968,9 @@ async function loadDigest(days = digestDays.value) {
 
 .card-subtitle {
   margin: 2px 0 0;
-  font-size: 0.84rem;
+  font-size: 0.9rem;
   color: var(--text-secondary);
-  line-height: 1.4;
+  line-height: 1.5;
 }
 
 .ask-suggestions {
@@ -985,7 +985,7 @@ async function loadDigest(days = digestDays.value) {
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface-muted);
   color: var(--text-secondary);
-  font-size: 0.79rem;
+  font-size: 0.84rem;
 }
 
 .ask-chip:hover {
@@ -996,12 +996,12 @@ async function loadDigest(days = digestDays.value) {
 .ask-error {
   margin: 0;
   color: var(--status-danger);
-  font-size: 0.85rem;
+  font-size: 0.92rem;
 }
 
 .ask-answer-text {
   margin: 0;
-  font-size: 0.92rem;
+  font-size: 0.98rem;
   line-height: 1.55;
   white-space: pre-line;
 }
@@ -1047,7 +1047,7 @@ async function loadDigest(days = digestDays.value) {
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 0.84rem;
+  font-size: 0.9rem;
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -1076,7 +1076,7 @@ async function loadDigest(days = digestDays.value) {
 }
 
 .source-snippet {
-  font-size: 0.79rem;
+  font-size: 0.84rem;
   color: var(--text-secondary);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -1202,7 +1202,7 @@ async function loadDigest(days = digestDays.value) {
 }
 
 .digest-task-text {
-  font-size: 0.85rem;
+  font-size: 0.92rem;
   color: var(--text-primary);
   flex: 1;
   min-width: 0;

@@ -465,7 +465,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 0.74rem;
+  font-size: 0.8rem;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -497,7 +497,7 @@ onUnmounted(() => {
   border: 1px solid var(--border-subtle);
   background: var(--bg-canvas);
   color: var(--text-secondary);
-  font-size: 0.78rem;
+  font-size: 0.84rem;
   font-weight: 500;
 }
 
@@ -539,7 +539,7 @@ onUnmounted(() => {
   border-radius: var(--radius-full);
   background: transparent;
   color: var(--text-secondary);
-  font-size: 0.83rem;
+  font-size: 0.9rem;
   font-weight: 500;
   transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
@@ -567,7 +567,7 @@ onUnmounted(() => {
   border: 1px solid var(--accent-primary);
   background: var(--accent-primary);
   color: var(--text-on-accent);
-  font-size: 0.78rem;
+  font-size: 0.84rem;
   font-weight: 600;
 }
 
@@ -580,7 +580,7 @@ onUnmounted(() => {
   border: 1px dashed var(--border-strong);
   background: var(--bg-surface);
   color: var(--text-secondary);
-  font-size: 0.78rem;
+  font-size: 0.84rem;
   font-weight: 500;
 }
 
@@ -604,7 +604,7 @@ onUnmounted(() => {
   gap: 7px;
   padding: 6px 14px;
   border-radius: var(--radius-full);
-  font-size: 0.84rem;
+  font-size: 0.9rem;
   font-weight: 500;
 }
 
@@ -643,7 +643,7 @@ onUnmounted(() => {
 }
 
 .recent-title {
-  font-size: 0.78rem;
+  font-size: 0.84rem;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -657,7 +657,7 @@ onUnmounted(() => {
   border: none;
   background: transparent;
   color: var(--accent-primary-text);
-  font-size: 0.84rem;
+  font-size: 0.9rem;
   font-weight: 500;
 }
 
@@ -697,7 +697,7 @@ onUnmounted(() => {
 }
 
 .recent-card-title {
-  font-size: 0.9rem;
+  font-size: 0.98rem;
   font-weight: 600;
   color: var(--text-primary);
   overflow: hidden;
@@ -710,7 +710,7 @@ onUnmounted(() => {
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
-  font-size: 0.75rem;
+  font-size: 0.8rem;
   color: var(--text-muted);
 }
 
@@ -773,7 +773,7 @@ onUnmounted(() => {
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 0.78rem;
+  font-size: 0.84rem;
   font-weight: 500;
   white-space: nowrap;
 }

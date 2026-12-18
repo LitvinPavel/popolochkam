@@ -501,14 +501,14 @@ function formatDue(note: Note): { label: string; overdue: boolean } | null {
 
 .page-title {
   margin: 0;
-  font-size: 1.4rem;
+  font-size: 1.5rem;
   font-weight: 700;
   letter-spacing: -0.02em;
   white-space: nowrap;
 }
 
 .page-subtitle {
-  font-size: 0.85rem;
+  font-size: 0.9rem;
   color: var(--text-muted);
   white-space: nowrap;
 }
@@ -597,7 +597,7 @@ function formatDue(note: Note): { label: string; overdue: boolean } | null {
   justify-content: space-between;
   gap: 8px;
   padding: 11px 12px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   box-shadow: var(--shadow-sm);
@@ -625,14 +625,14 @@ function formatDue(note: Note): { label: string; overdue: boolean } | null {
 }
 
 .single-task-text {
-  font-size: 0.94rem;
+  font-size: 1rem;
   line-height: 1.38;
   color: var(--text-primary);
 }
 
 .checklist-card {
   padding: 12px 13px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   box-shadow: var(--shadow-sm);
@@ -663,7 +663,7 @@ function formatDue(note: Note): { label: string; overdue: boolean } | null {
 }
 
 .checklist-title {
-  font-size: 0.96rem;
+  font-size: 1.02rem;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -768,7 +768,7 @@ function formatDue(note: Note): { label: string; overdue: boolean } | null {
 }
 
 .check-text {
-  font-size: 0.91rem;
+  font-size: 0.98rem;
   line-height: 1.38;
   color: var(--text-primary);
 }
@@ -796,7 +796,7 @@ function formatDue(note: Note): { label: string; overdue: boolean } | null {
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 0.84rem;
+  font-size: 0.9rem;
   font-weight: 600;
 }
 
@@ -828,7 +828,7 @@ function formatDue(note: Note): { label: string; overdue: boolean } | null {
 
 .empty-subtitle {
   margin: 0;
-  font-size: 0.88rem;
+  font-size: 0.94rem;
   color: var(--text-secondary);
 }
 

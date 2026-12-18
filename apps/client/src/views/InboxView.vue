@@ -399,7 +399,7 @@ function handleDelete(noteId: string) {
 
 .page-title {
   margin: 0;
-  font-size: 1.4rem;
+  font-size: 1.5rem;
   font-weight: 700;
   letter-spacing: -0.02em;
   white-space: nowrap;
@@ -407,7 +407,7 @@ function handleDelete(noteId: string) {
 }
 
 .page-subtitle {
-  font-size: 0.85rem;
+  font-size: 0.92rem;
   color: var(--text-muted);
   white-space: nowrap;
   flex-shrink: 0;
@@ -458,7 +458,7 @@ function handleDelete(noteId: string) {
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-secondary);
-  font-size: 0.8125rem;
+  font-size: 0.88rem;
   font-weight: 500;
   white-space: nowrap;
 }
@@ -497,7 +497,7 @@ function handleDelete(noteId: string) {
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
-  font-size: 0.88rem;
+  font-size: 0.96rem;
   outline: none;
 }
 
@@ -527,7 +527,7 @@ function handleDelete(noteId: string) {
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-secondary);
-  font-size: 0.82rem;
+  font-size: 0.88rem;
   font-weight: 500;
   white-space: nowrap;
 }
@@ -549,7 +549,7 @@ function handleDelete(noteId: string) {
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-secondary);
-  font-size: 0.78rem;
+  font-size: 0.82rem;
   white-space: nowrap;
 }
 
@@ -600,7 +600,7 @@ function handleDelete(noteId: string) {
 
 .empty-subtitle {
   margin: 0;
-  font-size: 0.88rem;
+  font-size: 0.96rem;
   color: var(--text-secondary);
 }
 
@@ -611,7 +611,7 @@ function handleDelete(noteId: string) {
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-primary);
-  font-size: 0.85rem;
+  font-size: 0.92rem;
   font-weight: 500;
 }
 

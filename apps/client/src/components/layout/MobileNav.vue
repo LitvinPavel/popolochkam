@@ -20,7 +20,7 @@ const { open: openSettingsDrawer } = useSettingsDrawer()
       :class="{ 'mobile-tab--active': route.path === '/' }"
     >
       <span class="tab-icon-wrap">
-        <Mic :size="20" />
+        <Mic :size="22" />
       </span>
       <span class="tab-label">Запись</span>
     </RouterLink>
@@ -31,7 +31,7 @@ const { open: openSettingsDrawer } = useSettingsDrawer()
       :class="{ 'mobile-tab--active': route.path === '/tasks' || route.path.startsWith('/tasks/') }"
     >
       <span class="tab-icon-wrap">
-        <CheckSquare :size="20" />
+        <CheckSquare :size="22" />
       </span>
       <span class="tab-label">Дела</span>
     </RouterLink>
@@ -42,7 +42,7 @@ const { open: openSettingsDrawer } = useSettingsDrawer()
       :class="{ 'mobile-tab--active': route.path === '/ideas' || route.path.startsWith('/inbox/') }"
     >
       <span class="tab-icon-wrap">
-        <Lightbulb :size="20" />
+        <Lightbulb :size="22" />
       </span>
       <span class="tab-label">Идеи</span>
     </RouterLink>
@@ -53,7 +53,7 @@ const { open: openSettingsDrawer } = useSettingsDrawer()
       :class="{ 'mobile-tab--active': route.path === '/assistant' }"
     >
       <span class="tab-icon-wrap">
-        <Sparkles :size="20" />
+        <Sparkles :size="22" />
       </span>
       <span class="tab-label">Ассистент</span>
     </RouterLink>
@@ -65,7 +65,7 @@ const { open: openSettingsDrawer } = useSettingsDrawer()
       @click="openSettingsDrawer()"
     >
       <span class="tab-icon-wrap">
-        <Settings :size="20" />
+        <Settings :size="22" />
       </span>
       <span class="tab-label">Настройки</span>
     </button>
@@ -81,7 +81,7 @@ const { open: openSettingsDrawer } = useSettingsDrawer()
   z-index: 30;
   display: grid;
   grid-template-columns: repeat(5, 1fr);
-  padding: 6px 4px calc(6px + var(--safe-bottom));
+  padding: 8px 4px calc(8px + var(--safe-bottom));
   background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
@@ -97,7 +97,7 @@ const { open: openSettingsDrawer } = useSettingsDrawer()
   padding: 6px 4px;
   text-decoration: none;
   color: var(--text-muted);
-  font-size: 0.72rem;
+  font-size: 0.76rem;
   font-weight: 500;
   border-radius: var(--radius-md);
 }
