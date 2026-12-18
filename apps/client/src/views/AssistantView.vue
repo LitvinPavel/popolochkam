@@ -209,7 +209,7 @@ async function loadDigest(days = digestDays.value) {
             @click="switchTab('digest')"
           >
             <CalendarRange :size="15" />
-            <span>Обзор недели</span>
+            <span>Обзор</span>
           </button>
         </div>
       </div>
@@ -279,12 +279,11 @@ async function loadDigest(days = digestDays.value) {
             class="chat-msg"
             :class="[`chat-msg--${msg.role}`, { 'chat-msg--error': msg.isError }]"
           >
-            <div v-if="msg.role === 'assistant'" class="msg-avatar" aria-hidden="true">
-              <AlertCircle v-if="msg.isError" :size="15" />
-              <Sparkles v-else :size="15" />
-            </div>
-
             <div class="msg-bubble">
+              <div v-if="msg.isError" class="msg-error-head">
+                <AlertCircle :size="16" />
+                <span>Ошибка</span>
+              </div>
               <p class="msg-text">{{ msg.text }}</p>
 
               <div v-if="msg.sources && msg.sources.length > 0" class="ask-sources">
@@ -327,7 +326,7 @@ async function loadDigest(days = digestDays.value) {
             v-model="askQuestion"
             type="text"
             class="chat-input"
-            :placeholder="transcribingVoice ? 'Распознаю речь…' : 'Например: что купить к даче или какие задачи открыты?'"
+            :placeholder="transcribingVoice ? 'Распознаю речь…' : 'Спросить по заметкам'"
             :disabled="askLoading || transcribingVoice"
           />
           <button
@@ -532,9 +531,9 @@ async function loadDigest(days = digestDays.value) {
 
 .assistant-topbar {
   width: 100%;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  padding: 10px 14px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border-subtle) 60%, transparent);
+  background: var(--bg-canvas);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -543,16 +542,17 @@ async function loadDigest(days = digestDays.value) {
 
 @media (min-width: 820px) {
   .assistant-topbar {
-    padding: 12px 24px;
+    padding: 12px 24px 10px;
   }
 }
 
 .assistant-topbar-main {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
+  min-width: 0;
 }
 
 .assistant-title-row {
@@ -595,15 +595,16 @@ async function loadDigest(days = digestDays.value) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 5px 12px;
+  gap: 5px;
+  padding: 6px 11px;
   border: none;
   border-radius: var(--radius-full);
   background: transparent;
   color: var(--text-secondary);
-  font-size: 0.88rem;
+  font-size: 0.84rem;
   font-weight: 500;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .mode-tab--active {
@@ -654,6 +655,7 @@ async function loadDigest(days = digestDays.value) {
 }
 
 .assistant-workspace {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -664,8 +666,9 @@ async function loadDigest(days = digestDays.value) {
 
 .chat-messages {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 20px 16px 16px;
+  padding: 18px 18px 98px;
   display: flex;
   flex-direction: column;
 }
@@ -733,11 +736,11 @@ async function loadDigest(days = digestDays.value) {
 
 .chat-thread {
   width: 100%;
-  max-width: 720px;
+  max-width: 780px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 22px;
 }
 
 .chat-msg {
@@ -772,24 +775,37 @@ async function loadDigest(days = digestDays.value) {
 }
 
 .msg-bubble {
-  max-width: min(640px, 88%);
-  padding: 11px 14px;
-  border-radius: var(--radius-lg);
-  font-size: 0.98rem;
-  line-height: 1.55;
+  min-width: 0;
+  font-size: 1rem;
+  line-height: 1.62;
+}
+
+.msg-error-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-weight: 600;
+  font-size: 0.9rem;
 }
 
 .chat-msg--user .msg-bubble {
-  background: var(--accent-primary);
-  color: var(--text-on-accent);
-  border-bottom-right-radius: 4px;
+  max-width: min(560px, 86%);
+  padding: 12px 18px;
+  border-radius: 24px;
+  border-bottom-right-radius: 6px;
+  background: var(--bg-surface-muted);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  line-height: 1.5;
 }
 
 .chat-msg--assistant .msg-bubble {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
+  width: 100%;
+  padding: 0;
+  background: transparent;
+  border: none;
   color: var(--text-primary);
-  border-top-left-radius: 4px;
 }
 
 .chat-msg--error .msg-bubble {
@@ -818,26 +834,34 @@ async function loadDigest(days = digestDays.value) {
 }
 
 .chat-composer-wrap {
-  position: sticky;
+  position: absolute;
+  left: 0;
+  right: 0;
   bottom: 0;
-  padding: 12px 14px calc(12px + var(--safe-bottom));
-  background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  border-top: 1px solid var(--border-subtle);
+  z-index: 20;
+  padding: 22px 14px 12px;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, var(--bg-canvas) 88%, transparent) 42%,
+    var(--bg-canvas) 100%
+  );
+  pointer-events: none;
 }
 
 .chat-composer {
-  max-width: 720px;
+  pointer-events: auto;
+  max-width: 780px;
   margin: 0 auto;
+  min-height: 54px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 6px 6px 14px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--border-strong);
-  background: var(--bg-canvas);
-  box-shadow: var(--shadow-sm);
+  gap: 6px;
+  padding: 5px 8px 5px 18px;
+  border-radius: 28px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
 }
 
 .chat-composer:focus-within {
@@ -852,12 +876,12 @@ async function loadDigest(days = digestDays.value) {
   background: transparent;
   color: var(--text-primary);
   font-size: 1rem;
-  padding: 6px 0;
+  padding: 8px 0;
 }
 
 .chat-send-btn {
-  width: 36px;
-  height: 36px;
+  width: 42px;
+  height: 42px;
   border-radius: var(--radius-full);
   border: none;
   background: var(--accent-primary);
@@ -875,11 +899,11 @@ async function loadDigest(days = digestDays.value) {
 
 .chat-mic-btn,
 .chat-cancel-btn {
-  width: 34px;
-  height: 34px;
+  width: 42px;
+  height: 42px;
   border-radius: var(--radius-full);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface-muted);
+  border: none;
+  background: transparent;
   color: var(--text-secondary);
   display: grid;
   place-items: center;
