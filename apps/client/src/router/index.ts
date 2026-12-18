@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import AssistantView from '@/views/AssistantView.vue'
+import AiLimitsView from '@/views/AiLimitsView.vue'
 import BrainView from '@/views/BrainView.vue'
 import CaptureView from '@/views/CaptureView.vue'
 import InboxView from '@/views/InboxView.vue'
@@ -26,6 +27,7 @@ export const router = createRouter({
     { path: '/notes/:id', redirect: (to) => `/inbox/${to.params.id}` },
     { path: '/assistant', name: 'assistant', component: AssistantView },
     { path: '/brain', name: 'brain', component: BrainView, meta: { requiresSuperadmin: true } },
+    { path: '/brain/limits', name: 'brain-limits', component: AiLimitsView, meta: { requiresSuperadmin: true } },
     { path: '/settings', redirect: '/settings/profile' },
     { path: '/settings/:section(profile|spaces|ai|channels|app|faq)', name: 'settings', component: ProfileView },
     { path: '/profile', redirect: '/settings/profile' }

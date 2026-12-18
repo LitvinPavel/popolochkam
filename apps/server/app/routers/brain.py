@@ -21,6 +21,7 @@ from ..models import (
     BrainThread,
 )
 from ..services.ai_pipeline import _normalize_gemini_audio_mime, synthesize_speech_with_gemini, transcribe_audio_with_ai
+from ..services.ai_usage_service import get_ai_usage_summary
 from ..services.brain_service import (
     ensure_index_file,
     generate_brain_audio_reply,
@@ -1047,3 +1048,11 @@ async def synthesize_tts(
             "Cache-Control": "no-store",
         },
     )
+
+
+@router.get("/usage")
+async def get_usage_limits(
+    current_user: AuthUser = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+):
+    return await get_ai_usage_summary(db)

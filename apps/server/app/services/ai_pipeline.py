@@ -18,6 +18,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from .ai_usage_service import record_ai_usage
+
 logger = logging.getLogger(__name__)
 
 SBER_OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
@@ -795,6 +797,12 @@ async def gemini_generate_content_with_meta(
                 response = await client.post(url, headers=headers, json=payload)
             response.raise_for_status()
             body = response.json()
+            await record_ai_usage(
+                model=model,
+                operation="chat",
+                status_code=response.status_code,
+                usage_metadata=body.get("usageMetadata") if isinstance(body, dict) else None,
+            )
             candidates = body.get("candidates") or []
             if not candidates:
                 raise ValueError(f"Gemini ({model}) returned no candidates: {body}")
@@ -805,6 +813,9 @@ async def gemini_generate_content_with_meta(
             return text, model
         except Exception as exc:
             last_exc = exc
+            err_status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else 0
+            if err_status:
+                await record_ai_usage(model=model, operation="chat", status_code=err_status)
             if has_fallback and _should_fallback_gemini(exc):
                 logger.warning(
                     "Gemini model %s failed (%s: %s); falling back to %s",
@@ -938,6 +949,12 @@ async def synthesize_speech_with_gemini(
                 response = await client.post(url, headers=headers, json=payload)
                 response.raise_for_status()
                 body = response.json()
+                await record_ai_usage(
+                    model=model,
+                    operation="tts",
+                    status_code=response.status_code,
+                    usage_metadata=body.get("usageMetadata") if isinstance(body, dict) else None,
+                )
                 candidates = body.get("candidates") or []
                 if not candidates:
                     raise ValueError(f"Gemini TTS ({model}) returned no candidates")
@@ -968,6 +985,9 @@ async def synthesize_speech_with_gemini(
                 return audio_bytes, mime_type, model
             except Exception as exc:
                 last_exc = exc
+                err_status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else 0
+                if err_status:
+                    await record_ai_usage(model=model, operation="tts", status_code=err_status)
                 has_fallback = idx < len(models_to_try) - 1
                 if has_fallback and _should_fallback_gemini(exc):
                     logger.warning(

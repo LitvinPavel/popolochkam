@@ -86,6 +86,29 @@ export interface BrainMemoryBackup {
   created_at: string
 }
 
+export interface BrainModelUsage {
+  model: string
+  display_name: string
+  category: string
+  rpm_used: number
+  rpm_limit: number | null
+  tpm_used: number
+  tpm_limit: number | null
+  rpd_used: number
+  rpd_limit: number | null
+  rpd_remaining: number | null
+  tokens_today: number
+  errors_429_today: number
+  last_used_at: string | null
+}
+
+export interface BrainUsageSummary {
+  window_date_pt: string
+  reset_at: string
+  reset_in_sec: number
+  models: BrainModelUsage[]
+}
+
 export interface BrainSyncStatus {
   configured: boolean
   auth_mode: string
@@ -251,6 +274,9 @@ export const brainApi = {
     return requestJson(`/memory/${encodeURIComponent(id)}`, { method: 'DELETE' })
   },
 
+  getUsage(): Promise<BrainUsageSummary> {
+    return requestJson('/usage')
+  },
   getSyncStatus(): Promise<BrainSyncStatus> {
     return requestJson('/memory/sync/status')
   },

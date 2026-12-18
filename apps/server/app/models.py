@@ -218,3 +218,16 @@ class BrainSyncState(Base):
     last_error = Column(Text, nullable=True)
     last_summary = Column(JSONB, nullable=False, default=dict, server_default="{}")
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class AiUsageEvent(Base):
+    __tablename__ = "ai_usage_events"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid())
+    model = Column(String(96), nullable=False, index=True)
+    operation = Column(String(32), nullable=False, default="chat", server_default="chat")
+    status_code = Column(Integer, nullable=False, default=200, server_default="200")
+    prompt_tokens = Column(Integer, nullable=False, default=0, server_default="0")
+    output_tokens = Column(Integer, nullable=False, default=0, server_default="0")
+    total_tokens = Column(Integer, nullable=False, default=0, server_default="0")
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
