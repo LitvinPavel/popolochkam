@@ -82,14 +82,13 @@ const statusTone = computed(() => {
 
 <style scoped>
 .note-card {
-  padding: 13px 15px;
-  border-radius: var(--radius-md);
+  padding: 15px 17px;
+  border-radius: 20px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
-  box-shadow: var(--shadow-sm);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   cursor: pointer;
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
@@ -193,17 +192,17 @@ const statusTone = computed(() => {
 
 .card-title {
   margin: 0;
-  font-size: 0.98rem;
+  font-size: 1.04rem;
   font-weight: 600;
-  line-height: 1.32;
+  line-height: 1.36;
   color: var(--text-primary);
 }
 
 .card-summary {
   margin: 0;
-  font-size: 0.86rem;
+  font-size: 0.92rem;
   color: var(--text-secondary);
-  line-height: 1.45;
+  line-height: 1.5;
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;

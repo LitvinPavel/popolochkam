@@ -135,10 +135,18 @@ function onTouchEnd(e: TouchEvent) {
 }
 
 .note-detail-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 26;
+  margin: -12px -14px 0;
+  padding: calc(var(--safe-top) + 10px) 14px 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  background: color-mix(in srgb, var(--bg-canvas) 90%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 
 .back-btn {
@@ -209,6 +217,11 @@ function onTouchEnd(e: TouchEvent) {
   .note-detail-page {
     padding: 24px;
     gap: 16px;
+  }
+
+  .note-detail-topbar {
+    margin: -24px -24px 0;
+    padding: 16px 24px 10px;
   }
 }
 </style>

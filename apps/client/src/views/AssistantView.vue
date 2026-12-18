@@ -668,7 +668,7 @@ async function loadDigest(days = digestDays.value) {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 18px 18px 98px;
+  padding: 18px 18px 112px;
   display: flex;
   flex-direction: column;
 }
@@ -834,11 +834,11 @@ async function loadDigest(days = digestDays.value) {
 }
 
 .chat-composer-wrap {
-  position: absolute;
+  position: fixed;
   left: 0;
   right: 0;
-  bottom: 0;
-  z-index: 20;
+  bottom: calc(var(--nav-height) + var(--safe-bottom));
+  z-index: 25;
   padding: 22px 14px 12px;
   background: linear-gradient(
     to bottom,
@@ -847,6 +847,13 @@ async function loadDigest(days = digestDays.value) {
     var(--bg-canvas) 100%
   );
   pointer-events: none;
+}
+
+@media (min-width: 820px) {
+  .chat-composer-wrap {
+    bottom: 0;
+    padding: 22px 24px 16px;
+  }
 }
 
 .chat-composer {

@@ -199,7 +199,7 @@ function formatDue(note: Note): { label: string; overdue: boolean } | null {
         class="hide-done-btn"
         @click="clearRecentlyCompleted"
       >
-        Убрать выполненные
+        Убрать
       </button>
     </div>
 
@@ -479,10 +479,10 @@ function formatDue(note: Note): { label: string; overdue: boolean } | null {
 .tasks-page {
   max-width: 820px;
   margin: 0 auto;
-  padding: 14px 16px 36px;
+  padding: 14px 16px 48px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
 }
 
 .tasks-header {
@@ -555,15 +555,16 @@ function formatDue(note: Note): { label: string; overdue: boolean } | null {
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 11px;
+  gap: 6px;
+  padding: 7px 14px;
   border-radius: var(--radius-full);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-secondary);
-  font-size: 0.8rem;
+  font-size: 0.88rem;
   font-weight: 500;
   white-space: nowrap;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
 }
 
 .filter-chip--active {
@@ -595,12 +596,12 @@ function formatDue(note: Note): { label: string; overdue: boolean } | null {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 11px 12px;
-  border-radius: var(--radius-lg);
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 20px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
-  box-shadow: var(--shadow-sm);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .single-task-row--done {
@@ -625,20 +626,20 @@ function formatDue(note: Note): { label: string; overdue: boolean } | null {
 }
 
 .single-task-text {
-  font-size: 1rem;
-  line-height: 1.38;
+  font-size: 1.02rem;
+  line-height: 1.45;
   color: var(--text-primary);
 }
 
 .checklist-card {
-  padding: 12px 13px;
-  border-radius: var(--radius-lg);
+  padding: 14px 16px;
+  border-radius: 20px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
-  box-shadow: var(--shadow-sm);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
+  transition: border-color 0.15s ease;
 }
 
 .checklist-card--done {
@@ -760,16 +761,16 @@ function formatDue(note: Note): { label: string; overdue: boolean } | null {
 }
 
 .task-checkbox {
-  margin-top: 3px;
-  width: 17px;
-  height: 17px;
+  margin-top: 2px;
+  width: 20px;
+  height: 20px;
   flex-shrink: 0;
   accent-color: var(--status-success);
 }
 
 .check-text {
-  font-size: 0.98rem;
-  line-height: 1.38;
+  font-size: 1rem;
+  line-height: 1.45;
   color: var(--text-primary);
 }
 

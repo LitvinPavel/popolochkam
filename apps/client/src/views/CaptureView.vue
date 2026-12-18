@@ -6,7 +6,6 @@ import {
   ArrowRight,
   CheckCircle2,
   CheckSquare,
-  FolderOpen,
   Hash,
   Keyboard,
   Lightbulb,
@@ -195,19 +194,15 @@ onUnmounted(() => {
 <template>
   <main class="capture-page">
     <section class="capture-top">
-      <!-- 1. Куда сохраняем: скелетон при загрузке, чтобы блок не прыгал -->
+      <!-- 1. Пространство: скелетон при загрузке, чтобы блок не прыгал -->
       <div
         v-if="spacesStore.isSupported && !spacesStore.initialized"
         class="destination-bar"
         aria-hidden="true"
       >
-        <span class="destination-label">
-          <FolderOpen :size="13" />
-          <span>Куда</span>
-        </span>
         <div class="destination-chips">
-          <span class="skeleton skeleton-pill" style="width: 78px" />
-          <span class="skeleton skeleton-pill" style="width: 112px" />
+          <span class="skeleton skeleton-pill" style="width: 84px" />
+          <span class="skeleton skeleton-pill" style="width: 116px" />
         </div>
       </div>
 
@@ -215,12 +210,8 @@ onUnmounted(() => {
         v-else-if="spacesStore.spaces.length > 0"
         class="destination-bar"
         role="group"
-        aria-label="Куда сохранить заметку"
+        aria-label="Пространство"
       >
-        <span class="destination-label">
-          <FolderOpen :size="13" />
-          <span>Куда</span>
-        </span>
         <div class="destination-chips">
           <button
             type="button"
@@ -229,7 +220,7 @@ onUnmounted(() => {
             :disabled="recorder.isRecording.value || isSubmitting"
             @click="selectedSpaceId = null"
           >
-            <Lock :size="11" />
+            <Lock :size="13" />
             <span>Личное</span>
           </button>
           <button
@@ -241,7 +232,7 @@ onUnmounted(() => {
             :disabled="recorder.isRecording.value || isSubmitting"
             @click="selectedSpaceId = space.id"
           >
-            <Users :size="11" />
+            <Users :size="13" />
             <span>{{ space.name }}</span>
           </button>
         </div>
@@ -297,24 +288,26 @@ onUnmounted(() => {
           <button
             type="button"
             role="tab"
-            class="mode-tab"
+            class="mode-tab mode-tab--icon"
             :class="{ 'mode-tab--active': inputMode === 'voice' }"
             :aria-selected="inputMode === 'voice'"
+            aria-label="Голос"
+            title="Голос"
             @click="inputMode = 'voice'"
           >
-            <Mic :size="14" />
-            <span>Голос</span>
+            <Mic :size="18" />
           </button>
           <button
             type="button"
             role="tab"
-            class="mode-tab"
+            class="mode-tab mode-tab--icon"
             :class="{ 'mode-tab--active': inputMode === 'text' }"
             :aria-selected="inputMode === 'text'"
+            aria-label="Текст"
+            title="Текст"
             @click="inputMode = 'text'"
           >
-            <Keyboard :size="14" />
-            <span>Текст</span>
+            <Keyboard :size="18" />
           </button>
         </div>
 
@@ -337,10 +330,11 @@ onUnmounted(() => {
             :class="{ 'tag-toggle-btn--open': tagPickerOpen }"
             :disabled="recorder.isRecording.value || isSubmitting"
             :aria-expanded="tagPickerOpen"
+            :aria-label="selectedTag ? 'Сменить тег' : 'Добавить тег'"
+            :title="selectedTag ? 'Сменить тег' : 'Добавить тег'"
             @click="tagPickerOpen = !tagPickerOpen"
           >
-            <Hash :size="13" />
-            <span>{{ selectedTag ? 'Сменить' : 'Тег' }}</span>
+            <Hash :size="17" />
           </button>
         </div>
       </div>
@@ -384,7 +378,7 @@ onUnmounted(() => {
 
     <section v-if="recentNotes.length > 0 && !recorder.isRecording.value" class="recent-strip">
       <div class="recent-header">
-        <span class="recent-title">Последние записи</span>
+        <span class="recent-title">Недавние</span>
         <div class="recent-links">
           <button type="button" class="recent-all-btn" @click="router.push('/tasks')">
             <span>Дела</span>
@@ -453,34 +447,17 @@ onUnmounted(() => {
 .destination-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-}
-
-.destination-label {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 0.8rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-muted);
+  justify-content: center;
+  padding: 2px 0;
 }
 
 .destination-chips {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   overflow-x: auto;
   scrollbar-width: none;
-  padding-right: 12px;
-  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 14px), transparent 100%);
-  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 14px), transparent 100%);
+  padding: 2px 4px;
 }
 
 .destination-chips::-webkit-scrollbar {
@@ -491,14 +468,15 @@ onUnmounted(() => {
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
+  gap: 6px;
+  padding: 7px 14px;
   border-radius: var(--radius-full);
   border: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
+  background: var(--bg-surface);
   color: var(--text-secondary);
-  font-size: 0.84rem;
+  font-size: 0.88rem;
   font-weight: 500;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
 }
 
 .space-chip--active {
@@ -544,6 +522,12 @@ onUnmounted(() => {
   transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 
+.mode-tab--icon {
+  width: 44px;
+  height: 36px;
+  padding: 0;
+}
+
 .mode-tab--active {
   background: var(--bg-surface);
   color: var(--text-primary);
@@ -572,16 +556,15 @@ onUnmounted(() => {
 }
 
 .tag-toggle-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 5px 11px;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
   border-radius: var(--radius-full);
-  border: 1px dashed var(--border-strong);
+  border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-secondary);
-  font-size: 0.84rem;
-  font-weight: 500;
+  transition: border-color 0.15s ease, color 0.15s ease;
 }
 
 .tag-toggle-btn--open {
@@ -672,8 +655,8 @@ onUnmounted(() => {
 .recent-card {
   width: 100%;
   min-width: 0;
-  padding: 10px 13px;
-  border-radius: var(--radius-md);
+  padding: 13px 16px;
+  border-radius: 18px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   display: flex;
@@ -681,7 +664,7 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: 10px;
   text-align: left;
-  transition: border-color 0.15s ease;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .recent-card:hover {
@@ -767,13 +750,13 @@ onUnmounted(() => {
 .kind-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 11px;
+  gap: 6px;
+  padding: 7px 14px;
   border-radius: var(--radius-full);
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 0.84rem;
+  font-size: 0.88rem;
   font-weight: 500;
   white-space: nowrap;
 }

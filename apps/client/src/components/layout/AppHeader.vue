@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { Bell, Brain, CheckCheck, CheckSquare, Lightbulb, LogOut, Mic, Moon, Settings, Sparkles, Sun } from 'lucide-vue-next'
 import AppLogo from '@/components/common/AppLogo.vue'
@@ -39,6 +39,56 @@ const spacesStore = useSpacesStore()
 const { open: openSettingsDrawer } = useSettingsDrawer()
 
 const notifOpen = ref(false)
+const isHeaderHidden = ref(false)
+const lastScrollMap = new WeakMap<EventTarget, number>()
+
+function onAnyScroll(event: Event) {
+  const target = event.target
+  if (!target) return
+  let currentTop = 0
+  if (target === document || target === window || target === document.documentElement || target === document.body) {
+    currentTop = window.scrollY || document.documentElement.scrollTop || 0
+  } else if (target instanceof HTMLElement) {
+    if (target.scrollHeight <= target.clientHeight + 24) return
+    currentTop = target.scrollTop
+  } else {
+    return
+  }
+
+  const key = (target === document || target === window) ? window : target
+  const prevTop = lastScrollMap.get(key) ?? currentTop
+  const delta = currentTop - prevTop
+  lastScrollMap.set(key, currentTop)
+
+  if (currentTop < 32) {
+    isHeaderHidden.value = false
+    return
+  }
+  if (notifOpen.value) {
+    isHeaderHidden.value = false
+    return
+  }
+  if (delta > 8 && currentTop > 56) {
+    isHeaderHidden.value = true
+  } else if (delta < -8) {
+    isHeaderHidden.value = false
+  }
+}
+
+watch(
+  () => route.fullPath,
+  () => {
+    isHeaderHidden.value = false
+  }
+)
+
+onMounted(() => {
+  window.addEventListener('scroll', onAnyScroll, { passive: true, capture: true })
+})
+
+onUnmounted(() => {
+  window.removeEventListener('scroll', onAnyScroll, { capture: true } as EventListenerOptions)
+})
 
 const isPublicRoute = computed(
   () => route.path === '/login' || route.path === '/welcome'
@@ -87,7 +137,7 @@ function handleNotificationClick(id: string, noteId: string) {
 </script>
 
 <template>
-  <header class="app-header">
+  <header class="app-header" :class="{ 'app-header--hidden': isHeaderHidden && !isPublicRoute }">
     <div class="header-inner">
       <RouterLink to="/" class="brand" aria-label="По полочкам" title="По полочкам">
         <AppLogo :size="34" />
@@ -230,6 +280,14 @@ function handleNotificationClick(id: string, noteId: string) {
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border-subtle);
+  transition: transform 0.22s ease, opacity 0.2s ease;
+  will-change: transform, opacity;
+}
+
+.app-header--hidden {
+  transform: translateY(-100%);
+  opacity: 0;
+  pointer-events: none;
 }
 
 .header-inner {

@@ -190,10 +190,18 @@ onMounted(() => {
 }
 
 .limits-header {
+  position: sticky;
+  top: 0;
+  z-index: 26;
+  margin: -16px -14px 0;
+  padding: calc(var(--safe-top) + 12px) 14px 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  background: color-mix(in srgb, var(--bg-canvas) 90%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 
 .limits-title-row {

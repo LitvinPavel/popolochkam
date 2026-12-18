@@ -265,12 +265,17 @@ function handleDelete(noteId: string) {
         v-if="availableTags.length > 0"
         type="button"
         class="tags-toggle-btn"
-        :class="{ 'tags-toggle-btn--active': tagsOpen || Boolean(tagFilter) }"
+        :class="{
+          'tags-toggle-btn--active': tagsOpen || Boolean(tagFilter),
+          'tags-toggle-btn--icon': !tagFilter
+        }"
         :aria-expanded="tagsOpen"
+        :aria-label="tagFilter ? `Тег: ${tagFilter}` : 'Теги'"
+        :title="tagFilter ? `Тег: ${tagFilter}` : 'Теги'"
         @click="tagsOpen = !tagsOpen"
       >
-        <Hash :size="14" />
-        <span>{{ tagFilter ? tagFilter : 'Теги' }}</span>
+        <Hash :size="17" />
+        <span v-if="tagFilter">{{ tagFilter }}</span>
       </button>
     </div>
 
@@ -370,10 +375,10 @@ function handleDelete(noteId: string) {
 .ideas-page {
   max-width: 1200px;
   margin: 0 auto;
-  padding: 14px 16px 32px;
+  padding: 14px 16px 48px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .ideas-header {
@@ -452,8 +457,8 @@ function handleDelete(noteId: string) {
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 12px;
+  gap: 6px;
+  padding: 7px 14px;
   border-radius: var(--radius-full);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
@@ -486,19 +491,21 @@ function handleDelete(noteId: string) {
 
 .search-icon {
   position: absolute;
-  left: 11px;
+  left: 16px;
   color: var(--text-muted);
   pointer-events: none;
 }
 
 .search-input {
   width: 100%;
-  padding: 8px 32px;
-  border-radius: var(--radius-md);
+  min-height: 46px;
+  padding: 0 38px 0 42px;
+  border-radius: 28px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
-  font-size: 0.96rem;
+  font-size: 0.98rem;
   outline: none;
+  transition: border-color 0.15s ease;
 }
 
 .search-input:focus {
@@ -520,16 +527,23 @@ function handleDelete(noteId: string) {
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  height: 36px;
-  padding: 0 12px;
-  border-radius: var(--radius-md);
+  height: 46px;
+  padding: 0 15px;
+  border-radius: var(--radius-full);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-secondary);
   font-size: 0.88rem;
   font-weight: 500;
   white-space: nowrap;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.tags-toggle-btn--icon {
+  width: 46px;
+  padding: 0;
 }
 
 .tags-toggle-btn--active {
