@@ -89,9 +89,8 @@ function handleNotificationClick(id: string, noteId: string) {
 <template>
   <header class="app-header">
     <div class="header-inner">
-      <RouterLink to="/" class="brand">
-        <AppLogo :size="32" />
-        <span class="brand-title">По полочкам</span>
+      <RouterLink to="/" class="brand" aria-label="По полочкам" title="По полочкам">
+        <AppLogo :size="34" />
       </RouterLink>
 
       <nav v-if="!isPublicRoute" class="desktop-nav" aria-label="Основная навигация">
@@ -145,7 +144,7 @@ function handleNotificationClick(id: string, noteId: string) {
             :aria-expanded="notifOpen"
             @click="notifOpen = !notifOpen"
           >
-            <Bell :size="16" />
+            <Bell :size="18" />
             <span v-if="notificationsStore.unreadCount > 0" class="notif-badge">
               {{ notificationsStore.unreadCount > 9 ? '9+' : notificationsStore.unreadCount }}
             </span>

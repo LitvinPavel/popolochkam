@@ -3,11 +3,13 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 
 import { useRouter } from 'vue-router'
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowUp,
   BookOpen,
   Brain,
   Check,
   Cloud,
+  Copy,
   Database,
   FolderPlus,
   History,
@@ -22,7 +24,9 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
   Sparkles,
+  SquarePen,
   Trash2,
   Volume2,
   X
@@ -72,7 +76,9 @@ const savingCat = shallowRef(false)
 const editingThreadId = shallowRef<string | null>(null)
 const editingThreadTitle = shallowRef('')
 
-// Memory editor state
+// Memory panel state (list <-> editor on mobile)
+const memorySearch = shallowRef('')
+const mobileMemoryView = shallowRef<'list' | 'editor'>('list')
 const selectedMemoryId = shallowRef<string | null>(null)
 const memSlug = shallowRef('')
 const memTitle = shallowRef('')
@@ -90,6 +96,9 @@ const backupsLoading = shallowRef(false)
 const backupsList = ref<BrainMemoryBackup[]>([])
 const restoringBackupId = shallowRef<string | null>(null)
 
+// Copy feedback
+const copiedMessageId = shallowRef<string | null>(null)
+
 // Progressive response reveal state
 const streamingMessageId = shallowRef<string | null>(null)
 const streamingText = shallowRef('')
@@ -106,6 +115,36 @@ const ttsInflight = new Map<string, Promise<{ url: string; model: string } | nul
 let currentAudio: HTMLAudioElement | null = null
 let currentAudioMessageId: string | null = null
 
+// Voice recording state
+const recorder = new RecorderService()
+const isRecording = shallowRef(false)
+const recordingSeconds = shallowRef(0)
+let recordingTimer: number | null = null
+
+const activeCategory = computed(() =>
+  categories.value.find((c) => c.id === activeCategoryId.value) ?? null
+)
+const activeThread = computed(() =>
+  threads.value.find((t) => t.id === activeThreadId.value) ?? null
+)
+const filteredThreads = computed(() =>
+  activeCategoryId.value
+    ? threads.value.filter((t) => t.category_id === activeCategoryId.value)
+    : threads.value
+)
+const selectedMemory = computed(() =>
+  memoryFiles.value.find((m) => m.id === selectedMemoryId.value) ?? null
+)
+const filteredMemoryFiles = computed(() => {
+  const q = memorySearch.value.trim().toLowerCase()
+  if (!q) return memoryFiles.value
+  return memoryFiles.value.filter(
+    (f) =>
+      (f.title || '').toLowerCase().includes(q) ||
+      (f.description || '').toLowerCase().includes(q) ||
+      (f.slug || '').toLowerCase().includes(q)
+  )
+})
 const activeTtsMessage = computed(() => {
   const id = playingMessageId.value || pausedMessageId.value || ttsLoadingId.value
   if (!id) return null
@@ -114,7 +153,26 @@ const activeTtsMessage = computed(() => {
 
 function memoryFileName(slug: string): string {
   const parts = (slug || '').split('/')
-  return parts[parts.length - 1] || slug
+  const name = parts[parts.length - 1] || slug
+  return name.replace(/\.md$/i, '')
+}
+
+function memoryFolderLabel(slug: string): string {
+  const parts = (slug || '').split('/')
+  if (parts.length <= 1) return 'Основное'
+  const folder = parts[0]
+  if (folder === 'work') return 'Работа'
+  if (folder === 'life') return 'Жизнь'
+  if (folder === 'projects') return 'Проекты'
+  if (folder === 'topics') return 'Темы'
+  return folder
+}
+
+function humanMemoryTitle(file: BrainMemoryFile): string {
+  if (file.is_index) return 'Главная карта знаний'
+  const t = (file.title || '').trim()
+  if (t && t !== file.slug && !t.includes('/')) return t
+  return memoryFileName(file.slug).replace(/_/g, ' ')
 }
 
 function ensureAudioElement(): HTMLAudioElement {
@@ -175,28 +233,6 @@ function unlockAudioForAutoplay() {
     // ignore autoplay unlock failures
   }
 }
-
-// Voice recording state
-const recorder = new RecorderService()
-const isRecording = shallowRef(false)
-const transcribingAudio = shallowRef(false)
-const recordingSeconds = shallowRef(0)
-let recordingTimer: number | null = null
-
-const activeCategory = computed(() =>
-  categories.value.find((c) => c.id === activeCategoryId.value) ?? null
-)
-const activeThread = computed(() =>
-  threads.value.find((t) => t.id === activeThreadId.value) ?? null
-)
-const filteredThreads = computed(() =>
-  activeCategoryId.value
-    ? threads.value.filter((t) => t.category_id === activeCategoryId.value)
-    : threads.value
-)
-const selectedMemory = computed(() =>
-  memoryFiles.value.find((m) => m.id === selectedMemoryId.value) ?? null
-)
 
 function stopStreaming() {
   if (streamTimer !== null) {
@@ -290,8 +326,21 @@ onBeforeUnmount(() => {
 
 async function scrollToBottom() {
   await nextTick()
-  if (scrollContainer.value) {
-    scrollContainer.value.scrollTop = scrollContainer.value.scrollHeight
+  const el = scrollContainer.value
+  if (el) {
+    el.scrollTop = el.scrollHeight
+  }
+}
+
+async function copyMessage(msg: BrainMessage) {
+  try {
+    await navigator.clipboard.writeText(msg.content)
+    copiedMessageId.value = msg.id
+    window.setTimeout(() => {
+      if (copiedMessageId.value === msg.id) copiedMessageId.value = null
+    }, 1500)
+  } catch {
+    toast.error('Не удалось скопировать текст.')
   }
 }
 
@@ -307,7 +356,12 @@ async function loadInitial() {
     threads.value = allThreads
     memoryFiles.value = mems
     if (!selectedMemoryId.value && mems.length > 0) {
-      selectMemoryFile(mems[0])
+      const first = mems[0]
+      selectedMemoryId.value = first.id
+      memSlug.value = first.slug
+      memTitle.value = first.title
+      memDescription.value = first.description
+      memContent.value = first.content
     }
     if (!activeCategoryId.value && cats.length > 0) {
       activeCategoryId.value = cats[0].id
@@ -581,7 +635,7 @@ async function applyMemorySuggestion(msgId: string, idx: number, sug: BrainMemor
     })
     savedSuggestionKeys.value = new Set([...savedSuggestionKeys.value, key])
     memoryFiles.value = await brainApi.listMemory()
-    toast.success(`Сохранено в память: ${sug.slug}`)
+    toast.success(`Сохранено в память: ${memoryFileName(sug.slug)}`)
   } catch (err) {
     toast.error(humanizeError(err, 'Не удалось сохранить в память.'))
   }
@@ -681,7 +735,7 @@ function formatDuration(sec: number): string {
 }
 
 async function toggleRecording() {
-  if (transcribingAudio.value || sending.value) return
+  if (sending.value) return
   if (isRecording.value) {
     await stopAndSendRecording()
     return
@@ -809,15 +863,16 @@ async function runManualSync() {
     memoryFiles.value = await brainApi.listMemory()
     if (selectedMemoryId.value) {
       const fresh = memoryFiles.value.find((m) => m.id === selectedMemoryId.value)
-      if (fresh) selectMemoryFile(fresh)
-    } else if (memoryFiles.value.length > 0) {
-      selectMemoryFile(memoryFiles.value[0])
+      if (fresh) {
+        memSlug.value = fresh.slug
+        memTitle.value = fresh.title
+        memDescription.value = fresh.description
+        memContent.value = fresh.content
+      }
     }
     if (res.last_status === 'ok') {
       const s = res.last_summary || {}
-      toast.success(
-        `Синхронизация завершена: ↓ ${s.pulled ?? 0} · ↑ ${s.pushed ?? 0}${s.conflicts ? ` · ⚠ ${s.conflicts}` : ''}`
-      )
+      toast.success(`Обновлено: ↓ ${s.pulled ?? 0} · ↑ ${s.pushed ?? 0}`)
     } else if (res.last_status === 'skipped') {
       toast.info(res.last_error || 'Синхронизация с Google Диском не настроена')
     } else if (res.last_error) {
@@ -837,7 +892,7 @@ async function openBackupsModal(file: BrainMemoryFile) {
   try {
     backupsList.value = await brainApi.listMemoryBackups(file.id)
   } catch (err) {
-    toast.error(humanizeError(err, 'Не удалось загрузить резервные копии.'))
+    toast.error(humanizeError(err, 'Не удалось загрузить историю версий.'))
   } finally {
     backupsLoading.value = false
   }
@@ -846,9 +901,7 @@ async function openBackupsModal(file: BrainMemoryFile) {
 async function restoreBackup(backup: BrainMemoryBackup) {
   const file = selectedMemory.value
   if (!file || restoringBackupId.value) return
-  if (!window.confirm('Восстановить эту версию? Текущая версия будет сохранена в резервные копии.')) {
-    return
-  }
+  if (!window.confirm('Восстановить эту версию? Текущая сохранится в истории.')) return
   restoringBackupId.value = backup.id
   try {
     const updated = await brainApi.restoreMemoryBackup(file.id, backup.id)
@@ -865,7 +918,7 @@ async function restoreBackup(backup: BrainMemoryBackup) {
 }
 
 function formatSyncTime(iso: string | null | undefined): string {
-  if (!iso) return 'ещё не выполнялась'
+  if (!iso) return 'ещё не было'
   const dt = new Date(iso)
   if (Number.isNaN(dt.getTime())) return iso
   return dt.toLocaleString('ru-RU', {
@@ -876,21 +929,14 @@ function formatSyncTime(iso: string | null | undefined): string {
   })
 }
 
-function syncBadgeLabel(status: string | undefined): string {
-  if (status === 'synced') return 'Drive'
-  if (status === 'pending_push') return 'ожидает'
-  if (status === 'conflict') return 'конфликт'
-  return 'локально'
-}
-
 function openMemoryPanel() {
   activePanel.value = 'memory'
+  mobileMemoryView.value = 'list'
   sidebarOpen.value = false
   void loadSyncStatus()
   if (memoryFiles.value.length === 0) {
     void brainApi.listMemory().then((list) => {
       memoryFiles.value = list
-      if (list.length > 0 && !selectedMemoryId.value) selectMemoryFile(list[0])
     })
   }
 }
@@ -902,6 +948,7 @@ function selectMemoryFile(file: BrainMemoryFile) {
   memTitle.value = file.title
   memDescription.value = file.description
   memContent.value = file.content
+  mobileMemoryView.value = 'editor'
 }
 
 function startNewMemoryFile() {
@@ -911,19 +958,21 @@ function startNewMemoryFile() {
   memTitle.value = ''
   memDescription.value = ''
   memContent.value = ''
+  mobileMemoryView.value = 'editor'
 }
 
 async function saveMemoryEditor() {
   if (savingMemory.value) return
-  if (!memTitle.value.trim() || !memSlug.value.trim()) {
-    toast.error('Укажите путь (slug) и название файла.')
+  if (!memTitle.value.trim()) {
+    toast.error('Введите заголовок.')
     return
   }
+  const normalizedSlug = memSlug.value.trim() || `topics/${memTitle.value.trim().toLowerCase().replace(/\s+/g, '_')}.md`
   savingMemory.value = true
   try {
     if (isCreatingMemory.value || !selectedMemoryId.value) {
       const saved = await brainApi.upsertMemory({
-        slug: memSlug.value.trim(),
+        slug: normalizedSlug,
         title: memTitle.value.trim(),
         description: memDescription.value.trim(),
         content: memContent.value,
@@ -932,21 +981,26 @@ async function saveMemoryEditor() {
       memoryFiles.value = await brainApi.listMemory()
       const fresh = memoryFiles.value.find((m) => m.id === saved.id) ?? saved
       selectMemoryFile(fresh)
-      toast.success('Файл памяти сохранён')
+      toast.success('Сохранено')
     } else {
       await brainApi.updateMemory(selectedMemoryId.value, {
-        slug: selectedMemory.value?.is_index ? undefined : memSlug.value.trim(),
+        slug: selectedMemory.value?.is_index ? undefined : normalizedSlug,
         title: memTitle.value.trim(),
         description: memDescription.value.trim(),
         content: memContent.value
       })
       memoryFiles.value = await brainApi.listMemory()
       const fresh = memoryFiles.value.find((m) => m.id === selectedMemoryId.value)
-      if (fresh) selectMemoryFile(fresh)
-      toast.success('Память обновлена')
+      if (fresh) {
+        memSlug.value = fresh.slug
+        memTitle.value = fresh.title
+        memDescription.value = fresh.description
+        memContent.value = fresh.content
+      }
+      toast.success('Сохранено')
     }
   } catch (err) {
-    toast.error(humanizeError(err, 'Не удалось сохранить файл памяти.'))
+    toast.error(humanizeError(err, 'Не удалось сохранить.'))
   } finally {
     savingMemory.value = false
   }
@@ -955,14 +1009,17 @@ async function saveMemoryEditor() {
 async function removeSelectedMemory() {
   const file = selectedMemory.value
   if (!file || file.is_index) return
-  if (!window.confirm(`Удалить файл памяти «${file.slug}»?`)) return
+  if (!window.confirm(`Удалить «${humanMemoryTitle(file)}»?`)) return
   try {
     await brainApi.deleteMemory(file.id)
     memoryFiles.value = await brainApi.listMemory()
-    if (memoryFiles.value.length > 0) selectMemoryFile(memoryFiles.value[0])
-    toast.success('Файл памяти удалён')
+    mobileMemoryView.value = 'list'
+    if (memoryFiles.value.length > 0) {
+      selectedMemoryId.value = memoryFiles.value[0].id
+    }
+    toast.success('Удалено')
   } catch (err) {
-    toast.error(humanizeError(err, 'Не удалось удалить файл памяти.'))
+    toast.error(humanizeError(err, 'Не удалось удалить.'))
   }
 }
 
@@ -975,19 +1032,20 @@ function openAppNote(noteId: string) {
   <main class="brain-page">
     <div v-if="sidebarOpen" class="sidebar-backdrop" @click="sidebarOpen = false" />
 
+    <!-- GEMINI-STYLE DRAWER -->
     <aside class="brain-sidebar" :class="{ 'brain-sidebar--open': sidebarOpen }">
       <div class="sidebar-head">
         <div class="sidebar-brand">
-          <Brain :size="18" class="accent-icon" />
+          <Brain :size="22" class="accent-icon" />
           <span>Second Brain</span>
         </div>
         <button
           type="button"
-          class="icon-mini-btn mobile-only"
+          class="icon-tap-btn mobile-only"
           aria-label="Закрыть меню"
           @click="sidebarOpen = false"
         >
-          <X :size="16" />
+          <X :size="22" />
         </button>
       </div>
 
@@ -997,26 +1055,27 @@ function openAppNote(noteId: string) {
         :class="{ 'memory-switch-btn--active': activePanel === 'memory' }"
         @click="openMemoryPanel"
       >
-        <Database :size="15" />
-        <span>Память (index.md + {{ Math.max(0, memoryFiles.length - 1) }})</span>
+        <Database :size="20" />
+        <span class="memory-switch-label">Память</span>
+        <span class="memory-switch-count">{{ memoryFiles.length }}</span>
       </button>
 
       <div class="sidebar-section-head">
-        <span>Категории</span>
+        <span>Разделы</span>
         <button
           type="button"
-          class="icon-mini-btn"
-          title="Новая категория"
-          aria-label="Новая категория"
+          class="icon-tap-btn"
+          title="Новый раздел"
+          aria-label="Новый раздел"
           @click="openNewCategoryForm"
         >
-          <FolderPlus :size="15" />
+          <FolderPlus :size="19" />
         </button>
       </div>
 
       <div class="categories-list">
         <div v-if="categories.length === 0" class="sidebar-empty">
-          Создайте первую категорию (например, «Код», «Планы», «Идеи»).
+          Создайте первый раздел, например «Работа» или «Проекты».
         </div>
         <div
           v-for="cat in categories"
@@ -1031,19 +1090,19 @@ function openAppNote(noteId: string) {
           <div class="row-actions">
             <button
               type="button"
-              class="icon-mini-btn"
-              title="Настроить категорию"
+              class="icon-tap-btn icon-tap-btn--sm"
+              title="Настроить раздел"
               @click.stop="openEditCategoryForm(cat)"
             >
-              <Pencil :size="12" />
+              <Pencil :size="15" />
             </button>
             <button
               type="button"
-              class="icon-mini-btn icon-mini-btn--danger"
-              title="Удалить категорию"
+              class="icon-tap-btn icon-tap-btn--sm icon-tap-btn--danger"
+              title="Удалить раздел"
               @click.stop="removeCategory(cat)"
             >
-              <Trash2 :size="12" />
+              <Trash2 :size="15" />
             </button>
           </div>
         </div>
@@ -1053,18 +1112,18 @@ function openAppNote(noteId: string) {
         <span>Чаты</span>
         <button
           type="button"
-          class="icon-mini-btn"
+          class="icon-tap-btn"
           title="Новый чат"
           aria-label="Новый чат"
           @click="createNewThread"
         >
-          <MessageSquarePlus :size="15" />
+          <MessageSquarePlus :size="19" />
         </button>
       </div>
 
       <div class="threads-list">
         <div v-if="filteredThreads.length === 0" class="sidebar-empty">
-          Нет чатов в этой категории.
+          Пока нет чатов в этом разделе.
         </div>
         <div
           v-for="t in filteredThreads"
@@ -1089,210 +1148,272 @@ function openAppNote(noteId: string) {
             <div class="row-actions">
               <button
                 type="button"
-                class="icon-mini-btn"
+                class="icon-tap-btn icon-tap-btn--sm"
                 title="Переименовать"
                 @click.stop="startRenameThread(t)"
               >
-                <Pencil :size="12" />
+                <Pencil :size="15" />
               </button>
               <button
                 type="button"
-                class="icon-mini-btn icon-mini-btn--danger"
+                class="icon-tap-btn icon-tap-btn--sm icon-tap-btn--danger"
                 title="Удалить чат"
                 @click.stop="removeThread(t)"
               >
-                <Trash2 :size="12" />
+                <Trash2 :size="15" />
               </button>
             </div>
           </template>
         </div>
       </div>
+
+      <div class="sidebar-footer">
+        <button type="button" class="sidebar-new-chat-btn" @click="createNewThread">
+          <SquarePen :size="19" />
+          <span>Новый чат</span>
+        </button>
+      </div>
     </aside>
 
+    <!-- MAIN CONTENT -->
     <section class="brain-main">
       <header class="brain-topbar">
         <div class="topbar-left">
           <button
+            v-if="activePanel === 'memory' && mobileMemoryView === 'editor'"
             type="button"
-            class="icon-mini-btn mobile-only"
-            aria-label="Открыть категории и чаты"
+            class="icon-tap-btn mobile-only"
+            aria-label="Назад к списку"
+            @click="mobileMemoryView = 'list'"
+          >
+            <ArrowLeft :size="22" />
+          </button>
+          <button
+            v-else
+            type="button"
+            class="icon-tap-btn mobile-only"
+            aria-label="Открыть меню"
             @click="sidebarOpen = true"
           >
-            <Menu :size="18" />
+            <Menu :size="22" />
           </button>
           <h1 class="topbar-title">
             {{
               activePanel === 'memory'
-                ? 'Память Second Brain'
+                ? mobileMemoryView === 'editor' && !isCreatingMemory && selectedMemory
+                  ? humanMemoryTitle(selectedMemory)
+                  : isCreatingMemory && mobileMemoryView === 'editor'
+                    ? 'Новая запись'
+                    : 'Память'
                 : activeThread?.title || activeCategory?.name || 'Second Brain'
             }}
           </h1>
         </div>
 
         <div class="topbar-right">
-          <label v-if="activePanel === 'chat'" class="notes-toggle" title="Подключать релевантные заметки из «По полочкам»">
-            <input v-model="useNotesContext" type="checkbox" />
-            <span>Заметки</span>
-          </label>
-          <button
-            v-if="activePanel === 'chat'"
-            type="button"
-            class="topbar-action-btn"
-            @click="createNewThread"
-          >
-            <Plus :size="14" />
-            <span>Новый чат</span>
-          </button>
+          <template v-if="activePanel === 'chat'">
+            <button
+              type="button"
+              class="icon-tap-btn"
+              :class="{ 'icon-tap-btn--active': useNotesContext }"
+              :title="useNotesContext ? 'Заметки подключены' : 'Заметки отключены'"
+              aria-label="Использовать заметки"
+              @click="useNotesContext = !useNotesContext"
+            >
+              <BookOpen :size="20" />
+            </button>
+            <button
+              type="button"
+              class="icon-tap-btn"
+              title="Новый чат"
+              aria-label="Новый чат"
+              @click="createNewThread"
+            >
+              <SquarePen :size="21" />
+            </button>
+          </template>
           <button
             v-else
             type="button"
-            class="topbar-action-btn"
+            class="topbar-pill-btn"
             @click="activePanel = 'chat'"
           >
-            <Sparkles :size="14" />
+            <Sparkles :size="16" />
             <span>К чату</span>
           </button>
         </div>
       </header>
 
-      <!-- MEMORY PANEL -->
-      <div v-if="activePanel === 'memory'" class="memory-pane">
-        <div class="sync-bar">
-          <div class="sync-bar-info">
-            <Cloud :size="14" class="sync-icon" />
-            <template v-if="syncStatus && !syncStatus.configured">
-              <span class="sync-text sync-text--muted">Google Диск не настроен</span>
-            </template>
-            <template v-else-if="syncStatus">
-              <span
-                class="sync-dot"
-                :class="`sync-dot--${syncStatus.last_status}`"
-              />
-              <span class="sync-text">
-                Последняя синхронизация: <strong>{{ formatSyncTime(syncStatus.last_sync_at) }}</strong>
-              </span>
-              <span
-                v-if="syncStatus.last_status === 'ok' && syncStatus.last_summary"
-                class="sync-counts"
-              >
-                ↓ {{ syncStatus.last_summary.pulled ?? 0 }} · ↑ {{ syncStatus.last_summary.pushed ?? 0 }}
-                <template v-if="syncStatus.last_summary.conflicts">
-                  · ⚠ {{ syncStatus.last_summary.conflicts }}
-                </template>
-              </span>
-              <span
-                v-if="syncStatus.last_error"
-                class="sync-error"
-                :title="syncStatus.last_error"
-              >
-                <AlertTriangle :size="12" />
-                {{ syncStatus.last_error }}
-              </span>
-            </template>
-            <span v-else class="sync-text sync-text--muted">Проверка статуса…</span>
-          </div>
-          <button
-            type="button"
-            class="topbar-action-btn"
-            :disabled="syncingNow || (syncStatus !== null && !syncStatus.configured)"
-            @click="runManualSync"
-          >
-            <RefreshCw :size="13" :class="{ 'spin-icon': syncingNow }" />
-            <span>{{ syncingNow ? 'Синхронизация…' : 'Синхронизировать сейчас' }}</span>
-          </button>
-        </div>
+      <!-- FLOATING CIRCULAR TTS CONTROL (GEMINI STYLE: TOP-RIGHT) -->
+      <div
+        v-if="activePanel === 'chat' && activeTtsMessage"
+        class="tts-float-corner"
+      >
+        <button
+          type="button"
+          class="tts-float-circle"
+          :disabled="ttsLoadingId === activeTtsMessage.id"
+          :aria-label="playingMessageId === activeTtsMessage.id ? 'Пауза' : 'Продолжить озвучку'"
+          :title="playingMessageId === activeTtsMessage.id ? 'Пауза' : 'Продолжить'"
+          @click="toggleTts(activeTtsMessage)"
+        >
+          <Loader2 v-if="ttsLoadingId === activeTtsMessage.id" :size="20" class="spin-icon" />
+          <Pause v-else-if="playingMessageId === activeTtsMessage.id" :size="20" />
+          <Play v-else :size="20" />
+        </button>
+        <button
+          v-if="playingMessageId === activeTtsMessage.id || pausedMessageId === activeTtsMessage.id"
+          type="button"
+          class="tts-float-reset"
+          aria-label="Остановить и сбросить"
+          title="Остановить"
+          @click="stopTtsMessage(activeTtsMessage)"
+        >
+          <X :size="14" />
+        </button>
+      </div>
 
+      <!-- MEMORY PANEL (HUMAN-FRIENDLY 2-STEP UX) -->
+      <div
+        v-if="activePanel === 'memory'"
+        class="memory-pane"
+        :class="`memory-pane--${mobileMemoryView}`"
+      >
         <div class="memory-workspace">
+          <!-- LIST COLUMN -->
           <div class="memory-files-col">
-            <div class="memory-files-head">
-              <span>Файлы</span>
-              <button type="button" class="topbar-action-btn" @click="startNewMemoryFile">
-                <Plus :size="13" />
-                <span>Новый</span>
+            <div class="memory-sync-card">
+              <div class="sync-info-line">
+                <Cloud :size="16" class="sync-icon" />
+                <template v-if="syncStatus && !syncStatus.configured">
+                  <span>Google Диск не подключён</span>
+                </template>
+                <template v-else-if="syncStatus">
+                  <span class="sync-dot" :class="`sync-dot--${syncStatus.last_status}`" />
+                  <span>Обновлено {{ formatSyncTime(syncStatus.last_sync_at) }}</span>
+                </template>
+                <span v-else>Проверка…</span>
+              </div>
+              <button
+                type="button"
+                class="icon-tap-btn"
+                title="Синхронизировать с Google Диском"
+                aria-label="Синхронизировать"
+                :disabled="syncingNow || (syncStatus !== null && !syncStatus.configured)"
+                @click="runManualSync"
+              >
+                <RefreshCw :size="18" :class="{ 'spin-icon': syncingNow }" />
               </button>
             </div>
-            <button
-              v-for="file in memoryFiles"
-              :key="file.id"
-              type="button"
-              class="memory-file-item"
-              :class="{ 'memory-file-item--active': !isCreatingMemory && selectedMemoryId === file.id }"
-              @click="selectMemoryFile(file)"
-            >
-              <span class="mf-slug">{{ file.slug }}</span>
-              <span class="mf-title">{{ file.title }}</span>
-              <div class="mf-badges">
-                <span v-if="file.is_index" class="mf-badge">index</span>
-                <span
-                  class="mf-sync-badge"
-                  :class="`mf-sync-badge--${file.sync_status || 'local'}`"
-                  :title="file.sync_error || undefined"
-                >
-                  {{ syncBadgeLabel(file.sync_status) }}
-                </span>
+
+            <div class="memory-search-row">
+              <div class="memory-search-box">
+                <Search :size="17" class="search-icon" />
+                <input
+                  v-model="memorySearch"
+                  type="text"
+                  placeholder="Поиск в памяти"
+                />
               </div>
-            </button>
+              <button
+                type="button"
+                class="btn-primary btn-primary--round"
+                title="Новая запись"
+                aria-label="Новая запись"
+                @click="startNewMemoryFile"
+              >
+                <Plus :size="20" />
+              </button>
+            </div>
+
+            <div class="memory-list-scroll">
+              <div v-if="filteredMemoryFiles.length === 0" class="sidebar-empty">
+                Ничего не найдено.
+              </div>
+              <button
+                v-for="file in filteredMemoryFiles"
+                :key="file.id"
+                type="button"
+                class="memory-file-item"
+                :class="{ 'memory-file-item--active': !isCreatingMemory && selectedMemoryId === file.id }"
+                @click="selectMemoryFile(file)"
+              >
+                <div class="mf-top">
+                  <span class="mf-title">{{ humanMemoryTitle(file) }}</span>
+                  <span class="mf-folder">{{ file.is_index ? 'Индекс' : memoryFolderLabel(file.slug) }}</span>
+                </div>
+                <span v-if="file.description" class="mf-desc">{{ file.description }}</span>
+                <div v-if="file.sync_status === 'conflict' || file.sync_status === 'pending_push'" class="mf-status-row">
+                  <span v-if="file.sync_status === 'conflict'" class="mf-warn">
+                    <AlertTriangle :size="12" /> Конфликт версий
+                  </span>
+                  <span v-else class="mf-pending">Ожидает отправки</span>
+                </div>
+              </button>
+            </div>
           </div>
 
+          <!-- EDITOR COLUMN -->
           <div class="memory-editor-col">
-            <div
-              v-if="selectedMemory?.sync_error"
-              class="mem-conflict-banner"
-            >
-              <AlertTriangle :size="14" />
+            <div v-if="selectedMemory?.sync_error" class="mem-conflict-banner">
+              <AlertTriangle :size="16" />
               <span>{{ selectedMemory.sync_error }}</span>
             </div>
-            <div class="mem-form-grid">
-              <label class="mem-field">
-                <span>Путь (slug)</span>
+
+            <label class="mem-field">
+              <span>Заголовок</span>
+              <input v-model="memTitle" type="text" placeholder="О чём эта запись" />
+            </label>
+
+            <label class="mem-field">
+              <span>Кратко</span>
+              <input
+                v-model="memDescription"
+                type="text"
+                placeholder="Одно предложение — чтобы ИИ знал, когда сюда заглянуть"
+              />
+            </label>
+
+            <label class="mem-field mem-field--grow">
+              <span>Текст</span>
+              <textarea
+                v-model="memContent"
+                class="mem-textarea"
+                placeholder="Запишите факты, договорённости, планы или правила…"
+              />
+            </label>
+
+            <details class="mem-advanced">
+              <summary>Папка и имя файла</summary>
+              <label class="mem-field mem-field--nested">
                 <input
                   v-model="memSlug"
                   type="text"
                   :disabled="!isCreatingMemory && Boolean(selectedMemory?.is_index)"
-                  placeholder="topics/my_project.md"
+                  placeholder="topics/my_topic.md"
                 />
               </label>
-              <label class="mem-field">
-                <span>Название</span>
-                <input v-model="memTitle" type="text" placeholder="Краткое название темы" />
-              </label>
-            </div>
-            <label class="mem-field">
-              <span>Описание (для оглавления в index.md)</span>
-              <input
-                v-model="memDescription"
-                type="text"
-                placeholder="Одно предложение — о чём этот файл"
-              />
-            </label>
-            <label class="mem-field mem-field--grow">
-              <span>Содержимое (Markdown)</span>
-              <textarea
-                v-model="memContent"
-                class="mem-textarea"
-                placeholder="Факты, решения, правила и контекст…"
-              />
-            </label>
+            </details>
 
             <div class="mem-editor-actions">
               <div class="mem-actions-left">
                 <button
                   v-if="!isCreatingMemory && selectedMemory && !selectedMemory.is_index"
                   type="button"
-                  class="btn-danger-ghost"
+                  class="btn-ghost-danger"
                   @click="removeSelectedMemory"
                 >
-                  <Trash2 :size="14" />
+                  <Trash2 :size="17" />
                   <span>Удалить</span>
                 </button>
                 <button
                   v-if="!isCreatingMemory && selectedMemory && ((selectedMemory.backup_count ?? 0) > 0 || selectedMemory.sync_status === 'conflict')"
                   type="button"
-                  class="topbar-action-btn"
+                  class="topbar-pill-btn"
                   @click="openBackupsModal(selectedMemory)"
                 >
-                  <History :size="13" />
-                  <span>Бэкапы ({{ selectedMemory.backup_count ?? 0 }})</span>
+                  <History :size="16" />
+                  <span>История ({{ selectedMemory.backup_count ?? 0 }})</span>
                 </button>
               </div>
               <button
@@ -1301,8 +1422,8 @@ function openAppNote(noteId: string) {
                 :disabled="savingMemory"
                 @click="saveMemoryEditor"
               >
-                <Loader2 v-if="savingMemory" :size="14" class="spin-icon" />
-                <Save v-else :size="14" />
+                <Loader2 v-if="savingMemory" :size="17" class="spin-icon" />
+                <Save v-else :size="17" />
                 <span>Сохранить</span>
               </button>
             </div>
@@ -1310,22 +1431,21 @@ function openAppNote(noteId: string) {
         </div>
       </div>
 
-      <!-- CHAT PANEL -->
+      <!-- CHAT PANEL (GEMINI STYLE) -->
       <template v-else>
         <div ref="scrollContainer" class="chat-scroll">
           <div v-if="loadingInitial || loadingMessages" class="chat-center-muted">
-            <Loader2 :size="20" class="spin-icon" />
+            <Loader2 :size="22" class="spin-icon" />
             <span>Загрузка…</span>
           </div>
 
           <div v-else-if="messages.length === 0" class="chat-empty">
             <div class="chat-empty-badge">
-              <Brain :size="24" />
+              <Sparkles :size="28" />
             </div>
-            <h2>Личный Second Brain</h2>
+            <h2>Чем помочь?</h2>
             <p>
-              Свободный чат с памятью <code>index.md</code> + чанки и контекстом ваших заметок.
-              Можно писать текстом или отправлять голосовые — ответ озвучится автоматически.
+              Напишите или продиктуйте вопрос — голосовой ответ включится сам.
             </p>
           </div>
 
@@ -1336,67 +1456,68 @@ function openAppNote(noteId: string) {
               class="msg-row"
               :class="`msg-row--${msg.role}`"
             >
-              <div v-if="msg.role === 'assistant'" class="msg-avatar" aria-hidden="true">
-                <Sparkles :size="14" />
-              </div>
-
               <div class="msg-bubble">
                 <p class="msg-content">{{ msg.role === 'assistant' ? getDisplayedContent(msg) : msg.content }}</p>
 
                 <div v-if="msg.role === 'assistant'" class="msg-footer">
-                  <div class="msg-meta-pills">
+                  <div class="msg-actions-row">
                     <button
                       type="button"
-                      class="tts-btn"
+                      class="msg-icon-btn"
+                      :title="copiedMessageId === msg.id ? 'Скопировано' : 'Копировать'"
+                      aria-label="Копировать"
+                      @click="copyMessage(msg)"
+                    >
+                      <Check v-if="copiedMessageId === msg.id" :size="19" />
+                      <Copy v-else :size="19" />
+                    </button>
+
+                    <button
+                      type="button"
+                      class="msg-icon-btn msg-icon-btn--right"
                       :class="{
-                        'tts-btn--playing': playingMessageId === msg.id,
-                        'tts-btn--paused': pausedMessageId === msg.id
+                        'msg-icon-btn--active': playingMessageId === msg.id || pausedMessageId === msg.id
                       }"
                       :disabled="ttsLoadingId === msg.id"
                       :title="
-                        playingMessageId === msg.id
-                          ? 'Поставить на паузу'
-                          : pausedMessageId === msg.id
-                            ? 'Продолжить воспроизведение'
-                            : 'Озвучить ответ'
-                      "
-                      @click="toggleTts(msg)"
-                    >
-                      <Loader2 v-if="ttsLoadingId === msg.id" :size="13" class="spin-icon" />
-                      <Pause v-else-if="playingMessageId === msg.id" :size="12" />
-                      <Play v-else-if="pausedMessageId === msg.id" :size="12" />
-                      <Volume2 v-else :size="13" />
-                      <span>{{
                         playingMessageId === msg.id
                           ? 'Пауза'
                           : pausedMessageId === msg.id
                             ? 'Продолжить'
                             : 'Озвучить'
-                      }}</span>
+                      "
+                      aria-label="Озвучить ответ"
+                      @click="toggleTts(msg)"
+                    >
+                      <Loader2 v-if="ttsLoadingId === msg.id" :size="20" class="spin-icon" />
+                      <Pause v-else-if="playingMessageId === msg.id" :size="20" />
+                      <Play v-else-if="pausedMessageId === msg.id" :size="20" />
+                      <Volume2 v-else :size="21" />
                     </button>
+                  </div>
 
-                    <span v-if="msg.meta?.model" class="meta-pill">{{ msg.meta.model }}</span>
+                  <div
+                    v-if="(msg.meta?.used_memory_slugs && msg.meta.used_memory_slugs.length > 0) || (msg.meta?.used_notes && msg.meta.used_notes.length > 0)"
+                    class="msg-meta-pills"
+                  >
                     <span
                       v-for="slug in msg.meta?.used_memory_slugs || []"
                       :key="`${msg.id}-${slug}`"
                       class="meta-pill meta-pill--mem"
                       :title="slug"
                     >
-                      <Database :size="10" class="meta-pill-icon" />
+                      <Database :size="12" class="meta-pill-icon" />
                       <span class="meta-pill-text">{{ memoryFileName(slug) }}</span>
                     </span>
-                  </div>
-
-                  <div v-if="msg.meta?.used_notes && msg.meta.used_notes.length > 0" class="used-notes">
-                    <BookOpen :size="11" />
                     <button
-                      v-for="note in msg.meta.used_notes"
+                      v-for="note in msg.meta?.used_notes || []"
                       :key="note.id"
                       type="button"
                       class="note-link-pill"
                       @click="openAppNote(note.id)"
                     >
-                      {{ note.title }}
+                      <BookOpen :size="12" class="meta-pill-icon" />
+                      <span class="meta-pill-text">{{ note.title }}</span>
                     </button>
                   </div>
 
@@ -1410,7 +1531,7 @@ function openAppNote(noteId: string) {
                       class="mem-sug-card"
                     >
                       <div class="mem-sug-info">
-                        <strong>Сохранить в память ({{ sug.slug }})?</strong>
+                        <strong>Сохранить в память: {{ memoryFileName(sug.slug) }}</strong>
                         <span>{{ sug.content_append }}</span>
                       </div>
                       <button
@@ -1419,8 +1540,8 @@ function openAppNote(noteId: string) {
                         :disabled="savedSuggestionKeys.has(suggestionKey(msg.id, sIdx))"
                         @click="applyMemorySuggestion(msg.id, sIdx, sug)"
                       >
-                        <Check v-if="savedSuggestionKeys.has(suggestionKey(msg.id, sIdx))" :size="13" />
-                        <Save v-else :size="13" />
+                        <Check v-if="savedSuggestionKeys.has(suggestionKey(msg.id, sIdx))" :size="15" />
+                        <Save v-else :size="15" />
                         <span>{{ savedSuggestionKeys.has(suggestionKey(msg.id, sIdx)) ? 'Сохранено' : 'Сохранить' }}</span>
                       </button>
                     </div>
@@ -1430,43 +1551,11 @@ function openAppNote(noteId: string) {
             </div>
 
             <div v-if="sending" class="msg-row msg-row--assistant">
-              <div class="msg-avatar">
-                <Loader2 :size="14" class="spin-icon" />
+              <div class="msg-bubble msg-bubble--thinking">
+                <Loader2 :size="18" class="spin-icon" />
+                <span>Думаю…</span>
               </div>
-              <div class="msg-bubble msg-bubble--thinking">Думаю…</div>
             </div>
-          </div>
-        </div>
-
-        <div v-if="activeTtsMessage" class="tts-floating-wrap">
-          <div class="tts-floating-pill">
-            <button
-              type="button"
-              class="tts-floating-toggle"
-              :disabled="ttsLoadingId === activeTtsMessage.id"
-              :aria-label="playingMessageId === activeTtsMessage.id ? 'Поставить на паузу' : 'Продолжить озвучку'"
-              @click="toggleTts(activeTtsMessage)"
-            >
-              <Loader2 v-if="ttsLoadingId === activeTtsMessage.id" :size="15" class="spin-icon" />
-              <Pause v-else-if="playingMessageId === activeTtsMessage.id" :size="15" />
-              <Play v-else :size="15" />
-              <span>{{
-                ttsLoadingId === activeTtsMessage.id
-                  ? 'Озвучка…'
-                  : playingMessageId === activeTtsMessage.id
-                    ? 'Пауза'
-                    : 'Продолжить'
-              }}</span>
-            </button>
-            <button
-              type="button"
-              class="tts-floating-close"
-              title="Остановить и закрыть"
-              aria-label="Остановить и закрыть"
-              @click="stopTtsMessage(activeTtsMessage)"
-            >
-              <X :size="14" />
-            </button>
           </div>
         </div>
 
@@ -1475,25 +1564,25 @@ function openAppNote(noteId: string) {
             <template v-if="isRecording">
               <div class="recording-bar">
                 <span class="rec-dot" />
-                <span class="rec-label">Запись… {{ formatDuration(recordingSeconds) }}</span>
+                <span class="rec-label">Запись · {{ formatDuration(recordingSeconds) }}</span>
               </div>
               <button
                 type="button"
-                class="mic-btn mic-btn--cancel"
-                title="Отменить запись"
+                class="composer-icon-btn composer-icon-btn--danger"
+                title="Отменить"
                 aria-label="Отменить запись"
                 @click="cancelRecording"
               >
-                <X :size="16" />
+                <X :size="20" />
               </button>
               <button
                 type="button"
                 class="send-btn send-btn--stop"
-                title="Остановить и отправить"
+                title="Отправить"
                 aria-label="Остановить и отправить"
                 @click="stopAndSendRecording"
               >
-                <ArrowUp :size="18" />
+                <ArrowUp :size="21" />
               </button>
             </template>
             <template v-else>
@@ -1502,28 +1591,28 @@ function openAppNote(noteId: string) {
                 rows="1"
                 class="composer-input"
                 placeholder="Сообщение"
-                :disabled="sending || transcribingAudio"
+                :disabled="sending"
                 @keydown="handleComposerKeydown"
               />
               <button
                 type="button"
-                class="mic-btn"
-                :disabled="sending || transcribingAudio"
-                title="Записать голосовое сообщение"
+                class="composer-icon-btn"
+                :disabled="sending"
+                title="Голосовое сообщение"
                 aria-label="Записать голосовое сообщение"
                 @click="toggleRecording"
               >
-                <Loader2 v-if="transcribingAudio" :size="16" class="spin-icon" />
-                <Mic v-else :size="17" />
+                <Mic :size="21" />
               </button>
               <button
+                v-if="composerText.trim() || sending"
                 type="submit"
                 class="send-btn"
-                :disabled="sending || transcribingAudio || !composerText.trim()"
+                :disabled="sending || !composerText.trim()"
                 aria-label="Отправить"
               >
-                <Loader2 v-if="sending" :size="16" class="spin-icon" />
-                <ArrowUp v-else :size="18" />
+                <Loader2 v-if="sending" :size="20" class="spin-icon" />
+                <ArrowUp v-else :size="21" />
               </button>
             </template>
           </form>
@@ -1531,33 +1620,33 @@ function openAppNote(noteId: string) {
       </template>
     </section>
 
-    <!-- CATEGORY MODAL -->
+    <!-- MODALS -->
     <Teleport to="body">
       <div v-if="showCatForm" class="modal-backdrop" @click="showCatForm = false">
         <div class="modal-card" role="dialog" aria-modal="true" @click.stop>
           <div class="modal-head">
-            <h3>{{ editingCatId ? 'Редактировать категорию' : 'Новая категория' }}</h3>
-            <button type="button" class="icon-mini-btn" @click="showCatForm = false">
-              <X :size="16" />
+            <h3>{{ editingCatId ? 'Настроить раздел' : 'Новый раздел' }}</h3>
+            <button type="button" class="icon-tap-btn" @click="showCatForm = false">
+              <X :size="20" />
             </button>
           </div>
           <label class="mem-field">
             <span>Название</span>
-            <input v-model="catName" type="text" placeholder="Например: Проекты, Дом, Код" />
+            <input v-model="catName" type="text" placeholder="Например: Работа, Дом, Проекты" />
           </label>
           <label class="mem-field">
-            <span>Системный промпт категории (необязательно)</span>
+            <span>Инструкции для ИИ (необязательно)</span>
             <textarea
               v-model="catPrompt"
               rows="4"
               class="mem-textarea mem-textarea--sm"
-              placeholder="Дополнительные правила и стиль ответов для всех чатов этой категории…"
+              placeholder="Стиль и правила ответов для всех чатов в этом разделе…"
             />
           </label>
           <div class="mem-editor-actions">
-            <button type="button" class="topbar-action-btn" @click="showCatForm = false">Отмена</button>
+            <button type="button" class="topbar-pill-btn" @click="showCatForm = false">Отмена</button>
             <button type="button" class="btn-primary" :disabled="savingCat || !catName.trim()" @click="submitCategoryForm">
-              <Save :size="14" />
+              <Save :size="16" />
               <span>Сохранить</span>
             </button>
           </div>
@@ -1567,34 +1656,34 @@ function openAppNote(noteId: string) {
       <div v-if="showBackupsModal" class="modal-backdrop" @click="showBackupsModal = false">
         <div class="modal-card modal-card--wide" role="dialog" aria-modal="true" @click.stop>
           <div class="modal-head">
-            <h3>Резервные копии: {{ selectedMemory?.slug }}</h3>
-            <button type="button" class="icon-mini-btn" @click="showBackupsModal = false">
-              <X :size="16" />
+            <h3>История: {{ selectedMemory ? humanMemoryTitle(selectedMemory) : '' }}</h3>
+            <button type="button" class="icon-tap-btn" @click="showBackupsModal = false">
+              <X :size="20" />
             </button>
           </div>
           <div v-if="backupsLoading" class="chat-center-muted">
-            <Loader2 :size="16" class="spin-icon" />
+            <Loader2 :size="18" class="spin-icon" />
             <span>Загрузка…</span>
           </div>
           <div v-else-if="backupsList.length === 0" class="sidebar-empty">
-            Резервных копий пока нет.
+            Сохранённых версий пока нет.
           </div>
           <div v-else class="backups-list">
             <div v-for="b in backupsList" :key="b.id" class="backup-item">
               <div class="backup-head">
                 <span class="backup-meta">
-                  <strong>{{ b.source === 'drive' ? 'Google Диск' : 'Локальная БД' }}</strong>
+                  <strong>{{ b.source === 'drive' ? 'Google Диск' : 'Локально' }}</strong>
                   · {{ formatSyncTime(b.created_at) }}
                 </span>
                 <button
                   type="button"
-                  class="topbar-action-btn"
+                  class="topbar-pill-btn"
                   :disabled="restoringBackupId === b.id"
                   @click="restoreBackup(b)"
                 >
-                  <Loader2 v-if="restoringBackupId === b.id" :size="12" class="spin-icon" />
-                  <RotateCcw v-else :size="12" />
-                  <span>Восстановить</span>
+                  <Loader2 v-if="restoringBackupId === b.id" :size="14" class="spin-icon" />
+                  <RotateCcw v-else :size="14" />
+                  <span>Вернуть</span>
                 </button>
               </div>
               <pre class="backup-preview">{{ b.content.slice(0, 600) }}{{ b.content.length > 600 ? '…' : '' }}</pre>
@@ -1616,14 +1705,15 @@ function openAppNote(noteId: string) {
   background: var(--bg-canvas);
 }
 
+/* DRAWER (GEMINI PROPORTIONS) */
 .brain-sidebar {
-  width: 268px;
+  width: 300px;
   flex-shrink: 0;
   background: var(--bg-surface);
   border-right: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
-  padding: 12px;
+  padding: 16px 14px;
   gap: 10px;
   overflow-y: auto;
 }
@@ -1636,14 +1726,16 @@ function openAppNote(noteId: string) {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  padding: 2px 4px 6px;
 }
 
 .sidebar-brand {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 10px;
   font-weight: 700;
-  font-size: 0.96rem;
+  font-size: 1.18rem;
+  letter-spacing: -0.01em;
 }
 
 .accent-icon {
@@ -1653,15 +1745,16 @@ function openAppNote(noteId: string) {
 .memory-switch-btn {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: var(--radius-md);
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 14px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-canvas);
   color: var(--text-primary);
-  font-size: 0.82rem;
-  font-weight: 600;
+  font-size: 1rem;
+  font-weight: 500;
   text-align: left;
+  min-height: 48px;
 }
 
 .memory-switch-btn--active {
@@ -1670,30 +1763,37 @@ function openAppNote(noteId: string) {
   color: var(--accent-primary-text);
 }
 
+.memory-switch-label {
+  flex: 1;
+}
+
+.memory-switch-count {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
 .sidebar-section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 0.72rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: 0.85rem;
+  font-weight: 500;
   color: var(--text-muted);
-  margin-top: 4px;
+  padding: 8px 6px 2px;
 }
 
 .categories-list,
 .threads-list {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 
 .sidebar-empty {
-  font-size: 0.78rem;
+  font-size: 0.92rem;
   color: var(--text-muted);
-  padding: 6px 4px;
-  line-height: 1.35;
+  padding: 10px 8px;
+  line-height: 1.45;
 }
 
 .cat-row,
@@ -1701,8 +1801,9 @@ function openAppNote(noteId: string) {
   display: flex;
   align-items: center;
   gap: 2px;
-  border-radius: var(--radius-sm);
-  padding-right: 2px;
+  border-radius: 12px;
+  padding-right: 4px;
+  min-height: 46px;
 }
 
 .cat-row--active,
@@ -1716,13 +1817,13 @@ function openAppNote(noteId: string) {
   min-width: 0;
   border: none;
   background: transparent;
-  padding: 6px 8px;
+  padding: 10px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
   text-align: left;
-  font-size: 0.84rem;
+  font-size: 0.98rem;
   color: var(--text-primary);
 }
 
@@ -1734,25 +1835,25 @@ function openAppNote(noteId: string) {
 }
 
 .cat-count {
-  font-size: 0.72rem;
+  font-size: 0.84rem;
   color: var(--text-muted);
 }
 
 .thread-rename-input {
   flex: 1;
   min-width: 0;
-  padding: 5px 8px;
-  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  border-radius: 10px;
   border: 1px solid var(--accent-primary);
   background: var(--bg-canvas);
   color: var(--text-primary);
-  font-size: 0.82rem;
+  font-size: 0.96rem;
 }
 
 .row-actions {
   display: inline-flex;
   align-items: center;
-  opacity: 0.65;
+  opacity: 0.7;
 }
 
 .cat-row:hover .row-actions,
@@ -1760,10 +1861,30 @@ function openAppNote(noteId: string) {
   opacity: 1;
 }
 
-.icon-mini-btn {
-  width: 24px;
-  height: 24px;
-  border-radius: var(--radius-sm);
+.sidebar-footer {
+  margin-top: auto;
+  padding-top: 10px;
+}
+
+.sidebar-new-chat-btn {
+  width: 100%;
+  min-height: 48px;
+  border-radius: var(--radius-full);
+  border: none;
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  font-size: 0.98rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.icon-tap-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-full);
   border: none;
   background: transparent;
   color: var(--text-secondary);
@@ -1772,16 +1893,28 @@ function openAppNote(noteId: string) {
   flex-shrink: 0;
 }
 
-.icon-mini-btn:hover {
+.icon-tap-btn--sm {
+  width: 34px;
+  height: 34px;
+}
+
+.icon-tap-btn:hover:not(:disabled) {
   background: var(--bg-surface-hover);
   color: var(--text-primary);
 }
 
-.icon-mini-btn--danger:hover {
+.icon-tap-btn--active {
+  color: var(--accent-primary-text);
+  background: var(--accent-primary-soft);
+}
+
+.icon-tap-btn--danger:hover {
   color: var(--status-danger);
 }
 
+/* MAIN AREA */
 .brain-main {
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -1791,13 +1924,14 @@ function openAppNote(noteId: string) {
 }
 
 .brain-topbar {
-  padding: 10px 16px;
+  min-height: 54px;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  background: var(--bg-canvas);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-shrink: 0;
 }
 
@@ -1805,49 +1939,82 @@ function openAppNote(noteId: string) {
 .topbar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   min-width: 0;
 }
 
 .topbar-title {
   margin: 0;
-  font-size: 0.98rem;
-  font-weight: 700;
+  padding-left: 4px;
+  font-size: 1.08rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.notes-toggle {
+.topbar-pill-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 0.78rem;
-  color: var(--text-secondary);
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.topbar-action-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 6px 11px;
+  gap: 6px;
+  padding: 8px 14px;
   border-radius: var(--radius-full);
   border: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
+  background: var(--bg-surface);
   color: var(--text-primary);
-  font-size: 0.78rem;
-  font-weight: 600;
+  font-size: 0.9rem;
+  font-weight: 500;
   white-space: nowrap;
 }
 
+/* FLOATING CIRCULAR TTS BUTTON (GEMINI TOP-RIGHT STYLE) */
+.tts-float-corner {
+  position: absolute;
+  top: 64px;
+  right: 14px;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.tts-float-circle {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-full);
+  border: none;
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+}
+
+.tts-float-circle:disabled {
+  opacity: 0.85;
+}
+
+.tts-float-reset {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+}
+
+/* CHAT STREAM */
 .chat-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 18px 16px;
+  padding: 20px 18px 24px;
   display: flex;
   flex-direction: column;
 }
@@ -1856,24 +2023,24 @@ function openAppNote(noteId: string) {
   margin: auto;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   color: var(--text-muted);
-  font-size: 0.88rem;
+  font-size: 1rem;
 }
 
 .chat-empty {
   margin: auto;
-  max-width: 480px;
+  max-width: 420px;
   text-align: center;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
 }
 
 .chat-empty-badge {
-  width: 48px;
-  height: 48px;
+  width: 56px;
+  height: 56px;
   border-radius: var(--radius-full);
   background: var(--accent-primary-soft);
   color: var(--accent-primary-text);
@@ -1883,13 +2050,14 @@ function openAppNote(noteId: string) {
 
 .chat-empty h2 {
   margin: 0;
-  font-size: 1.15rem;
+  font-size: 1.5rem;
+  font-weight: 600;
 }
 
 .chat-empty p {
   margin: 0;
-  font-size: 0.86rem;
-  line-height: 1.5;
+  font-size: 1rem;
+  line-height: 1.55;
   color: var(--text-secondary);
 }
 
@@ -1900,57 +2068,50 @@ function openAppNote(noteId: string) {
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 24px;
 }
 
 .msg-row {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  min-width: 0;
 }
 
 .msg-row--user {
   justify-content: flex-end;
 }
 
-.msg-avatar {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-full);
-  background: var(--accent-primary-soft);
-  color: var(--accent-primary-text);
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  margin-top: 2px;
-}
-
 .msg-bubble {
   min-width: 0;
-  max-width: min(680px, 88%);
-  padding: 11px 14px;
-  border-radius: var(--radius-lg);
-  font-size: 0.92rem;
-  line-height: 1.55;
   overflow: hidden;
+  font-size: 1.02rem;
+  line-height: 1.62;
 }
 
 .msg-row--user .msg-bubble {
+  max-width: min(560px, 85%);
+  padding: 12px 16px;
+  border-radius: 22px;
+  border-bottom-right-radius: 6px;
   background: var(--accent-primary);
   color: var(--text-on-accent);
-  border-bottom-right-radius: 4px;
+  line-height: 1.48;
 }
 
 .msg-row--assistant .msg-bubble {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
+  width: 100%;
+  padding: 0;
+  background: transparent;
+  border: none;
   color: var(--text-primary);
-  border-top-left-radius: 4px;
 }
 
 .msg-bubble--thinking {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
   color: var(--text-muted);
-  font-style: italic;
+  font-size: 1rem;
 }
 
 .msg-content {
@@ -1960,12 +2121,41 @@ function openAppNote(noteId: string) {
 }
 
 .msg-footer {
-  margin-top: 10px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border-subtle);
+  margin-top: 12px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 10px;
+}
+
+.msg-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.msg-icon-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-full);
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  display: grid;
+  place-items: center;
+}
+
+.msg-icon-btn--right {
+  margin-left: auto;
+}
+
+.msg-icon-btn:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.msg-icon-btn--active {
+  color: var(--accent-primary-text);
+  background: var(--accent-primary-soft);
 }
 
 .msg-meta-pills {
@@ -1977,104 +2167,24 @@ function openAppNote(noteId: string) {
   max-width: 100%;
 }
 
-.tts-btn {
+.meta-pill,
+.note-link-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 9px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
-  color: var(--text-secondary);
-  font-size: 0.74rem;
-  font-weight: 600;
-}
-
-.tts-btn--playing,
-.tts-btn--paused {
-  border-color: var(--accent-primary);
-  background: var(--accent-primary-soft);
-  color: var(--accent-primary-text);
-}
-
-.tts-btn--stop {
-  padding: 3px 8px;
-}
-
-.composer--recording {
-  border-color: var(--status-danger);
-}
-
-.recording-bar {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 0;
-  font-size: 0.9rem;
-  color: var(--status-danger);
-  font-weight: 600;
-}
-
-.rec-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--status-danger);
-  animation: rec-pulse 1.1s ease-in-out infinite;
-}
-
-@keyframes rec-pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.45; transform: scale(0.85); }
-}
-
-.mic-btn {
-  width: 36px;
-  height: 36px;
+  padding: 4px 10px;
   border-radius: var(--radius-full);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-secondary);
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-}
-
-.mic-btn:hover:not(:disabled) {
-  color: var(--accent-primary);
-  border-color: var(--accent-primary);
-}
-
-.mic-btn:disabled {
-  opacity: 0.55;
-}
-
-.mic-btn--cancel {
-  color: var(--status-danger);
-  border-color: color-mix(in srgb, var(--status-danger) 35%, transparent);
-}
-
-.send-btn--stop {
-  background: var(--status-danger);
-}
-
-.meta-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border-radius: var(--radius-full);
-  background: var(--bg-surface-muted);
-  font-size: 0.68rem;
-  color: var(--text-muted);
+  font-size: 0.78rem;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .meta-pill--mem {
   color: var(--accent-primary-text);
-  max-width: 100%;
-  min-width: 0;
-  overflow: hidden;
 }
 
 .meta-pill-icon {
@@ -2087,112 +2197,41 @@ function openAppNote(noteId: string) {
   white-space: nowrap;
 }
 
-.tts-floating-wrap {
-  display: flex;
-  justify-content: center;
-  padding: 6px 16px 2px;
-  background: transparent;
-  flex-shrink: 0;
-  pointer-events: none;
-}
-
-.tts-floating-pill {
-  pointer-events: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 6px 4px 4px;
-  border-radius: var(--radius-full);
-  border: 1px solid color-mix(in srgb, var(--accent-primary) 38%, var(--border-subtle));
-  background: var(--bg-surface);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
-}
-
-.tts-floating-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  border: none;
-  border-radius: var(--radius-full);
-  background: var(--accent-primary);
-  color: var(--text-on-accent);
-  font-size: 0.82rem;
-  font-weight: 600;
-}
-
-.tts-floating-toggle:disabled {
-  opacity: 0.75;
-}
-
-.tts-floating-close {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-full);
-  border: none;
-  background: transparent;
-  color: var(--text-secondary);
-  display: grid;
-  place-items: center;
-}
-
-.tts-floating-close:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
-}
-
-.used-notes {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  color: var(--text-muted);
-}
-
-.note-link-pill {
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
-  color: var(--text-secondary);
-  border-radius: var(--radius-full);
-  padding: 2px 8px;
-  font-size: 0.72rem;
-}
-
 .mem-suggestions {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .mem-sug-card {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: var(--radius-md);
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 16px;
   background: var(--accent-primary-soft);
-  border: 1px solid color-mix(in srgb, var(--accent-primary) 30%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 28%, transparent);
 }
 
 .mem-sug-info {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  font-size: 0.76rem;
+  gap: 3px;
+  font-size: 0.88rem;
   min-width: 0;
 }
 
 .mem-sug-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
+  gap: 6px;
+  padding: 8px 14px;
   border: none;
   border-radius: var(--radius-full);
   background: var(--accent-primary);
   color: var(--text-on-accent);
-  font-size: 0.74rem;
+  font-size: 0.86rem;
   font-weight: 600;
   flex-shrink: 0;
 }
@@ -2201,23 +2240,28 @@ function openAppNote(noteId: string) {
   opacity: 0.7;
 }
 
+/* COMPOSER (GEMINI PILL) */
 .composer-wrap {
-  padding: 10px 16px calc(12px + var(--safe-bottom));
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  padding: 8px 14px calc(12px + var(--safe-bottom));
+  background: var(--bg-canvas);
   flex-shrink: 0;
 }
 
 .composer {
   max-width: 780px;
   margin: 0 auto;
+  min-height: 56px;
   display: flex;
-  align-items: flex-end;
-  gap: 8px;
-  padding: 6px 6px 6px 14px;
-  border-radius: 22px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-canvas);
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 6px 18px;
+  border-radius: 28px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.composer--recording {
+  border-color: var(--status-danger);
 }
 
 .composer-input {
@@ -2229,15 +2273,64 @@ function openAppNote(noteId: string) {
   max-height: 140px;
   background: transparent;
   color: var(--text-primary);
-  font-size: 0.92rem;
+  font-size: 1rem;
   line-height: 1.45;
-  padding: 6px 0;
+  padding: 8px 0;
   font-family: inherit;
 }
 
+.recording-bar {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  font-size: 1rem;
+  color: var(--status-danger);
+  font-weight: 600;
+}
+
+.rec-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--status-danger);
+  animation: rec-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes rec-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+.composer-icon-btn {
+  width: 42px;
+  height: 42px;
+  border-radius: var(--radius-full);
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.composer-icon-btn:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.composer-icon-btn:disabled {
+  opacity: 0.5;
+}
+
+.composer-icon-btn--danger {
+  color: var(--status-danger);
+}
+
 .send-btn {
-  width: 36px;
-  height: 36px;
+  width: 42px;
+  height: 42px;
   border-radius: var(--radius-full);
   border: none;
   background: var(--accent-primary);
@@ -2248,11 +2341,14 @@ function openAppNote(noteId: string) {
 }
 
 .send-btn:disabled {
-  background: var(--bg-surface-muted);
-  color: var(--text-muted);
+  opacity: 0.5;
 }
 
-/* MEMORY PANEL */
+.send-btn--stop {
+  background: var(--status-danger);
+}
+
+/* MEMORY PANEL (HUMAN-FRIENDLY) */
 .memory-pane {
   flex: 1;
   min-height: 0;
@@ -2261,26 +2357,43 @@ function openAppNote(noteId: string) {
   overflow: hidden;
 }
 
-.sync-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  font-size: 0.78rem;
-  flex-shrink: 0;
+.memory-workspace {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 320px 1fr;
+  overflow: hidden;
 }
 
-.sync-bar-info {
+.memory-files-col {
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  padding: 14px;
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.memory-sync-card {
+  display: flex;
   align-items: center;
-  gap: 7px;
-  min-width: 0;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px 8px 14px;
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.88rem;
   color: var(--text-secondary);
+}
+
+.sync-info-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
 .sync-icon {
@@ -2289,8 +2402,8 @@ function openAppNote(noteId: string) {
 }
 
 .sync-dot {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: var(--text-muted);
   flex-shrink: 0;
@@ -2304,69 +2417,58 @@ function openAppNote(noteId: string) {
   background: var(--status-danger);
 }
 
-.sync-dot--running {
-  background: var(--accent-primary);
-}
-
-.sync-text--muted {
-  color: var(--text-muted);
-}
-
-.sync-counts {
-  color: var(--text-muted);
-  font-family: monospace;
-  font-size: 0.74rem;
-}
-
-.sync-error {
-  display: inline-flex;
+.memory-search-row {
+  display: flex;
   align-items: center;
-  gap: 4px;
-  color: var(--status-danger);
-  max-width: 340px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  gap: 8px;
 }
 
-.memory-workspace {
+.memory-search-box {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px;
+  height: 44px;
+  border-radius: var(--radius-full);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.search-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.memory-search-box input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 0.96rem;
+}
+
+.memory-list-scroll {
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-template-columns: 240px 1fr;
-  overflow: hidden;
-}
-
-.memory-files-col {
-  border-right: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  padding: 12px;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  overflow-y: auto;
-}
-
-.memory-files-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 0.78rem;
-  font-weight: 700;
-  color: var(--text-muted);
-  margin-bottom: 4px;
+  gap: 8px;
+  padding-bottom: 8px;
 }
 
 .memory-file-item {
-  position: relative;
   text-align: left;
-  padding: 8px 10px;
-  border-radius: var(--radius-md);
+  padding: 13px 14px;
+  border-radius: 16px;
   border: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
+  background: var(--bg-surface);
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .memory-file-item--active {
@@ -2374,60 +2476,131 @@ function openAppNote(noteId: string) {
   background: var(--accent-primary-soft);
 }
 
-.mf-slug {
-  font-size: 0.75rem;
-  font-family: monospace;
-  color: var(--accent-primary-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
+.mf-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .mf-title {
-  font-size: 0.82rem;
+  font-size: 0.98rem;
+  font-weight: 600;
   color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.mf-badges {
-  display: flex;
+.mf-folder {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.mf-desc {
+  font-size: 0.86rem;
+  color: var(--text-secondary);
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.mf-status-row {
+  margin-top: 2px;
+  font-size: 0.78rem;
+}
+
+.mf-warn {
+  display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-top: 2px;
+  color: var(--status-danger);
 }
 
-.mf-badge,
-.mf-sync-badge {
-  font-size: 0.62rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  padding: 1px 5px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface-muted);
-  color: var(--text-muted);
-}
-
-.mf-sync-badge--synced {
-  color: var(--status-success, #16a34a);
-}
-
-.mf-sync-badge--pending_push {
+.mf-pending {
   color: var(--accent-primary-text);
 }
 
-.mf-sync-badge--conflict {
-  color: var(--status-danger);
-  background: color-mix(in srgb, var(--status-danger) 12%, transparent);
+.memory-editor-col {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+  background: var(--bg-canvas);
 }
 
 .mem-conflict-banner {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px;
-  border-radius: var(--radius-md);
+  padding: 10px 14px;
+  border-radius: 14px;
   border: 1px solid color-mix(in srgb, var(--status-danger) 35%, transparent);
   background: color-mix(in srgb, var(--status-danger) 10%, transparent);
   color: var(--status-danger);
-  font-size: 0.8rem;
+  font-size: 0.9rem;
+}
+
+.mem-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.88rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.mem-field input,
+.mem-textarea {
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 1rem;
+  font-family: inherit;
+  line-height: 1.5;
+}
+
+.mem-field--grow {
+  flex: 1;
+  min-height: 240px;
+}
+
+.mem-textarea {
+  flex: 1;
+  min-height: 240px;
+  resize: vertical;
+}
+
+.mem-textarea--sm {
+  min-height: 100px;
+}
+
+.mem-advanced {
+  font-size: 0.86rem;
+  color: var(--text-muted);
+}
+
+.mem-advanced summary {
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+.mem-field--nested {
+  margin-top: 8px;
+}
+
+.mem-editor-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 4px;
 }
 
 .mem-actions-left {
@@ -2436,9 +2609,79 @@ function openAppNote(noteId: string) {
   gap: 8px;
 }
 
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 0 20px;
+  border: none;
+  border-radius: var(--radius-full);
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  font-size: 0.94rem;
+  font-weight: 600;
+}
+
+.btn-primary--round {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.btn-ghost-danger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 42px;
+  padding: 0 14px;
+  border-radius: var(--radius-full);
+  border: none;
+  background: transparent;
+  color: var(--status-danger);
+  font-size: 0.92rem;
+  font-weight: 500;
+}
+
+/* MODALS */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(9, 12, 16, 0.55);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+
+.modal-card {
+  width: min(460px, 100%);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 22px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: var(--shadow-md);
+}
+
 .modal-card--wide {
   width: min(640px, 100%);
   max-height: 82vh;
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.modal-head h3 {
+  margin: 0;
+  font-size: 1.12rem;
 }
 
 .backups-list {
@@ -2451,9 +2694,9 @@ function openAppNote(noteId: string) {
 
 .backup-item {
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
+  border-radius: 16px;
   background: var(--bg-canvas);
-  padding: 10px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2467,137 +2710,19 @@ function openAppNote(noteId: string) {
 }
 
 .backup-meta {
-  font-size: 0.78rem;
+  font-size: 0.86rem;
   color: var(--text-secondary);
 }
 
 .backup-preview {
   margin: 0;
-  font-size: 0.75rem;
-  font-family: monospace;
+  font-size: 0.82rem;
+  font-family: inherit;
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--text-muted);
   max-height: 150px;
   overflow-y: auto;
-}
-
-.memory-editor-col {
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  overflow-y: auto;
-}
-
-.mem-form-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 10px;
-}
-
-.mem-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 0.78rem;
-  color: var(--text-secondary);
-}
-
-.mem-field input,
-.mem-textarea {
-  padding: 8px 10px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  color: var(--text-primary);
-  font-size: 0.86rem;
-  font-family: inherit;
-}
-
-.mem-field--grow {
-  flex: 1;
-  min-height: 220px;
-}
-
-.mem-textarea {
-  flex: 1;
-  min-height: 220px;
-  resize: vertical;
-  font-family: monospace;
-  line-height: 1.5;
-}
-
-.mem-textarea--sm {
-  min-height: 96px;
-  font-family: inherit;
-}
-
-.mem-editor-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.btn-primary {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 14px;
-  border: none;
-  border-radius: var(--radius-full);
-  background: var(--accent-primary);
-  color: var(--text-on-accent);
-  font-size: 0.82rem;
-  font-weight: 600;
-}
-
-.btn-danger-ghost {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 6px 12px;
-  border-radius: var(--radius-full);
-  border: 1px solid color-mix(in srgb, var(--status-danger) 40%, transparent);
-  background: transparent;
-  color: var(--status-danger);
-  font-size: 0.8rem;
-  font-weight: 600;
-}
-
-/* MODAL */
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 80;
-  background: rgba(9, 12, 16, 0.5);
-  display: grid;
-  place-items: center;
-  padding: 16px;
-}
-
-.modal-card {
-  width: min(440px, 100%);
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  box-shadow: var(--shadow-md);
-}
-
-.modal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.modal-head h3 {
-  margin: 0;
-  font-size: 1rem;
 }
 
 .mobile-only {
@@ -2614,7 +2739,7 @@ function openAppNote(noteId: string) {
     position: fixed;
     inset: 0;
     z-index: 45;
-    background: rgba(9, 12, 16, 0.45);
+    background: rgba(9, 12, 16, 0.5);
   }
 
   .brain-sidebar {
@@ -2623,10 +2748,11 @@ function openAppNote(noteId: string) {
     bottom: 0;
     left: 0;
     z-index: 50;
+    width: min(316px, 88vw);
     transform: translateX(-100%);
-    transition: transform 0.2s ease;
-    padding-top: calc(14px + var(--safe-top));
-    padding-bottom: calc(14px + var(--safe-bottom));
+    transition: transform 0.22s ease;
+    padding-top: calc(16px + var(--safe-top));
+    padding-bottom: calc(16px + var(--safe-bottom));
   }
 
   .brain-sidebar--open {
@@ -2635,12 +2761,18 @@ function openAppNote(noteId: string) {
 
   .memory-workspace {
     grid-template-columns: 1fr;
-    grid-template-rows: 170px 1fr;
+  }
+
+  .memory-pane--list .memory-editor-col {
+    display: none;
+  }
+
+  .memory-pane--editor .memory-files-col {
+    display: none;
   }
 
   .memory-files-col {
     border-right: none;
-    border-bottom: 1px solid var(--border-subtle);
   }
 }
 
