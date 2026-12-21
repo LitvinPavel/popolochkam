@@ -48,7 +48,8 @@ import {
   type BrainMessage,
   type BrainSpace,
   type BrainSyncStatus,
-  type BrainThread
+  type BrainThread,
+  type DrivePickerFile
 } from '@/services/brain/brainApi'
 import {
   brainDb,
@@ -117,6 +118,17 @@ const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
 const MAX_TOTAL_ATTACHMENTS_BYTES = 20 * 1024 * 1024
 const attachedFiles = ref<PendingFileAttachment[]>([])
 const fileInputRef = ref<HTMLInputElement | null>(null)
+
+// Gemini-style "+" attachment menu & Google Drive picker
+const showAttachMenu = shallowRef(false)
+const attachMenuWrapRef = ref<HTMLElement | null>(null)
+const showDriveModal = shallowRef(false)
+const driveConfigured = shallowRef(true)
+const driveLoading = shallowRef(false)
+const driveError = shallowRef('')
+const driveSearch = shallowRef('')
+const driveFiles = ref<DrivePickerFile[]>([])
+const attachingDriveFileId = shallowRef<string | null>(null)
 
 // IndexedDB Outbox / Retry buffer
 const outboxItems = ref<OutboxItem[]>([])
@@ -492,8 +504,96 @@ function removeAttachedFile(id: string) {
   attachedFiles.value = attachedFiles.value.filter((f) => f.id !== id)
 }
 
+function toggleAttachMenu() {
+  if (sending.value) return
+  showAttachMenu.value = !showAttachMenu.value
+}
+
+function closeAttachMenu() {
+  showAttachMenu.value = false
+}
+
+function handleDocumentClick(event: MouseEvent) {
+  if (!showAttachMenu.value) return
+  const target = event.target as Node | null
+  if (attachMenuWrapRef.value && target && !attachMenuWrapRef.value.contains(target)) {
+    showAttachMenu.value = false
+  }
+}
+
 function triggerFilePicker() {
+  closeAttachMenu()
   fileInputRef.value?.click()
+}
+
+function openLinkFromMenu() {
+  closeAttachMenu()
+  openLinkModal()
+}
+
+async function fetchDriveFiles() {
+  driveLoading.value = true
+  driveError.value = ''
+  try {
+    const res = await brainApi.listDriveFiles(driveSearch.value.trim(), 30)
+    driveConfigured.value = res.configured
+    driveFiles.value = res.files
+  } catch (err) {
+    driveError.value = humanizeError(err, 'Не удалось загрузить список файлов с Google Диска.')
+  } finally {
+    driveLoading.value = false
+  }
+}
+
+function openDrivePickerModal() {
+  closeAttachMenu()
+  showDriveModal.value = true
+  driveError.value = ''
+  void fetchDriveFiles()
+}
+
+async function attachDriveFile(item: DrivePickerFile) {
+  if (attachingDriveFileId.value) return
+  if (attachedFiles.value.length >= MAX_ATTACHMENTS_COUNT) {
+    toast.error(`Можно прикрепить не более ${MAX_ATTACHMENTS_COUNT} файлов.`)
+    return
+  }
+  attachingDriveFileId.value = item.id
+  try {
+    const dl = await brainApi.downloadDriveFile(item.id, item.name, item.mime_type)
+    const totalBytes = attachedFiles.value.reduce((s, f) => s + f.size, 0)
+    if (dl.size > MAX_ATTACHMENT_BYTES) {
+      toast.error(`Файл «${dl.filename}» превышает лимит 10 МБ.`)
+      return
+    }
+    if (totalBytes + dl.size > MAX_TOTAL_ATTACHMENTS_BYTES) {
+      toast.error('Суммарный размер вложений превышает 20 МБ.')
+      return
+    }
+    const previewUrl = dl.mimeType.startsWith('image/') ? URL.createObjectURL(dl.blob) : null
+    attachedFiles.value.push({
+      id: `drive-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      file: dl.blob,
+      filename: dl.filename,
+      mimeType: dl.mimeType,
+      size: dl.size,
+      previewUrl
+    })
+    showDriveModal.value = false
+    toast.success(`Добавлено с Диска: ${dl.filename}`)
+  } catch (err) {
+    toast.error(humanizeError(err, 'Не удалось прикрепить файл с Google Диска.'))
+  } finally {
+    attachingDriveFileId.value = null
+  }
+}
+
+function driveFileIconLabel(kind: string): string {
+  if (kind === 'image') return 'Фото'
+  if (kind === 'audio') return 'Аудио'
+  if (kind === 'pdf') return 'PDF'
+  if (kind === 'gdoc') return 'Google Doc'
+  return 'Файл'
 }
 
 function handleFilesSelected(event: Event) {
@@ -813,6 +913,7 @@ async function startThreadInSpace(sp: BrainSpace) {
 }
 
 onBeforeUnmount(() => {
+  document.removeEventListener('click', handleDocumentClick)
   stopStreaming()
   clearTtsCache()
   clearRecordingTimer()
@@ -891,6 +992,7 @@ async function loadInitial() {
 }
 
 onMounted(() => {
+  document.addEventListener('click', handleDocumentClick)
   void loadInitial()
 })
 
@@ -2366,26 +2468,58 @@ function openAppNote(noteId: string) {
               </button>
             </template>
             <template v-else>
-              <button
-                type="button"
-                class="composer-icon-btn"
-                :disabled="sending"
-                title="Прикрепить файл"
-                aria-label="Прикрепить файл"
-                @click="triggerFilePicker"
-              >
-                <Paperclip :size="19" />
-              </button>
-              <button
-                type="button"
-                class="composer-icon-btn"
-                :disabled="sending"
-                title="Добавить ссылку"
-                aria-label="Добавить ссылку"
-                @click="openLinkModal()"
-              >
-                <Link2 :size="19" />
-              </button>
+              <div ref="attachMenuWrapRef" class="attach-menu-wrap">
+                <div v-if="showAttachMenu" class="attach-menu" role="menu">
+                  <button
+                    type="button"
+                    class="attach-menu-item"
+                    role="menuitem"
+                    @click="triggerFilePicker"
+                  >
+                    <span class="attach-menu-icon"><Paperclip :size="18" /></span>
+                    <span class="attach-menu-copy">
+                      <strong>Файлы и медиа</strong>
+                      <small>Фото, аудио, PDF, текст</small>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    class="attach-menu-item"
+                    role="menuitem"
+                    @click="openDrivePickerModal"
+                  >
+                    <span class="attach-menu-icon attach-menu-icon--drive"><Cloud :size="18" /></span>
+                    <span class="attach-menu-copy">
+                      <strong>Google Диск</strong>
+                      <small>Документы и файлы с Диска</small>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    class="attach-menu-item"
+                    role="menuitem"
+                    @click="openLinkFromMenu"
+                  >
+                    <span class="attach-menu-icon"><Link2 :size="18" /></span>
+                    <span class="attach-menu-copy">
+                      <strong>Добавить ссылку</strong>
+                      <small>HH, статьи или текст вручную</small>
+                    </span>
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  class="composer-icon-btn composer-plus-btn"
+                  :class="{ 'composer-plus-btn--open': showAttachMenu }"
+                  :disabled="sending"
+                  title="Добавить вложение"
+                  aria-label="Добавить вложение"
+                  :aria-expanded="showAttachMenu"
+                  @click.stop="toggleAttachMenu"
+                >
+                  <Plus :size="22" />
+                </button>
+              </div>
               <textarea
                 v-model="composerText"
                 rows="1"
@@ -2422,6 +2556,90 @@ function openAppNote(noteId: string) {
 
     <!-- MODALS -->
     <Teleport to="body">
+      <div v-if="showDriveModal" class="modal-backdrop" @click="showDriveModal = false">
+        <div class="modal-card modal-card--wide" role="dialog" aria-modal="true" @click.stop>
+          <div class="modal-head">
+            <h3 class="drive-modal-title">
+              <Cloud :size="19" class="accent-icon" />
+              <span>Google Диск</span>
+            </h3>
+            <button type="button" class="icon-tap-btn" @click="showDriveModal = false">
+              <X :size="20" />
+            </button>
+          </div>
+
+          <div v-if="!driveConfigured" class="drive-empty-state">
+            <Cloud :size="28" class="sync-icon" />
+            <p>Google Диск не подключён на сервере. Добавьте учётные данные Drive в `.env`, чтобы выбирать файлы прямо из чата.</p>
+          </div>
+
+          <template v-else>
+            <div class="memory-search-row">
+              <div class="memory-search-box">
+                <Search :size="17" class="search-icon" />
+                <input
+                  v-model="driveSearch"
+                  type="text"
+                  placeholder="Поиск по названию файла"
+                  @keydown.enter.prevent="fetchDriveFiles"
+                />
+              </div>
+              <button
+                type="button"
+                class="icon-tap-btn"
+                title="Обновить список"
+                aria-label="Обновить список"
+                :disabled="driveLoading"
+                @click="fetchDriveFiles"
+              >
+                <RefreshCw :size="18" :class="{ 'spin-icon': driveLoading }" />
+              </button>
+            </div>
+
+            <div v-if="driveError" class="mem-conflict-banner">
+              <AlertTriangle :size="16" />
+              <span>{{ driveError }}</span>
+            </div>
+
+            <div v-if="driveLoading" class="chat-center-muted drive-list-loading">
+              <Loader2 :size="18" class="spin-icon" />
+              <span>Загрузка файлов…</span>
+            </div>
+
+            <div v-else-if="driveFiles.length === 0" class="sidebar-empty">
+              Подходящих файлов не найдено.
+            </div>
+
+            <div v-else class="drive-files-list">
+              <button
+                v-for="item in driveFiles"
+                :key="item.id"
+                type="button"
+                class="drive-file-row"
+                :disabled="attachingDriveFileId !== null"
+                @click="attachDriveFile(item)"
+              >
+                <span class="drive-file-icon">
+                  <Loader2 v-if="attachingDriveFileId === item.id" :size="18" class="spin-icon" />
+                  <ImageIcon v-else-if="item.icon_kind === 'image'" :size="18" />
+                  <Volume2 v-else-if="item.icon_kind === 'audio'" :size="18" />
+                  <FileText v-else :size="18" />
+                </span>
+                <span class="drive-file-info">
+                  <span class="drive-file-name">{{ item.name }}</span>
+                  <span class="drive-file-meta">
+                    {{ driveFileIconLabel(item.icon_kind) }}
+                    <template v-if="item.size !== null"> · {{ formatFileSize(item.size) }}</template>
+                    <template v-if="item.modified_time"> · {{ formatSyncTime(item.modified_time) }}</template>
+                  </span>
+                </span>
+                <Plus :size="18" class="drive-file-add" />
+              </button>
+            </div>
+          </template>
+        </div>
+      </div>
+
       <div v-if="showLinkModal" class="modal-backdrop" @click="showLinkModal = false">
         <div class="modal-card" role="dialog" aria-modal="true" @click.stop>
           <div class="modal-head">
@@ -3309,7 +3527,7 @@ function openAppNote(noteId: string) {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 8px 5px 18px;
+  padding: 5px 8px 5px 8px;
   border-radius: 28px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
@@ -4043,5 +4261,194 @@ function openAppNote(noteId: string) {
   to {
     transform: rotate(360deg);
   }
+}
+
+/* GEMINI-STYLE "+" ATTACHMENT MENU */
+.attach-menu-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.composer-plus-btn {
+  background: var(--bg-surface-muted);
+  color: var(--text-primary);
+  transition: transform 0.18s ease, background 0.18s ease;
+}
+
+.composer-plus-btn--open {
+  transform: rotate(45deg);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+}
+
+.attach-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 12px);
+  min-width: 248px;
+  padding: 6px;
+  border-radius: 20px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 35;
+}
+
+.attach-menu-item {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  border-radius: 14px;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  transition: background 0.15s ease;
+}
+
+.attach-menu-item:hover {
+  background: var(--bg-surface-hover);
+}
+
+.attach-menu-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  background: var(--bg-surface-muted);
+  color: var(--text-primary);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.attach-menu-icon--drive {
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+}
+
+.attach-menu-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.attach-menu-copy strong {
+  font-size: 0.94rem;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.attach-menu-copy small {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  line-height: 1.25;
+}
+
+/* GOOGLE DRIVE PICKER MODAL */
+.drive-modal-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.drive-empty-state {
+  padding: 24px 16px;
+  border-radius: 16px;
+  border: 1px dashed var(--border-subtle);
+  background: var(--bg-canvas);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-secondary);
+  font-size: 0.92rem;
+  line-height: 1.5;
+}
+
+.drive-empty-state p {
+  margin: 0;
+  max-width: 380px;
+}
+
+.drive-list-loading {
+  padding: 24px 0;
+}
+
+.drive-files-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 52vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.drive-file-row {
+  width: 100%;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  border-radius: 14px;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.drive-file-row:hover:not(:disabled) {
+  border-color: var(--accent-primary);
+  background: var(--bg-surface-hover);
+}
+
+.drive-file-row:disabled {
+  opacity: 0.65;
+}
+
+.drive-file-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.drive-file-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.drive-file-name {
+  font-size: 0.94rem;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drive-file-meta {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.drive-file-add {
+  color: var(--text-secondary);
+  flex-shrink: 0;
 }
 </style>

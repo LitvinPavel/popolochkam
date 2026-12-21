@@ -156,6 +156,22 @@ export interface BrainUsageSummary {
   models: BrainModelUsage[]
 }
 
+export interface DrivePickerFile {
+  id: string
+  name: string
+  mime_type: string
+  size: number | null
+  modified_time: string | null
+  icon_kind: 'image' | 'audio' | 'pdf' | 'gdoc' | 'file' | string
+  web_view_link: string | null
+}
+
+export interface DrivePickerListResponse {
+  configured: boolean
+  auth_mode: string
+  files: DrivePickerFile[]
+}
+
 export interface BrainSyncStatus {
   configured: boolean
   auth_mode: string
@@ -385,6 +401,49 @@ export const brainApi = {
   },
   deleteMemory(id: string): Promise<{ status: string }> {
     return requestJson(`/memory/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+
+  listDriveFiles(query = '', pageSize = 30): Promise<DrivePickerListResponse> {
+    const params = new URLSearchParams()
+    if (query.trim()) params.set('q', query.trim())
+    params.set('page_size', String(pageSize))
+    return requestJson(`/drive/files?${params.toString()}`)
+  },
+
+  async downloadDriveFile(
+    fileId: string,
+    fallbackName: string,
+    fallbackMime = 'application/octet-stream'
+  ): Promise<{ blob: Blob; filename: string; mimeType: string; size: number }> {
+    const headers = await authHeaders()
+    const resp = await fetch(
+      `${getBrainApiBase()}/drive/files/${encodeURIComponent(fileId)}/download`,
+      { method: 'GET', headers }
+    )
+    if (!resp.ok) {
+      const body = (await resp.json().catch(() => ({}))) as { detail?: string }
+      throw new Error(body.detail || `Не удалось загрузить файл с Google Диска (${resp.status})`)
+    }
+    const blob = await resp.blob()
+    const rawHeader = resp.headers.get('X-Drive-Filename')
+    let filename = fallbackName
+    if (rawHeader) {
+      try {
+        filename = decodeURIComponent(rawHeader)
+      } catch {
+        filename = rawHeader
+      }
+    }
+    const mimeType = (resp.headers.get('Content-Type') || blob.type || fallbackMime)
+      .split(';')[0]
+      .trim()
+      .toLowerCase()
+    return {
+      blob,
+      filename,
+      mimeType: mimeType || fallbackMime,
+      size: blob.size
+    }
   },
 
   getUsage(): Promise<BrainUsageSummary> {

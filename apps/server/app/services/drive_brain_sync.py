@@ -871,3 +871,193 @@ async def launch_drive_sync_loop() -> None:
         except Exception:
             logger.exception("Periodic Drive sync iteration failed")
         await asyncio.sleep(interval)
+
+
+# ---------------------------------------------------------------------------
+# Google Drive Picker (browse & attach files in /brain chat)
+# ---------------------------------------------------------------------------
+
+GSHEET_MIME = "application/vnd.google-apps.spreadsheet"
+GSLIDES_MIME = "application/vnd.google-apps.presentation"
+MAX_PICKER_DOWNLOAD_BYTES = 10 * 1024 * 1024
+
+
+def _classify_drive_icon(mime_type: str, name: str) -> str:
+    m = (mime_type or "").lower()
+    n = (name or "").lower()
+    if m.startswith("image/"):
+        return "image"
+    if m.startswith("audio/"):
+        return "audio"
+    if m == "application/pdf" or n.endswith(".pdf"):
+        return "pdf"
+    if m in {GDOC_MIME, GSHEET_MIME, GSLIDES_MIME}:
+        return "gdoc"
+    return "file"
+
+
+def _escape_drive_query_term(term: str) -> str:
+    return (term or "").replace("\\", "\\\\").replace("'", "\\'")
+
+
+async def list_drive_picker_files(query: str = "", page_size: int = 30) -> dict[str, Any]:
+    """List files available via configured Google Drive credentials for chat attachment."""
+    auth_mode = get_drive_auth_mode()
+    if auth_mode == "none":
+        return {
+            "configured": False,
+            "auth_mode": auth_mode,
+            "files": [],
+        }
+
+    access_token = await _get_drive_access_token()
+    headers = {"Authorization": f"Bearer {access_token}"}
+    q_parts = [
+        "trashed = false",
+        f"mimeType != '{FOLDER_MIME}'",
+    ]
+    cleaned_query = (query or "").strip()
+    if cleaned_query:
+        escaped = _escape_drive_query_term(cleaned_query)
+        q_parts.append(f"name contains '{escaped}'")
+
+    params: dict[str, str] = {
+        "q": " and ".join(q_parts),
+        "orderBy": "modifiedTime desc",
+        "pageSize": str(max(1, min(100, int(page_size)))),
+        "fields": "files(id,name,mimeType,size,modifiedTime,webViewLink)",
+        "supportsAllDrives": "true",
+        "includeItemsFromAllDrives": "true",
+    }
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        resp = await client.get(f"{DRIVE_API_BASE}/files", headers=headers, params=params)
+        resp.raise_for_status()
+        body = resp.json()
+
+    items: list[dict[str, Any]] = []
+    for raw in body.get("files") or []:
+        if not isinstance(raw, dict):
+            continue
+        fid = str(raw.get("id") or "").strip()
+        fname = str(raw.get("name") or "").strip()
+        fmime = str(raw.get("mimeType") or "application/octet-stream").strip()
+        if not fid or not fname:
+            continue
+        raw_size = raw.get("size")
+        try:
+            fsize = int(raw_size) if raw_size is not None else None
+        except (TypeError, ValueError):
+            fsize = None
+        items.append(
+            {
+                "id": fid,
+                "name": fname,
+                "mime_type": fmime,
+                "size": fsize,
+                "modified_time": raw.get("modifiedTime"),
+                "icon_kind": _classify_drive_icon(fmime, fname),
+                "web_view_link": raw.get("webViewLink"),
+            }
+        )
+
+    return {
+        "configured": True,
+        "auth_mode": auth_mode,
+        "files": items,
+    }
+
+
+async def download_drive_picker_file(file_id: str) -> dict[str, Any]:
+    """Download or export a Google Drive file as bytes for attaching to a chat message."""
+    if get_drive_auth_mode() == "none":
+        raise RuntimeError("Google Диск не настроен на сервере")
+
+    access_token = await _get_drive_access_token()
+    headers = {"Authorization": f"Bearer {access_token}"}
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        meta_resp = await client.get(
+            f"{DRIVE_API_BASE}/files/{file_id}",
+            headers=headers,
+            params={
+                "fields": "id,name,mimeType,size",
+                "supportsAllDrives": "true",
+            },
+        )
+        meta_resp.raise_for_status()
+        meta = meta_resp.json()
+        fname = str(meta.get("name") or "drive-file").strip()
+        fmime = str(meta.get("mimeType") or "application/octet-stream").strip()
+        fmime_low = fmime.lower()
+
+        raw_size = meta.get("size")
+        if raw_size is not None:
+            try:
+                if int(raw_size) > MAX_PICKER_DOWNLOAD_BYTES:
+                    raise ValueError(f"Файл «{fname}» превышает лимит 10 МБ")
+            except (TypeError, ValueError) as exc:
+                if "превышает лимит" in str(exc):
+                    raise
+
+        if fmime_low == GDOC_MIME:
+            data = b""
+            out_mime = "text/markdown"
+            out_name = fname if fname.lower().endswith((".md", ".txt")) else f"{fname}.md"
+            for export_mime in ("text/markdown", "text/plain"):
+                exp = await client.get(
+                    f"{DRIVE_API_BASE}/files/{file_id}/export",
+                    headers=headers,
+                    params={"mimeType": export_mime},
+                )
+                if exp.status_code == 200:
+                    data = exp.content
+                    out_mime = export_mime
+                    if export_mime == "text/plain" and out_name.lower().endswith(".md"):
+                        out_name = out_name[:-3] + ".txt"
+                    break
+                if exp.status_code != 400:
+                    exp.raise_for_status()
+            if not data:
+                raise RuntimeError(f"Не удалось экспортировать Google Doc «{fname}»")
+        elif fmime_low == GSHEET_MIME:
+            exp = await client.get(
+                f"{DRIVE_API_BASE}/files/{file_id}/export",
+                headers=headers,
+                params={"mimeType": "text/csv"},
+            )
+            exp.raise_for_status()
+            data = exp.content
+            out_mime = "text/csv"
+            out_name = fname if fname.lower().endswith(".csv") else f"{fname}.csv"
+        elif fmime_low == GSLIDES_MIME:
+            exp = await client.get(
+                f"{DRIVE_API_BASE}/files/{file_id}/export",
+                headers=headers,
+                params={"mimeType": "text/plain"},
+            )
+            exp.raise_for_status()
+            data = exp.content
+            out_mime = "text/plain"
+            out_name = fname if fname.lower().endswith(".txt") else f"{fname}.txt"
+        else:
+            dl = await client.get(
+                f"{DRIVE_API_BASE}/files/{file_id}",
+                headers=headers,
+                params={"alt": "media", "supportsAllDrives": "true"},
+            )
+            dl.raise_for_status()
+            data = dl.content
+            out_mime = fmime
+            out_name = fname
+
+    if len(data) > MAX_PICKER_DOWNLOAD_BYTES:
+        raise ValueError(f"Файл «{out_name}» превышает лимит 10 МБ")
+
+    return {
+        "id": file_id,
+        "filename": out_name,
+        "mime_type": out_mime,
+        "size": len(data),
+        "content_bytes": data,
+    }

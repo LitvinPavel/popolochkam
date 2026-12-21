@@ -36,8 +36,12 @@ from ..services.brain_service import (
     sync_index_file,
 )
 from ..services.link_resolver_service import LinkResolverService
+from urllib.parse import quote
+
 from ..services.drive_brain_sync import (
     compute_content_hash,
+    download_drive_picker_file,
+    list_drive_picker_files,
     schedule_debounced_push,
     serialize_sync_status,
     sync_user_brain_memory,
@@ -1449,3 +1453,69 @@ async def get_usage_limits(
     db: AsyncSession = Depends(get_db),
 ):
     return await get_ai_usage_summary(db)
+
+
+# ---------------------------------------------------------------------------
+# Google Drive Picker Endpoints (browse & attach files in /brain)
+# ---------------------------------------------------------------------------
+
+
+class DrivePickerFileOut(BaseModel):
+    id: str
+    name: str
+    mime_type: str
+    size: int | None = None
+    modified_time: str | None = None
+    icon_kind: str = "file"
+    web_view_link: str | None = None
+
+
+class DrivePickerListOut(BaseModel):
+    configured: bool
+    auth_mode: str
+    files: list[DrivePickerFileOut] = Field(default_factory=list)
+
+
+@router.get("/drive/files", response_model=DrivePickerListOut)
+async def list_google_drive_files(
+    q: str = Query("", max_length=120),
+    page_size: int = Query(30, ge=1, le=100),
+    current_user: AuthUser = Depends(require_superadmin),
+):
+    try:
+        data = await list_drive_picker_files(query=q, page_size=page_size)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Не удалось получить список файлов с Google Диска: {exc}",
+        ) from exc
+    return DrivePickerListOut(**data)
+
+
+@router.get("/drive/files/{file_id}/download")
+async def download_google_drive_file(
+    file_id: str,
+    current_user: AuthUser = Depends(require_superadmin),
+):
+    try:
+        result = await download_drive_picker_file(file_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Не удалось загрузить файл с Google Диска: {exc}",
+        ) from exc
+
+    encoded_name = quote(result["filename"], safe="")
+    return Response(
+        content=result["content_bytes"],
+        media_type=result["mime_type"] or "application/octet-stream",
+        headers={
+            "X-Drive-Filename": encoded_name,
+            "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}",
+            "Cache-Control": "no-store",
+        },
+    )
