@@ -1874,7 +1874,7 @@ function openAppNote(noteId: string) {
           class="icon-tap-btn"
           title="Новый чат"
           aria-label="Новый чат"
-          @click="createNewThread"
+          @click="createNewThread()"
         >
           <MessageSquarePlus :size="19" />
         </button>
@@ -1927,7 +1927,7 @@ function openAppNote(noteId: string) {
       </div>
 
       <div class="sidebar-footer">
-        <button type="button" class="sidebar-new-chat-btn" @click="createNewThread">
+        <button type="button" class="sidebar-new-chat-btn" @click="createNewThread()">
           <SquarePen :size="19" />
           <span>Новый чат</span>
         </button>
@@ -1993,7 +1993,7 @@ function openAppNote(noteId: string) {
               class="icon-tap-btn"
               title="Новый чат"
               aria-label="Новый чат"
-              @click="createNewThread"
+              @click="createNewThread()"
             >
               <SquarePen :size="21" />
             </button>
