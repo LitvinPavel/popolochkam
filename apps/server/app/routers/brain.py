@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import json
 from typing import Any
 from uuid import UUID
 
@@ -18,19 +19,23 @@ from ..models import (
     BrainMemoryBackup,
     BrainMemoryFile,
     BrainMessage,
+    BrainSpace,
     BrainThread,
 )
 from ..services.ai_pipeline import _normalize_gemini_audio_mime, synthesize_speech_with_gemini, transcribe_audio_with_ai
 from ..services.ai_usage_service import get_ai_usage_summary
 from ..services.brain_service import (
     ensure_index_file,
+    filter_chunks_by_scopes,
     generate_brain_audio_reply,
     generate_brain_reply,
     normalize_memory_slug,
+    resolve_pinned_chunks,
     retrieve_relevant_notes,
     select_relevant_chunks,
     sync_index_file,
 )
+from ..services.link_resolver_service import LinkResolverService
 from ..services.drive_brain_sync import (
     compute_content_hash,
     schedule_debounced_push,
@@ -66,18 +71,80 @@ class CategoryOut(BaseModel):
     updated_at: datetime
 
 
+class BrainSpaceCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    description: str = Field("", max_length=320)
+    system_prompt: str = Field("", max_length=8000)
+    pinned_doc_ids: list[str] = Field(default_factory=list)
+    rag_scopes: list[str] = Field(default_factory=list)
+    model_override: str | None = Field(None, max_length=96)
+    flags: dict[str, Any] = Field(default_factory=dict)
+
+
+class BrainSpaceUpdate(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=120)
+    description: str | None = Field(None, max_length=320)
+    system_prompt: str | None = Field(None, max_length=8000)
+    pinned_doc_ids: list[str] | None = None
+    rag_scopes: list[str] | None = None
+    model_override: str | None = Field(None, max_length=96)
+    flags: dict[str, Any] | None = None
+
+
+class BrainSpaceOut(BaseModel):
+    id: str
+    name: str
+    description: str
+    system_prompt: str
+    pinned_doc_ids: list[str]
+    rag_scopes: list[str]
+    model_override: str | None = None
+    flags: dict[str, Any]
+    thread_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class LinkResolveRequest(BaseModel):
+    url: str = Field(..., min_length=4, max_length=2048)
+    client_content: str | None = Field(None, max_length=120_000)
+    client_title: str | None = Field(None, max_length=240)
+
+
+class LinkResolveOut(BaseModel):
+    url: str
+    title: str
+    markdown: str
+    source: str
+    status: str
+    error: str | None = None
+    char_count: int = 0
+    fetched_at: str
+
+
+class AttachedLinkIn(BaseModel):
+    url: str = Field(..., min_length=1, max_length=2048)
+    title: str = Field("", max_length=240)
+    markdown: str = Field(..., min_length=1, max_length=20_000)
+    source: str = Field("web", max_length=32)
+
+
 class ThreadCreate(BaseModel):
     category_id: UUID
     title: str = Field("Новый чат", max_length=200)
+    space_id: UUID | None = None
 
 
 class ThreadUpdate(BaseModel):
-    title: str = Field(..., min_length=1, max_length=200)
+    title: str | None = Field(None, min_length=1, max_length=200)
+    space_id: UUID | None = None
 
 
 class ThreadOut(BaseModel):
     id: str
     category_id: str
+    space_id: str | None = None
+    space_name: str | None = None
     title: str
     message_count: int
     created_at: datetime
@@ -88,6 +155,7 @@ class MessageCreate(BaseModel):
     content: str = Field(..., min_length=1, max_length=16000)
     use_notes_context: bool = True
     input_mode: str = Field("text", max_length=16)
+    attached_links: list[AttachedLinkIn] = Field(default_factory=list)
 
 
 class MessageOut(BaseModel):
@@ -216,6 +284,36 @@ async def _get_user_category(db: AsyncSession, user_id: str, category_id: UUID) 
     if cat is None:
         raise HTTPException(status_code=404, detail="Категория не найдена")
     return cat
+
+
+async def _get_user_space(db: AsyncSession, user_id: str, space_id: UUID) -> BrainSpace:
+    sp = (
+        await db.execute(
+            select(BrainSpace).where(
+                BrainSpace.id == space_id,
+                BrainSpace.user_id == user_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if sp is None:
+        raise HTTPException(status_code=404, detail="Пространство не найдено")
+    return sp
+
+
+def _serialize_space(sp: BrainSpace, thread_count: int = 0) -> BrainSpaceOut:
+    return BrainSpaceOut(
+        id=str(sp.id),
+        name=sp.name,
+        description=sp.description or "",
+        system_prompt=sp.system_prompt or "",
+        pinned_doc_ids=list(sp.pinned_doc_ids or []),
+        rag_scopes=list(sp.rag_scopes or []),
+        model_override=sp.model_override,
+        flags=dict(sp.flags or {}),
+        thread_count=thread_count,
+        created_at=sp.created_at,
+        updated_at=sp.updated_at,
+    )
 
 
 async def _get_user_thread(db: AsyncSession, user_id: str, thread_id: UUID) -> BrainThread:
@@ -382,10 +480,24 @@ async def list_threads(
             )
         ).all()
         counts = {tid: int(cnt) for tid, cnt in rows}
+    space_ids = {t.space_id for t in threads if t.space_id is not None}
+    space_names: dict[UUID, str] = {}
+    if space_ids:
+        sp_rows = (
+            await db.execute(
+                select(BrainSpace.id, BrainSpace.name).where(
+                    BrainSpace.user_id == uid,
+                    BrainSpace.id.in_(space_ids),
+                )
+            )
+        ).all()
+        space_names = {sid: sname for sid, sname in sp_rows}
     return [
         ThreadOut(
             id=str(t.id),
             category_id=str(t.category_id),
+            space_id=str(t.space_id) if t.space_id else None,
+            space_name=space_names.get(t.space_id) if t.space_id else None,
             title=t.title,
             message_count=counts.get(t.id, 0),
             created_at=t.created_at,
@@ -404,9 +516,14 @@ async def create_thread(
     await ensure_schema_initialized()
     uid = current_user.user_id or ""
     await _get_user_category(db, uid, payload.category_id)
+    space_name: str | None = None
+    if payload.space_id is not None:
+        sp = await _get_user_space(db, uid, payload.space_id)
+        space_name = sp.name
     thread = BrainThread(
         user_id=uid,
         category_id=payload.category_id,
+        space_id=payload.space_id,
         title=(payload.title or "Новый чат").strip()[:200] or "Новый чат",
     )
     db.add(thread)
@@ -415,6 +532,8 @@ async def create_thread(
     return ThreadOut(
         id=str(thread.id),
         category_id=str(thread.category_id),
+        space_id=str(thread.space_id) if thread.space_id else None,
+        space_name=space_name,
         title=thread.title,
         message_count=0,
         created_at=thread.created_at,
@@ -432,7 +551,18 @@ async def update_thread(
     await ensure_schema_initialized()
     uid = current_user.user_id or ""
     thread = await _get_user_thread(db, uid, thread_id)
-    thread.title = payload.title.strip()[:200]
+    if payload.title is not None:
+        thread.title = payload.title.strip()[:200]
+    space_name: str | None = None
+    if payload.space_id is not None:
+        sp = await _get_user_space(db, uid, payload.space_id)
+        thread.space_id = sp.id
+        space_name = sp.name
+    elif thread.space_id is not None:
+        sp = (
+            await db.execute(select(BrainSpace).where(BrainSpace.id == thread.space_id))
+        ).scalar_one_or_none()
+        space_name = sp.name if sp else None
     await db.commit()
     await db.refresh(thread)
     cnt = (
@@ -443,6 +573,8 @@ async def update_thread(
     return ThreadOut(
         id=str(thread.id),
         category_id=str(thread.category_id),
+        space_id=str(thread.space_id) if thread.space_id else None,
+        space_name=space_name,
         title=thread.title,
         message_count=int(cnt or 0),
         created_at=thread.created_at,
@@ -462,6 +594,138 @@ async def delete_thread(
     await db.delete(thread)
     await db.commit()
     return {"status": "deleted"}
+
+
+# ---------------------------------------------------------------------------
+# Brain Spaces (3-layer personalization)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/spaces", response_model=list[BrainSpaceOut])
+async def list_spaces(
+    current_user: AuthUser = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+):
+    await ensure_schema_initialized()
+    uid = current_user.user_id or ""
+    spaces = list(
+        (
+            await db.execute(
+                select(BrainSpace)
+                .where(BrainSpace.user_id == uid)
+                .order_by(asc(BrainSpace.created_at))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    cnt_rows = (
+        await db.execute(
+            select(BrainThread.space_id, func.count(BrainThread.id))
+            .where(BrainThread.user_id == uid, BrainThread.space_id.is_not(None))
+            .group_by(BrainThread.space_id)
+        )
+    ).all()
+    counts = {sid: int(cnt) for sid, cnt in cnt_rows if sid is not None}
+    return [_serialize_space(sp, counts.get(sp.id, 0)) for sp in spaces]
+
+
+@router.post("/spaces", response_model=BrainSpaceOut, status_code=status.HTTP_201_CREATED)
+async def create_space(
+    payload: BrainSpaceCreate,
+    current_user: AuthUser = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+):
+    await ensure_schema_initialized()
+    uid = current_user.user_id or ""
+    sp = BrainSpace(
+        user_id=uid,
+        name=payload.name.strip(),
+        description=(payload.description or "").strip()[:320],
+        system_prompt=(payload.system_prompt or "").strip(),
+        pinned_doc_ids=[str(x).strip() for x in payload.pinned_doc_ids if str(x).strip()][:20],
+        rag_scopes=[str(x).strip() for x in payload.rag_scopes if str(x).strip()][:20],
+        model_override=(payload.model_override or "").strip() or None,
+        flags=dict(payload.flags or {}),
+    )
+    db.add(sp)
+    await db.commit()
+    await db.refresh(sp)
+    return _serialize_space(sp, 0)
+
+
+@router.patch("/spaces/{space_id}", response_model=BrainSpaceOut)
+async def update_space(
+    space_id: UUID,
+    payload: BrainSpaceUpdate,
+    current_user: AuthUser = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+):
+    await ensure_schema_initialized()
+    uid = current_user.user_id or ""
+    sp = await _get_user_space(db, uid, space_id)
+    if payload.name is not None:
+        sp.name = payload.name.strip()
+    if payload.description is not None:
+        sp.description = payload.description.strip()[:320]
+    if payload.system_prompt is not None:
+        sp.system_prompt = payload.system_prompt.strip()
+    if payload.pinned_doc_ids is not None:
+        sp.pinned_doc_ids = [str(x).strip() for x in payload.pinned_doc_ids if str(x).strip()][:20]
+    if payload.rag_scopes is not None:
+        sp.rag_scopes = [str(x).strip() for x in payload.rag_scopes if str(x).strip()][:20]
+    if payload.model_override is not None:
+        sp.model_override = payload.model_override.strip() or None
+    if payload.flags is not None:
+        sp.flags = dict(payload.flags)
+    await db.commit()
+    await db.refresh(sp)
+    cnt = (
+        await db.execute(
+            select(func.count(BrainThread.id)).where(
+                BrainThread.user_id == uid,
+                BrainThread.space_id == sp.id,
+            )
+        )
+    ).scalar_one()
+    return _serialize_space(sp, int(cnt or 0))
+
+
+@router.delete("/spaces/{space_id}", status_code=status.HTTP_200_OK)
+async def delete_space(
+    space_id: UUID,
+    current_user: AuthUser = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+):
+    await ensure_schema_initialized()
+    uid = current_user.user_id or ""
+    sp = await _get_user_space(db, uid, space_id)
+    await db.delete(sp)
+    await db.commit()
+    return {"status": "deleted"}
+
+
+# ---------------------------------------------------------------------------
+# Lightweight Link Resolver (no headless browsers)
+# ---------------------------------------------------------------------------
+
+_link_resolver = LinkResolverService()
+
+
+@router.post("/links/resolve", response_model=LinkResolveOut)
+async def resolve_link(
+    payload: LinkResolveRequest,
+    current_user: AuthUser = Depends(require_superadmin),
+):
+    try:
+        result = await _link_resolver.resolve(
+            payload.url,
+            client_content=payload.client_content,
+            client_title=payload.client_title,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return LinkResolveOut(**result.to_dict())
 
 
 # ---------------------------------------------------------------------------
@@ -492,20 +756,38 @@ async def list_messages(
     return [_serialize_message(m) for m in msgs]
 
 
-@router.post("/threads/{thread_id}/messages", response_model=ChatTurnResponse)
-async def send_message(
-    thread_id: UUID,
-    payload: MessageCreate,
-    current_user: AuthUser = Depends(require_superadmin),
-    db: AsyncSession = Depends(get_db),
-):
-    await ensure_schema_initialized()
-    uid = current_user.user_id or ""
-    thread = await _get_user_thread(db, uid, thread_id)
+MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+MAX_TOTAL_ATTACHMENTS_BYTES = 20 * 1024 * 1024
+MAX_ATTACHMENTS_COUNT = 5
+ALLOWED_TEXT_EXTENSIONS = {".txt", ".md", ".csv", ".json", ".log"}
+
+
+async def _run_chat_turn(
+    *,
+    db: AsyncSession,
+    uid: str,
+    thread: BrainThread,
+    user_text: str,
+    use_notes_context: bool,
+    input_mode: str,
+    attached_links: list[dict[str, Any]],
+    attachments: list[dict[str, Any]],
+) -> ChatTurnResponse:
     category = await _get_user_category(db, uid, thread.category_id)
-    user_text = payload.content.strip()
-    if not user_text:
-        raise HTTPException(status_code=400, detail="Сообщение не может быть пустым")
+    space: BrainSpace | None = None
+    if thread.space_id is not None:
+        space = (
+            await db.execute(
+                select(BrainSpace).where(
+                    BrainSpace.id == thread.space_id,
+                    BrainSpace.user_id == uid,
+                )
+            )
+        ).scalar_one_or_none()
+
+    space_flags = dict(space.flags or {}) if space else {}
+    effective_notes_ctx = use_notes_context and bool(space_flags.get("use_notes_context", True))
+    effective_index_ctx = bool(space_flags.get("use_memory_index", True))
 
     prior_msgs = list(
         (
@@ -532,22 +814,36 @@ async def send_message(
         .scalars()
         .all()
     )
-    relevant_chunks = select_relevant_chunks(user_text, all_chunks, top_k=4)
+    pinned_chunks = resolve_pinned_chunks(all_chunks, list(space.pinned_doc_ids or [])) if space else []
+    pinned_ids = {c.id for c in pinned_chunks}
+    scoped_pool = (
+        filter_chunks_by_scopes([c for c in all_chunks if c.id not in pinned_ids], list(space.rag_scopes or []))
+        if space
+        else all_chunks
+    )
+    relevant_chunks = select_relevant_chunks(user_text, scoped_pool, top_k=4)
     relevant_notes = (
         await retrieve_relevant_notes(db, uid, user_text, top_k=5)
-        if payload.use_notes_context
+        if effective_notes_ctx
         else []
     )
 
     try:
         reply_text, suggestions, used_model = await generate_brain_reply(
-            index_content=index_file.content or "",
+            index_content=(index_file.content or "") if effective_index_ctx else "",
             relevant_chunks=relevant_chunks,
             relevant_notes=relevant_notes,
             category_name=category.name,
             category_prompt=category.system_prompt or "",
             history=[{"role": m.role, "content": m.content} for m in prior_msgs],
             user_message=user_text,
+            space_name=space.name if space else None,
+            space_prompt=space.system_prompt if space else None,
+            pinned_chunks=pinned_chunks,
+            rag_scopes=list(space.rag_scopes or []) if space else None,
+            model_override=space.model_override if space else None,
+            attached_links=attached_links,
+            attachments=attachments,
         )
     except Exception as exc:
         raise HTTPException(
@@ -555,20 +851,32 @@ async def send_message(
             detail=f"Ошибка обращения к AI: {exc}",
         ) from exc
 
-    normalized_input_mode = "audio" if payload.input_mode == "audio" else "text"
+    normalized_input_mode = "audio" if input_mode == "audio" else "text"
+    user_meta: dict[str, Any] = {"input_mode": normalized_input_mode}
+    if attached_links:
+        user_meta["attached_links"] = [
+            {"url": l.get("url"), "title": l.get("title"), "source": l.get("source")}
+            for l in attached_links[:5]
+        ]
+    if attachments:
+        user_meta["attachments"] = [
+            {"filename": a.get("filename"), "mime_type": a.get("mime_type"), "size": len(a.get("data_bytes") or b"")}
+            for a in attachments[:MAX_ATTACHMENTS_COUNT]
+        ]
     user_msg = BrainMessage(
         thread_id=thread.id,
         role="user",
         content=user_text,
-        meta_json={"input_mode": normalized_input_mode},
+        meta_json=user_meta,
     )
-    used_slugs = [ch.slug for ch in relevant_chunks]
+    used_slugs = [ch.slug for ch in [*pinned_chunks, *relevant_chunks]]
     assistant_msg = BrainMessage(
         thread_id=thread.id,
         role="assistant",
         content=reply_text,
         meta_json={
             "model": used_model,
+            "space_name": space.name if space else None,
             "memory_suggestions": suggestions,
             "used_memory_slugs": used_slugs,
             "used_notes": relevant_notes,
@@ -593,6 +901,91 @@ async def send_message(
         used_memory_slugs=used_slugs,
         used_notes=relevant_notes,
         used_model=used_model,
+    )
+
+
+@router.post("/threads/{thread_id}/messages", response_model=ChatTurnResponse)
+async def send_message(
+    thread_id: UUID,
+    payload: MessageCreate,
+    current_user: AuthUser = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+):
+    await ensure_schema_initialized()
+    uid = current_user.user_id or ""
+    thread = await _get_user_thread(db, uid, thread_id)
+    user_text = payload.content.strip()
+    if not user_text:
+        raise HTTPException(status_code=400, detail="Сообщение не может быть пустым")
+    return await _run_chat_turn(
+        db=db,
+        uid=uid,
+        thread=thread,
+        user_text=user_text,
+        use_notes_context=payload.use_notes_context,
+        input_mode=payload.input_mode,
+        attached_links=[item.model_dump() for item in payload.attached_links],
+        attachments=[],
+    )
+
+
+@router.post("/threads/{thread_id}/messages/multipart", response_model=ChatTurnResponse)
+async def send_message_multipart(
+    thread_id: UUID,
+    content: str = Form(...),
+    use_notes_context: bool = Form(True),
+    attached_links_json: str = Form("[]"),
+    files: list[UploadFile] = File(default=[]),
+    current_user: AuthUser = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+):
+    await ensure_schema_initialized()
+    uid = current_user.user_id or ""
+    thread = await _get_user_thread(db, uid, thread_id)
+    user_text = (content or "").strip()
+    if not user_text:
+        raise HTTPException(status_code=400, detail="Сообщение не может быть пустым")
+    if len(files) > MAX_ATTACHMENTS_COUNT:
+        raise HTTPException(status_code=400, detail=f"Можно прикрепить не более {MAX_ATTACHMENTS_COUNT} файлов")
+
+    try:
+        raw_links = json.loads(attached_links_json or "[]")
+        attached_links = [
+            AttachedLinkIn.model_validate(item).model_dump()
+            for item in (raw_links if isinstance(raw_links, list) else [])[:5]
+        ]
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Некорректный формат attached_links_json: {exc}") from exc
+
+    attachments: list[dict[str, Any]] = []
+    total_bytes = 0
+    for f in files:
+        data = await f.read()
+        if not data:
+            continue
+        if len(data) > MAX_ATTACHMENT_BYTES:
+            raise HTTPException(status_code=413, detail=f"Файл {f.filename or ''} больше лимита 10 МБ")
+        total_bytes += len(data)
+        if total_bytes > MAX_TOTAL_ATTACHMENTS_BYTES:
+            raise HTTPException(status_code=413, detail="Суммарный размер вложений превышает 20 МБ")
+        fname = (f.filename or "file").strip()
+        mime = (f.content_type or "").lower().split(";")[0].strip()
+        ext = "." + fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
+        if mime.startswith("audio/"):
+            mime = _normalize_gemini_audio_mime(fname, mime)
+        elif not (mime.startswith(("image/", "text/")) or mime == "application/pdf" or ext in ALLOWED_TEXT_EXTENSIONS):
+            raise HTTPException(status_code=415, detail=f"Неподдерживаемый тип файла: {fname}")
+        attachments.append({"filename": fname, "mime_type": mime or "text/plain", "data_bytes": data})
+
+    return await _run_chat_turn(
+        db=db,
+        uid=uid,
+        thread=thread,
+        user_text=user_text,
+        use_notes_context=use_notes_context,
+        input_mode="text",
+        attached_links=attached_links,
+        attachments=attachments,
     )
 
 

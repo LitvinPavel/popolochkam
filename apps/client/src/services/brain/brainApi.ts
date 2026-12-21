@@ -10,9 +10,53 @@ export interface BrainCategory {
   updated_at: string
 }
 
+export interface BrainSpace {
+  id: string
+  name: string
+  description: string
+  system_prompt: string
+  pinned_doc_ids: string[]
+  rag_scopes: string[]
+  model_override?: string | null
+  flags: Record<string, unknown>
+  thread_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface BrainSpacePayload {
+  name: string
+  description?: string
+  system_prompt?: string
+  pinned_doc_ids?: string[]
+  rag_scopes?: string[]
+  model_override?: string | null
+  flags?: Record<string, unknown>
+}
+
+export interface ResolvedLink {
+  url: string
+  title: string
+  markdown: string
+  source: 'hh_api' | 'httpx_extractor' | 'external_reader' | 'client_manual' | string
+  status: 'ok' | 'needs_manual' | 'error'
+  error?: string | null
+  char_count: number
+  fetched_at: string
+}
+
+export interface AttachedLinkPayload {
+  url: string
+  title: string
+  markdown: string
+  source: string
+}
+
 export interface BrainThread {
   id: string
   category_id: string
+  space_id?: string | null
+  space_name?: string | null
   title: string
   message_count: number
   created_at: string
@@ -45,6 +89,9 @@ export interface BrainMessage {
     memory_suggestions?: BrainMemorySuggestion[]
     used_memory_slugs?: string[]
     used_notes?: BrainNoteRef[]
+    space_name?: string | null
+    attached_links?: Array<{ url: string; title: string; source: string }>
+    attachments?: Array<{ filename: string; mime_type: string; size: number }>
   }
   created_at: string
 }
@@ -193,16 +240,54 @@ export const brainApi = {
     const qs = categoryId ? `?category_id=${encodeURIComponent(categoryId)}` : ''
     return requestJson(`/threads${qs}`)
   },
-  createThread(category_id: string, title = 'Новый чат'): Promise<BrainThread> {
-    return requestJson('/threads', {
+  listSpaces(): Promise<BrainSpace[]> {
+    return requestJson('/spaces')
+  },
+  createSpace(payload: BrainSpacePayload): Promise<BrainSpace> {
+    return requestJson('/spaces', {
       method: 'POST',
-      body: JSON.stringify({ category_id, title })
+      body: JSON.stringify(payload)
     })
   },
-  updateThread(id: string, title: string): Promise<BrainThread> {
+  updateSpace(id: string, patch: Partial<BrainSpacePayload>): Promise<BrainSpace> {
+    return requestJson(`/spaces/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch)
+    })
+  },
+  deleteSpace(id: string): Promise<{ status: string }> {
+    return requestJson(`/spaces/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+
+  resolveLink(payload: {
+    url: string
+    client_content?: string | null
+    client_title?: string | null
+  }): Promise<ResolvedLink> {
+    return requestJson('/links/resolve', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    })
+  },
+
+  createThread(
+    category_id: string,
+    title = 'Новый чат',
+    space_id?: string | null
+  ): Promise<BrainThread> {
+    return requestJson('/threads', {
+      method: 'POST',
+      body: JSON.stringify({ category_id, title, space_id: space_id || null })
+    })
+  },
+  updateThread(
+    id: string,
+    patch: string | { title?: string; space_id?: string | null }
+  ): Promise<BrainThread> {
+    const body = typeof patch === 'string' ? { title: patch } : patch
     return requestJson(`/threads/${encodeURIComponent(id)}`, {
       method: 'PATCH',
-      body: JSON.stringify({ title })
+      body: JSON.stringify(body)
     })
   },
   deleteThread(id: string): Promise<{ status: string }> {
@@ -216,12 +301,40 @@ export const brainApi = {
     threadId: string,
     content: string,
     use_notes_context = true,
-    input_mode: 'text' | 'audio' = 'text'
+    input_mode: 'text' | 'audio' = 'text',
+    attached_links: AttachedLinkPayload[] = []
   ): Promise<BrainChatTurnResponse> {
     return requestJson(`/threads/${encodeURIComponent(threadId)}/messages`, {
       method: 'POST',
-      body: JSON.stringify({ content, use_notes_context, input_mode })
+      body: JSON.stringify({ content, use_notes_context, input_mode, attached_links })
     })
+  },
+
+  async sendMessageWithFiles(
+    threadId: string,
+    content: string,
+    files: Array<{ blob: Blob; filename: string }>,
+    use_notes_context = true,
+    attached_links: AttachedLinkPayload[] = []
+  ): Promise<BrainChatTurnResponse> {
+    const headers = await authHeaders()
+    const formData = new FormData()
+    formData.append('content', content)
+    formData.append('use_notes_context', use_notes_context ? 'true' : 'false')
+    formData.append('attached_links_json', JSON.stringify(attached_links))
+    for (const f of files) {
+      formData.append('files', f.blob, f.filename)
+    }
+    const resp = await fetch(`${getBrainApiBase()}/threads/${encodeURIComponent(threadId)}/messages/multipart`, {
+      method: 'POST',
+      headers,
+      body: formData
+    })
+    if (!resp.ok) {
+      const body = (await resp.json().catch(() => ({}))) as { detail?: string }
+      throw new Error(body.detail || `Ошибка сервера (${resp.status})`)
+    }
+    return (await resp.json()) as BrainChatTurnResponse
   },
 
   async sendAudioMessage(

@@ -249,6 +249,83 @@ def parse_memory_suggestions(raw_text: str) -> tuple[str, list[dict[str, str]]]:
     return cleaned, suggestions[:2]
 
 
+def filter_chunks_by_scopes(
+    chunks: list[BrainMemoryFile],
+    rag_scopes: list[str] | None,
+) -> list[BrainMemoryFile]:
+    if not rag_scopes:
+        return chunks
+    cleaned_scopes = [str(s).strip().lower().strip("/") for s in rag_scopes if str(s).strip()]
+    if not cleaned_scopes:
+        return chunks
+    matched: list[BrainMemoryFile] = []
+    for ch in chunks:
+        slug_low = (ch.slug or "").lower()
+        title_low = (ch.title or "").lower()
+        if any(
+            slug_low == sc
+            or slug_low.startswith(f"{sc}/")
+            or slug_low.startswith(sc)
+            or sc in title_low
+            for sc in cleaned_scopes
+        ):
+            matched.append(ch)
+    return matched or chunks
+
+
+def resolve_pinned_chunks(
+    all_chunks: list[BrainMemoryFile],
+    pinned_doc_ids: list[str] | None,
+) -> list[BrainMemoryFile]:
+    if not pinned_doc_ids:
+        return []
+    wanted = {str(item).strip().lower() for item in pinned_doc_ids if str(item).strip()}
+    if not wanted:
+        return []
+    pinned: list[BrainMemoryFile] = []
+    for ch in all_chunks:
+        if str(ch.id).lower() in wanted or (ch.slug or "").lower() in wanted:
+            pinned.append(ch)
+    return pinned
+
+
+def _format_attached_links_block(attached_links: list[dict[str, Any]] | None) -> str:
+    if not attached_links:
+        return ""
+    blocks: list[str] = []
+    for item in attached_links[:5]:
+        url = str(item.get("url") or "").strip()
+        title = str(item.get("title") or url).strip()
+        source = str(item.get("source") or "web").strip()
+        markdown = str(item.get("markdown") or "").strip()[:12000]
+        if markdown:
+            blocks.append(f"### {title}\nURL: {url} (source: {source})\n\n{markdown}")
+    if not blocks:
+        return ""
+    return "[ATTACHED_LINKS_CONTEXT]\n" + "\n\n---\n\n".join(blocks)
+
+
+def _build_attachment_parts(attachments: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    import base64
+
+    parts: list[dict[str, Any]] = []
+    for att in (attachments or [])[:6]:
+        filename = str(att.get("filename") or "file").strip()
+        mime_type = str(att.get("mime_type") or "application/octet-stream").strip().lower()
+        data_bytes = att.get("data_bytes")
+        if not isinstance(data_bytes, (bytes, bytearray)) or not data_bytes:
+            continue
+        if mime_type.startswith(("image/", "audio/")) or mime_type == "application/pdf":
+            b64 = base64.b64encode(bytes(data_bytes)).decode("ascii")
+            parts.append({"text": f"[Вложение: {filename} ({mime_type})]"})
+            parts.append({"inline_data": {"mime_type": mime_type, "data": b64}})
+        else:
+            decoded = bytes(data_bytes).decode("utf-8", errors="replace").strip()[:16000]
+            if decoded:
+                parts.append({"text": f"[Вложение-документ: {filename}]\n{decoded}"})
+    return parts
+
+
 async def generate_brain_reply(
     *,
     index_content: str,
@@ -258,30 +335,59 @@ async def generate_brain_reply(
     category_prompt: str,
     history: list[dict[str, str]],
     user_message: str,
+    space_name: str | None = None,
+    space_prompt: str | None = None,
+    pinned_chunks: list[BrainMemoryFile] | None = None,
+    rag_scopes: list[str] | None = None,
+    model_override: str | None = None,
+    attached_links: list[dict[str, Any]] | None = None,
+    attachments: list[dict[str, Any]] | None = None,
 ) -> tuple[str, list[dict[str, str]], str]:
+    """3-layer prompt assembly:
+    Layer 1: Global Second Brain (index.md + relevant chunks + notes).
+    Layer 2: Local group/space (brain_spaces system_prompt, pinned_doc_ids, rag_scopes, model_override).
+    Layer 3: Thread context (history + attached links + media/file attachments).
+    """
     system_parts = [
         "Ты — личный AI-ассистент и Second Brain владельца приложения «По полочкам».",
         "У тебя нет ограничений только рамками приложения: помогай с любыми темами — код, проекты, планы, быт, идеи, обучение, тексты.",
         "Отвечай по-русски, структурированно, конкретно и без воды. Можно использовать Markdown.",
     ]
-    if category_prompt.strip():
-        system_parts.append(
-            f"[CATEGORY_CONTEXT: {category_name}]\n{category_prompt.strip()}"
-        )
+    # Layer 1: Global Second Brain
     if index_content.strip():
-        system_parts.append(f"[MEMORY_INDEX: index.md]\n{index_content.strip()[:6000]}")
+        system_parts.append(f"[LAYER_1_GLOBAL_MEMORY_INDEX: index.md]\n{index_content.strip()[:6000]}")
     if relevant_chunks:
         chunk_blocks = [
             f"### {ch.slug} — {ch.title}\n{ch.content.strip()[:3500]}"
             for ch in relevant_chunks
         ]
-        system_parts.append("[RELEVANT_MEMORY_CHUNKS]\n" + "\n\n".join(chunk_blocks))
+        system_parts.append("[LAYER_1_RELEVANT_MEMORY_CHUNKS]\n" + "\n\n".join(chunk_blocks))
     if relevant_notes:
         note_lines = [
             f"- {n['title']} [{', '.join(n['tags'])}]: {n['snippet']}"
             for n in relevant_notes
         ]
-        system_parts.append("[RELEVANT_APP_NOTES]\n" + "\n".join(note_lines))
+        system_parts.append("[LAYER_1_RELEVANT_APP_NOTES]\n" + "\n".join(note_lines))
+
+    # Layer 2: Local group / brain_space context
+    if category_prompt.strip():
+        system_parts.append(
+            f"[LAYER_2_CATEGORY_CONTEXT: {category_name}]\n{category_prompt.strip()}"
+        )
+    if space_name or (space_prompt or "").strip() or pinned_chunks:
+        header = f"[LAYER_2_SPACE_CONTEXT: {space_name or 'Пространство'}]"
+        if rag_scopes:
+            header += f"\nRAG Scopes: {', '.join(rag_scopes)}"
+        if (space_prompt or "").strip():
+            system_parts.append(f"{header}\n{(space_prompt or '').strip()}")
+        else:
+            system_parts.append(header)
+    if pinned_chunks:
+        pinned_blocks = [
+            f"### [PINNED] {ch.slug} — {ch.title}\n{ch.content.strip()[:5000]}"
+            for ch in pinned_chunks
+        ]
+        system_parts.append("[LAYER_2_PINNED_DOCS]\n" + "\n\n".join(pinned_blocks))
 
     system_parts.append(
         "[MEMORY_UPDATE_PROTOCOL]\n"
@@ -293,11 +399,19 @@ async def generate_brain_reply(
         "Не добавляй этот блок на обычные вопросы без новых устойчивых фактов."
     )
 
+    # Layer 3: Thread context (history + links + attachments + message)
     contents: list[dict[str, Any]] = []
     for msg in history[-16:]:
         role = "model" if msg["role"] == "assistant" else "user"
         contents.append({"role": role, "parts": [{"text": msg["content"]}]})
-    contents.append({"role": "user", "parts": [{"text": user_message}]})
+
+    user_parts: list[dict[str, Any]] = []
+    links_block = _format_attached_links_block(attached_links)
+    if links_block:
+        user_parts.append({"text": links_block})
+    user_parts.extend(_build_attachment_parts(attachments))
+    user_parts.append({"text": user_message})
+    contents.append({"role": "user", "parts": user_parts})
 
     raw_reply, used_model = await gemini_generate_content_with_meta(
         contents,
@@ -306,6 +420,7 @@ async def generate_brain_reply(
         temperature=0.4,
         timeout=60.0,
         per_model_timeout_cap=25.0,
+        preferred_model=model_override,
     )
     cleaned_reply, suggestions = parse_memory_suggestions(raw_reply)
     return cleaned_reply or raw_reply, suggestions, used_model

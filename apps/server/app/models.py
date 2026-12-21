@@ -137,6 +137,22 @@ class BrainCategory(Base):
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
 
+class BrainSpace(Base):
+    __tablename__ = "brain_spaces"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid())
+    user_id = Column(String(64), nullable=False, index=True)
+    name = Column(String(120), nullable=False)
+    description = Column(String(320), nullable=False, default="", server_default="")
+    system_prompt = Column(Text, nullable=False, default="", server_default="")
+    pinned_doc_ids = Column(JSONB, nullable=False, default=list, server_default="[]")
+    rag_scopes = Column(JSONB, nullable=False, default=list, server_default="[]")
+    model_override = Column(String(96), nullable=True)
+    flags = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
 class BrainThread(Base):
     __tablename__ = "brain_threads"
 
@@ -146,6 +162,12 @@ class BrainThread(Base):
         UUID(as_uuid=True),
         ForeignKey("brain_categories.id", ondelete="CASCADE"),
         nullable=False,
+        index=True,
+    )
+    space_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("brain_spaces.id", ondelete="SET NULL"),
+        nullable=True,
         index=True,
     )
     title = Column(String(200), nullable=False, server_default="Новый чат")

@@ -132,6 +132,12 @@ async def ensure_schema_initialized(force: bool = False) -> None:
                 text("ALTER TABLE brain_memory_files ADD COLUMN IF NOT EXISTS sync_error TEXT")
             )
             await conn.execute(
+                text("ALTER TABLE brain_threads ADD COLUMN IF NOT EXISTS space_id UUID")
+            )
+            await conn.execute(
+                text("CREATE INDEX IF NOT EXISTS ix_brain_threads_space_id ON brain_threads (space_id)")
+            )
+            await conn.execute(
                 text("ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS telegram_chat_id VARCHAR(64)")
             )
             await conn.execute(

@@ -751,8 +751,11 @@ async def gemini_generate_content_with_meta(
     temperature: float | None = None,
     timeout: float = 45.0,
     per_model_timeout_cap: float | None = None,
+    preferred_model: str | None = None,
 ) -> tuple[str, str]:
-    api_key, primary_model, _fallback_model, api_base = _get_gemini_config()
+    api_key, default_primary, _fallback_model, api_base = _get_gemini_config()
+    override = (preferred_model or "").strip()
+    primary_model = override or default_primary
     models_to_try = [primary_model, *_get_gemini_fallback_models(primary_model)]
 
     generation_config: dict[str, Any] = {

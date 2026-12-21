@@ -11,9 +11,14 @@ import {
   Cloud,
   Copy,
   Database,
+  FileText,
   FolderPlus,
   History,
+  Image as ImageIcon,
+  Layers,
+  Link2,
   Loader2,
+  Paperclip,
   Menu,
   MessageSquarePlus,
   Mic,
@@ -35,14 +40,21 @@ import { useToast } from '@/composables/useToast'
 import { RecorderService } from '@/services/audio/RecorderService'
 import {
   brainApi,
+  type AttachedLinkPayload,
   type BrainCategory,
   type BrainMemoryBackup,
   type BrainMemoryFile,
   type BrainMemorySuggestion,
   type BrainMessage,
+  type BrainSpace,
   type BrainSyncStatus,
   type BrainThread
 } from '@/services/brain/brainApi'
+import {
+  brainDb,
+  normalizeCacheUrl,
+  type OutboxItem
+} from '@/services/brain/brainIndexedDb'
 import { humanizeError } from '@/utils/errorMessages'
 
 const router = useRouter()
@@ -64,6 +76,51 @@ const loadingMessages = shallowRef(false)
 const sending = shallowRef(false)
 const composerText = shallowRef('')
 const scrollContainer = ref<HTMLElement | null>(null)
+
+// Brain Spaces (3-layer personalization)
+const spaces = ref<BrainSpace[]>([])
+const selectedSpaceIdForNew = shallowRef<string | null>(null)
+const showSpaceForm = shallowRef(false)
+const editingSpaceId = shallowRef<string | null>(null)
+const spaceName = shallowRef('')
+const spaceDescription = shallowRef('')
+const spacePrompt = shallowRef('')
+const spacePinnedDocIds = ref<string[]>([])
+const spaceRagScopesText = shallowRef('')
+const spaceModelOverride = shallowRef('')
+const savingSpace = shallowRef(false)
+
+// Link resolver + IndexedDB cache
+interface AttachedLinkItem extends AttachedLinkPayload {
+  fromCache?: boolean
+}
+const attachedLinks = ref<AttachedLinkItem[]>([])
+const showLinkModal = shallowRef(false)
+const linkUrlInput = shallowRef('')
+const linkResolving = shallowRef(false)
+const linkNeedsManual = shallowRef(false)
+const linkManualError = shallowRef('')
+const linkManualTitle = shallowRef('')
+const linkManualContent = shallowRef('')
+
+// Media/file attachments
+interface PendingFileAttachment {
+  id: string
+  file: Blob
+  filename: string
+  mimeType: string
+  size: number
+  previewUrl: string | null
+}
+const MAX_ATTACHMENTS_COUNT = 5
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+const MAX_TOTAL_ATTACHMENTS_BYTES = 20 * 1024 * 1024
+const attachedFiles = ref<PendingFileAttachment[]>([])
+const fileInputRef = ref<HTMLInputElement | null>(null)
+
+// IndexedDB Outbox / Retry buffer
+const outboxItems = ref<OutboxItem[]>([])
+const retryingOutboxId = shallowRef<string | null>(null)
 
 // Category modal/form
 const showCatForm = shallowRef(false)
@@ -127,6 +184,11 @@ const activeCategory = computed(() =>
 const activeThread = computed(() =>
   threads.value.find((t) => t.id === activeThreadId.value) ?? null
 )
+const activeSpace = computed(() => {
+  const sid = activeThread.value?.space_id ?? selectedSpaceIdForNew.value
+  if (!sid) return null
+  return spaces.value.find((s) => s.id === sid) ?? null
+})
 const filteredThreads = computed(() =>
   activeCategoryId.value
     ? threads.value.filter((t) => t.category_id === activeCategoryId.value)
@@ -403,10 +465,358 @@ function clearRecordingTimer() {
   }
 }
 
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} Б`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} КБ`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`
+}
+
+function linkSourceLabel(item: AttachedLinkItem): string {
+  if (item.fromCache) return 'Кэш'
+  if (item.source === 'hh_api') return 'HH API'
+  if (item.source === 'external_reader') return 'Reader'
+  if (item.source === 'client_manual') return 'Вручную'
+  return 'Web'
+}
+
+function clearAttachedFiles() {
+  for (const af of attachedFiles.value) {
+    if (af.previewUrl) URL.revokeObjectURL(af.previewUrl)
+  }
+  attachedFiles.value = []
+}
+
+function removeAttachedFile(id: string) {
+  const target = attachedFiles.value.find((f) => f.id === id)
+  if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl)
+  attachedFiles.value = attachedFiles.value.filter((f) => f.id !== id)
+}
+
+function triggerFilePicker() {
+  fileInputRef.value?.click()
+}
+
+function handleFilesSelected(event: Event) {
+  const input = event.target as HTMLInputElement
+  const picked = Array.from(input.files || [])
+  input.value = ''
+  if (picked.length === 0) return
+
+  let totalBytes = attachedFiles.value.reduce((s, f) => s + f.size, 0)
+  for (const f of picked) {
+    if (attachedFiles.value.length >= MAX_ATTACHMENTS_COUNT) {
+      toast.error(`Можно прикрепить не более ${MAX_ATTACHMENTS_COUNT} файлов.`)
+      break
+    }
+    if (f.size > MAX_ATTACHMENT_BYTES) {
+      toast.error(`Файл «${f.name}» превышает лимит 10 МБ.`)
+      continue
+    }
+    if (totalBytes + f.size > MAX_TOTAL_ATTACHMENTS_BYTES) {
+      toast.error('Суммарный размер вложений превышает 20 МБ.')
+      break
+    }
+    const mime = (f.type || '').toLowerCase()
+    const ext = f.name.includes('.') ? f.name.split('.').pop()?.toLowerCase() || '' : ''
+    const isAllowed =
+      mime.startsWith('image/') ||
+      mime.startsWith('audio/') ||
+      mime.startsWith('text/') ||
+      mime === 'application/pdf' ||
+      ['txt', 'md', 'csv', 'json', 'log'].includes(ext)
+    if (!isAllowed) {
+      toast.error(`Неподдерживаемый тип файла: ${f.name}`)
+      continue
+    }
+    totalBytes += f.size
+    const previewUrl = mime.startsWith('image/') ? URL.createObjectURL(f) : null
+    attachedFiles.value.push({
+      id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      file: f,
+      filename: f.name,
+      mimeType: mime || 'text/plain',
+      size: f.size,
+      previewUrl
+    })
+  }
+}
+
+function openLinkModal(prefillUrl = '') {
+  linkUrlInput.value = prefillUrl
+  linkNeedsManual.value = false
+  linkManualError.value = ''
+  linkManualTitle.value = ''
+  linkManualContent.value = ''
+  showLinkModal.value = true
+}
+
+function removeAttachedLink(url: string) {
+  const norm = normalizeCacheUrl(url)
+  attachedLinks.value = attachedLinks.value.filter((l) => normalizeCacheUrl(l.url) !== norm)
+}
+
+async function resolveAndAttachLink(rawUrl: string, forceRefresh = false) {
+  const normalized = normalizeCacheUrl(rawUrl)
+  if (!normalized) {
+    toast.error('Введите корректную ссылку.')
+    return
+  }
+  const cacheThreadId = activeThreadId.value || '__draft__'
+  linkResolving.value = true
+  linkNeedsManual.value = false
+  linkManualError.value = ''
+  try {
+    if (!forceRefresh) {
+      const cached = await brainDb.getCachedLink(cacheThreadId, normalized).catch(() => null)
+      if (cached) {
+        const entry: AttachedLinkItem = {
+          url: cached.url,
+          title: cached.title,
+          markdown: cached.markdown,
+          source: cached.source,
+          fromCache: true
+        }
+        attachedLinks.value = [
+          ...attachedLinks.value.filter((l) => normalizeCacheUrl(l.url) !== normalized),
+          entry
+        ]
+        showLinkModal.value = false
+        toast.info('Ссылка загружена из локального кэша')
+        return
+      }
+    }
+
+    const res = await brainApi.resolveLink({ url: normalized })
+    if (res.status === 'ok' && res.markdown.trim()) {
+      await brainDb.putCachedLink({
+        thread_id: cacheThreadId,
+        url: res.url,
+        title: res.title,
+        markdown: res.markdown,
+        source: res.source,
+        char_count: res.char_count,
+        fetched_at: res.fetched_at
+      }).catch(() => undefined)
+      attachedLinks.value = [
+        ...attachedLinks.value.filter((l) => normalizeCacheUrl(l.url) !== normalizeCacheUrl(res.url)),
+        {
+          url: res.url,
+          title: res.title,
+          markdown: res.markdown,
+          source: res.source,
+          fromCache: false
+        }
+      ]
+      showLinkModal.value = false
+      toast.success(`Добавлено: ${res.title}`)
+      return
+    }
+    linkNeedsManual.value = true
+    linkManualError.value =
+      res.error || 'Не удалось прочитать страницу автоматически. Вставьте текст вручную.'
+    linkManualTitle.value = res.title || ''
+  } catch (err) {
+    linkNeedsManual.value = true
+    linkManualError.value = humanizeError(
+      err,
+      'Не удалось распарсить ссылку. Вставьте текст страницы вручную.'
+    )
+  } finally {
+    linkResolving.value = false
+  }
+}
+
+async function submitManualLinkContent() {
+  const rawUrl = linkUrlInput.value.trim()
+  const content = linkManualContent.value.trim()
+  if (!rawUrl || !content) {
+    toast.error('Укажите ссылку и вставьте текст страницы.')
+    return
+  }
+  const cacheThreadId = activeThreadId.value || '__draft__'
+  linkResolving.value = true
+  try {
+    const res = await brainApi.resolveLink({
+      url: rawUrl,
+      client_content: content,
+      client_title: linkManualTitle.value.trim() || null
+    })
+    await brainDb.putCachedLink({
+      thread_id: cacheThreadId,
+      url: res.url,
+      title: res.title,
+      markdown: res.markdown,
+      source: res.source,
+      char_count: res.char_count,
+      fetched_at: res.fetched_at
+    }).catch(() => undefined)
+    attachedLinks.value = [
+      ...attachedLinks.value.filter((l) => normalizeCacheUrl(l.url) !== normalizeCacheUrl(res.url)),
+      {
+        url: res.url,
+        title: res.title,
+        markdown: res.markdown,
+        source: res.source,
+        fromCache: false
+      }
+    ]
+    showLinkModal.value = false
+    toast.success('Текст страницы сохранён локально')
+  } catch (err) {
+    toast.error(humanizeError(err, 'Не удалось обработать вставленный текст.'))
+  } finally {
+    linkResolving.value = false
+  }
+}
+
+async function clearCurrentThreadLinkCache() {
+  if (!activeThreadId.value) return
+  await brainDb.deleteLinkCacheByThread(activeThreadId.value).catch(() => undefined)
+  attachedLinks.value = []
+  toast.info('Кэш ссылок чата очищен')
+}
+
+async function refreshOutboxForActiveThread() {
+  if (!activeThreadId.value) {
+    outboxItems.value = []
+    return
+  }
+  outboxItems.value = await brainDb.getOutboxForThread(activeThreadId.value).catch(() => [])
+}
+
+async function retryOutboxItem(item: OutboxItem) {
+  if (sending.value || retryingOutboxId.value) return
+  retryingOutboxId.value = item.id
+  try {
+    await executeSendWithOutbox({
+      threadId: item.thread_id,
+      text: item.text,
+      links: item.links.map((l) => ({ ...l })),
+      files: item.attachments.map((a) => ({
+        blob: a.blob,
+        filename: a.filename,
+        mimeType: a.mime_type,
+        size: a.size
+      })),
+      useNotesCtx: item.use_notes_context,
+      inputMode: 'text',
+      existingOutboxId: item.id
+    })
+  } finally {
+    retryingOutboxId.value = null
+  }
+}
+
+function editOutboxItem(item: OutboxItem) {
+  composerText.value = item.text
+  attachedLinks.value = item.links.map((l) => ({ ...l, fromCache: true }))
+  clearAttachedFiles()
+  for (const a of item.attachments) {
+    const previewUrl = a.mime_type.startsWith('image/') ? URL.createObjectURL(a.blob) : null
+    attachedFiles.value.push({
+      id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      file: a.blob,
+      filename: a.filename,
+      mimeType: a.mime_type,
+      size: a.size,
+      previewUrl
+    })
+  }
+  void brainDb.deleteOutboxItem(item.id).then(() => refreshOutboxForActiveThread())
+}
+
+async function removeOutboxItem(id: string) {
+  await brainDb.deleteOutboxItem(id).catch(() => undefined)
+  outboxItems.value = outboxItems.value.filter((i) => i.id !== id)
+}
+
+function openNewSpaceForm() {
+  editingSpaceId.value = null
+  spaceName.value = ''
+  spaceDescription.value = ''
+  spacePrompt.value = ''
+  spacePinnedDocIds.value = []
+  spaceRagScopesText.value = ''
+  spaceModelOverride.value = ''
+  showSpaceForm.value = true
+}
+
+function openEditSpaceForm(sp: BrainSpace) {
+  editingSpaceId.value = sp.id
+  spaceName.value = sp.name
+  spaceDescription.value = sp.description || ''
+  spacePrompt.value = sp.system_prompt || ''
+  spacePinnedDocIds.value = [...(sp.pinned_doc_ids || [])]
+  spaceRagScopesText.value = (sp.rag_scopes || []).join(', ')
+  spaceModelOverride.value = sp.model_override || ''
+  showSpaceForm.value = true
+}
+
+async function submitSpaceForm() {
+  const name = spaceName.value.trim()
+  if (!name || savingSpace.value) return
+  savingSpace.value = true
+  const payload = {
+    name,
+    description: spaceDescription.value.trim(),
+    system_prompt: spacePrompt.value.trim(),
+    pinned_doc_ids: [...spacePinnedDocIds.value],
+    rag_scopes: spaceRagScopesText.value
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+    model_override: spaceModelOverride.value.trim() || null
+  }
+  try {
+    if (editingSpaceId.value) {
+      const updated = await brainApi.updateSpace(editingSpaceId.value, payload)
+      const idx = spaces.value.findIndex((s) => s.id === updated.id)
+      if (idx !== -1) spaces.value[idx] = updated
+      toast.success('Пространство обновлено')
+    } else {
+      const created = await brainApi.createSpace(payload)
+      spaces.value.push(created)
+      selectedSpaceIdForNew.value = created.id
+      toast.success('Пространство создано')
+    }
+    await brainDb.saveSpacesCache(spaces.value).catch(() => undefined)
+    showSpaceForm.value = false
+  } catch (err) {
+    toast.error(humanizeError(err, 'Не удалось сохранить пространство.'))
+  } finally {
+    savingSpace.value = false
+  }
+}
+
+async function removeSpace(sp: BrainSpace) {
+  if (!window.confirm(`Удалить пространство «${sp.name}»? Чаты останутся без пространства.`)) return
+  try {
+    await brainApi.deleteSpace(sp.id)
+    spaces.value = spaces.value.filter((s) => s.id !== sp.id)
+    if (selectedSpaceIdForNew.value === sp.id) selectedSpaceIdForNew.value = null
+    for (const th of threads.value) {
+      if (th.space_id === sp.id) {
+        th.space_id = null
+        th.space_name = null
+      }
+    }
+    await brainDb.saveSpacesCache(spaces.value).catch(() => undefined)
+    toast.success('Пространство удалено')
+  } catch (err) {
+    toast.error(humanizeError(err, 'Не удалось удалить пространство.'))
+  }
+}
+
+async function startThreadInSpace(sp: BrainSpace) {
+  selectedSpaceIdForNew.value = sp.id
+  await createNewThread(sp.id)
+}
+
 onBeforeUnmount(() => {
   stopStreaming()
   clearTtsCache()
   clearRecordingTimer()
+  clearAttachedFiles()
   if (isRecording.value) {
     void recorder.cancel()
     isRecording.value = false
@@ -436,14 +846,28 @@ async function copyMessage(msg: BrainMessage) {
 async function loadInitial() {
   loadingInitial.value = true
   try {
-    const [cats, allThreads, mems] = await Promise.all([
+    void brainDb.pruneExpiredLinks().catch(() => undefined)
+    void brainDb.pruneOutbox().catch(() => undefined)
+    const [cats, allThreads, mems, spList] = await Promise.all([
       brainApi.listCategories(),
       brainApi.listThreads(),
-      brainApi.listMemory()
+      brainApi.listMemory(),
+      brainApi.listSpaces().catch(async () => {
+        const cached = await brainDb.getSpacesCache().catch(() => [])
+        return cached.map((c) => ({
+          ...c,
+          created_at: new Date(c.cached_at).toISOString(),
+          updated_at: new Date(c.cached_at).toISOString()
+        })) as BrainSpace[]
+      })
     ])
     categories.value = cats
     threads.value = allThreads
     memoryFiles.value = mems
+    spaces.value = spList
+    if (spList.length > 0) {
+      void brainDb.saveSpacesCache(spList).catch(() => undefined)
+    }
     if (!selectedMemoryId.value && mems.length > 0) {
       const first = mems[0]
       selectedMemoryId.value = first.id
@@ -542,17 +966,25 @@ async function selectCategory(catId: string) {
   }
 }
 
-async function createNewThread() {
+async function createNewThread(spaceId?: string | null) {
   if (!activeCategoryId.value) {
     openNewCategoryForm()
     return
   }
+  const targetSpaceId = spaceId !== undefined ? spaceId : selectedSpaceIdForNew.value
   try {
-    const created = await brainApi.createThread(activeCategoryId.value, 'Новый чат')
+    const created = await brainApi.createThread(
+      activeCategoryId.value,
+      'Новый чат',
+      targetSpaceId
+    )
     threads.value.unshift(created)
     activeThreadId.value = created.id
     activePanel.value = 'chat'
     messages.value = []
+    outboxItems.value = []
+    attachedLinks.value = []
+    clearAttachedFiles()
     sidebarOpen.value = false
   } catch (err) {
     toast.error(humanizeError(err, 'Не удалось создать чат.'))
@@ -570,6 +1002,7 @@ async function openThread(threadId: string) {
   loadingMessages.value = true
   try {
     messages.value = await brainApi.listMessages(threadId)
+    await refreshOutboxForActiveThread()
     await scrollToBottom()
   } catch (err) {
     toast.error(humanizeError(err, 'Не удалось загрузить историю чата.'))
@@ -604,16 +1037,127 @@ async function removeThread(t: BrainThread) {
   if (!window.confirm(`Удалить чат «${t.title}»?`)) return
   try {
     await brainApi.deleteThread(t.id)
+    await brainDb.deleteLinkCacheByThread(t.id).catch(() => undefined)
+    await brainDb.deleteOutboxByThread(t.id).catch(() => undefined)
     threads.value = threads.value.filter((item) => item.id !== t.id)
     if (activeThreadId.value === t.id) {
       activeThreadId.value = null
       messages.value = []
+      outboxItems.value = []
+      attachedLinks.value = []
+      clearAttachedFiles()
       stopStreaming()
       clearTtsCache()
     }
     toast.success('Чат удалён')
   } catch (err) {
     toast.error(humanizeError(err, 'Не удалось удалить чат.'))
+  }
+}
+
+async function executeSendWithOutbox(params: {
+  threadId: string
+  text: string
+  links: AttachedLinkPayload[]
+  files: Array<{ blob: Blob; filename: string; mimeType: string; size: number }>
+  useNotesCtx: boolean
+  inputMode: 'text' | 'audio'
+  existingOutboxId?: string
+}) {
+  const { threadId, text, links, files, useNotesCtx, inputMode, existingOutboxId } = params
+  const tempUserId = `temp-user-${Date.now()}`
+  const optimisticMsg: BrainMessage = {
+    id: tempUserId,
+    thread_id: threadId,
+    role: 'user',
+    content: text,
+    meta: {
+      input_mode: inputMode,
+      attached_links: links.map((l) => ({ url: l.url, title: l.title, source: l.source })),
+      attachments: files.map((f) => ({ filename: f.filename, mime_type: f.mimeType, size: f.size }))
+    },
+    created_at: new Date().toISOString()
+  }
+
+  let outboxRecordId = existingOutboxId || ''
+  try {
+    const saved = await brainDb.saveOutboxItem({
+      id: existingOutboxId,
+      thread_id: threadId,
+      text,
+      links: links.map((l) => ({ url: l.url, title: l.title, markdown: l.markdown, source: l.source })),
+      attachments: files.map((f) => ({
+        filename: f.filename,
+        mime_type: f.mimeType,
+        size: f.size,
+        blob: f.blob
+      })),
+      use_notes_context: useNotesCtx,
+      status: 'pending',
+      error_message: null
+    })
+    outboxRecordId = saved.id
+  } catch {
+    // non-fatal if IndexedDB quota is unavailable
+  }
+
+  messages.value.push(optimisticMsg)
+  await scrollToBottom()
+  sending.value = true
+  try {
+    const res =
+      files.length > 0
+        ? await brainApi.sendMessageWithFiles(
+            threadId,
+            text,
+            files.map((f) => ({ blob: f.blob, filename: f.filename })),
+            useNotesCtx,
+            links
+          )
+        : await brainApi.sendMessage(threadId, text, useNotesCtx, inputMode, links)
+
+    if (outboxRecordId) {
+      await brainDb.markOutboxSentAndClean(outboxRecordId).catch(() => undefined)
+      outboxItems.value = outboxItems.value.filter((i) => i.id !== outboxRecordId)
+    }
+
+    const tempIdx = messages.value.findIndex((m) => m.id === tempUserId)
+    if (tempIdx !== -1) {
+      messages.value.splice(tempIdx, 1, res.user_message)
+    } else {
+      messages.value.push(res.user_message)
+    }
+    messages.value.push(res.assistant_message)
+    const idx = threads.value.findIndex((t) => t.id === threadId)
+    if (idx !== -1) {
+      threads.value[idx] = {
+        ...threads.value[idx],
+        title: res.thread_title,
+        message_count: threads.value[idx].message_count + 2,
+        updated_at: res.assistant_message.created_at
+      }
+      const [moved] = threads.value.splice(idx, 1)
+      threads.value.unshift(moved)
+    }
+    startProgressiveReveal(res.assistant_message)
+    preloadTts(res.assistant_message)
+    if (inputMode === 'audio') {
+      void playMessageTts(res.assistant_message, true)
+    }
+  } catch (err) {
+    messages.value = messages.value.filter((m) => m.id !== tempUserId)
+    const errText = humanizeError(err, 'Не удалось получить ответ AI.')
+    if (outboxRecordId) {
+      const failed = await brainDb.markOutboxFailed(outboxRecordId, errText).catch(() => null)
+      if (failed) {
+        const idx = outboxItems.value.findIndex((i) => i.id === failed.id)
+        if (idx !== -1) outboxItems.value[idx] = failed
+        else outboxItems.value.push(failed)
+      }
+    }
+    toast.error(errText)
+  } finally {
+    sending.value = false
   }
 }
 
@@ -634,7 +1178,11 @@ async function handleSend(overrideText?: string, inputMode: 'text' | 'audio' = '
 
   if (!activeThreadId.value) {
     try {
-      const created = await brainApi.createThread(activeCategoryId.value, 'Новый чат')
+      const created = await brainApi.createThread(
+        activeCategoryId.value,
+        'Новый чат',
+        selectedSpaceIdForNew.value
+      )
       threads.value.unshift(created)
       activeThreadId.value = created.id
     } catch (err) {
@@ -644,61 +1192,33 @@ async function handleSend(overrideText?: string, inputMode: 'text' | 'audio' = '
   }
 
   const targetThreadId = activeThreadId.value
-  const tempUserId = `temp-user-${Date.now()}`
-  const optimisticMsg: BrainMessage = {
-    id: tempUserId,
-    thread_id: targetThreadId,
-    role: 'user',
-    content: text,
-    meta: { input_mode: inputMode },
-    created_at: new Date().toISOString()
-  }
+  const linksSnapshot: AttachedLinkPayload[] = attachedLinks.value.map((l) => ({
+    url: l.url,
+    title: l.title,
+    markdown: l.markdown,
+    source: l.source
+  }))
+  const filesSnapshot = attachedFiles.value.map((f) => ({
+    blob: f.file,
+    filename: f.filename,
+    mimeType: f.mimeType,
+    size: f.size
+  }))
+
   if (overrideText === undefined) {
     composerText.value = ''
   }
-  messages.value.push(optimisticMsg)
-  await scrollToBottom()
+  attachedLinks.value = []
+  clearAttachedFiles()
 
-  sending.value = true
-  try {
-    const res = await brainApi.sendMessage(
-      targetThreadId,
-      text,
-      useNotesContext.value,
-      inputMode
-    )
-    const tempIdx = messages.value.findIndex((m) => m.id === tempUserId)
-    if (tempIdx !== -1) {
-      messages.value.splice(tempIdx, 1, res.user_message)
-    } else {
-      messages.value.push(res.user_message)
-    }
-    messages.value.push(res.assistant_message)
-    const idx = threads.value.findIndex((t) => t.id === targetThreadId)
-    if (idx !== -1) {
-      threads.value[idx] = {
-        ...threads.value[idx],
-        title: res.thread_title,
-        message_count: threads.value[idx].message_count + 2,
-        updated_at: res.assistant_message.created_at
-      }
-      const [moved] = threads.value.splice(idx, 1)
-      threads.value.unshift(moved)
-    }
-    startProgressiveReveal(res.assistant_message)
-    preloadTts(res.assistant_message)
-    if (inputMode === 'audio') {
-      void playMessageTts(res.assistant_message, true)
-    }
-  } catch (err) {
-    messages.value = messages.value.filter((m) => m.id !== tempUserId)
-    if (overrideText === undefined) {
-      composerText.value = text
-    }
-    toast.error(humanizeError(err, 'Не удалось получить ответ AI.'))
-  } finally {
-    sending.value = false
-  }
+  await executeSendWithOutbox({
+    threadId: targetThreadId,
+    text,
+    links: linksSnapshot,
+    files: filesSnapshot,
+    useNotesCtx: useNotesContext.value,
+    inputMode
+  })
 }
 
 function handleComposerKeydown(e: KeyboardEvent) {
@@ -1198,6 +1718,54 @@ function openAppNote(noteId: string) {
       </div>
 
       <div class="sidebar-section-head">
+        <span>Пространства</span>
+        <button
+          type="button"
+          class="icon-tap-btn"
+          title="Новое пространство"
+          aria-label="Новое пространство"
+          @click="openNewSpaceForm"
+        >
+          <Layers :size="18" />
+        </button>
+      </div>
+
+      <div class="categories-list">
+        <div v-if="spaces.length === 0" class="sidebar-empty">
+          Шаблоны с инструкциями, например «Сопроводительные».
+        </div>
+        <div
+          v-for="sp in spaces"
+          :key="sp.id"
+          class="cat-row"
+          :class="{ 'cat-row--active': activeSpace?.id === sp.id && activePanel === 'chat' }"
+        >
+          <button type="button" class="cat-btn" @click="startThreadInSpace(sp)">
+            <span class="cat-name">{{ sp.name }}</span>
+            <span class="cat-count">{{ sp.thread_count }}</span>
+          </button>
+          <div class="row-actions">
+            <button
+              type="button"
+              class="icon-tap-btn icon-tap-btn--sm"
+              title="Настроить пространство"
+              @click.stop="openEditSpaceForm(sp)"
+            >
+              <Pencil :size="15" />
+            </button>
+            <button
+              type="button"
+              class="icon-tap-btn icon-tap-btn--sm icon-tap-btn--danger"
+              title="Удалить пространство"
+              @click.stop="removeSpace(sp)"
+            >
+              <Trash2 :size="15" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sidebar-section-head">
         <span>Чаты</span>
         <button
           type="button"
@@ -1297,6 +1865,13 @@ function openAppNote(noteId: string) {
                 : activeThread?.title || activeCategory?.name || 'Second Brain'
             }}
           </h1>
+          <span
+            v-if="activePanel === 'chat' && activeSpace"
+            class="topbar-space-badge"
+            :title="`Пространство: ${activeSpace.name}`"
+          >
+            {{ activeSpace.name }}
+          </span>
         </div>
 
         <div class="topbar-right">
@@ -1652,6 +2227,44 @@ function openAppNote(noteId: string) {
               </div>
             </div>
 
+            <div
+              v-for="item in outboxItems"
+              :key="item.id"
+              class="outbox-card"
+            >
+              <div class="outbox-head">
+                <AlertTriangle :size="15" class="outbox-warn-icon" />
+                <span>{{ item.status === 'failed' ? 'Не отправлено' : 'Ожидает отправки' }}</span>
+                <span v-if="item.links.length > 0" class="outbox-meta-chip">
+                  <Link2 :size="11" /> {{ item.links.length }}
+                </span>
+                <span v-if="item.attachments.length > 0" class="outbox-meta-chip">
+                  <Paperclip :size="11" /> {{ item.attachments.length }}
+                </span>
+              </div>
+              <p class="outbox-text">{{ item.text }}</p>
+              <p v-if="item.error_message" class="outbox-error">{{ item.error_message }}</p>
+              <div class="outbox-actions">
+                <button
+                  type="button"
+                  class="outbox-btn outbox-btn--primary"
+                  :disabled="sending || retryingOutboxId === item.id"
+                  @click="retryOutboxItem(item)"
+                >
+                  <Loader2 v-if="retryingOutboxId === item.id" :size="14" class="spin-icon" />
+                  <RotateCcw v-else :size="14" />
+                  <span>Повторить</span>
+                </button>
+                <button type="button" class="outbox-btn" @click="editOutboxItem(item)">
+                  <Pencil :size="14" />
+                  <span>Изменить</span>
+                </button>
+                <button type="button" class="outbox-btn outbox-btn--danger" @click="removeOutboxItem(item.id)">
+                  <Trash2 :size="14" />
+                </button>
+              </div>
+            </div>
+
             <div v-if="sending" class="msg-row msg-row--assistant">
               <div class="msg-bubble msg-bubble--thinking">
                 <Loader2 :size="18" class="spin-icon" />
@@ -1662,6 +2275,71 @@ function openAppNote(noteId: string) {
         </div>
 
         <div class="composer-wrap">
+          <div
+            v-if="attachedLinks.length > 0 || attachedFiles.length > 0"
+            class="composer-attachments"
+          >
+            <div
+              v-for="lnk in attachedLinks"
+              :key="lnk.url"
+              class="attach-chip attach-chip--link"
+            >
+              <Link2 :size="13" class="attach-chip-icon" />
+              <span class="attach-chip-text" :title="lnk.url">{{ lnk.title }}</span>
+              <span class="attach-chip-badge">{{ linkSourceLabel(lnk) }}</span>
+              <button
+                type="button"
+                class="attach-chip-action"
+                title="Обновить (без кэша)"
+                @click="resolveAndAttachLink(lnk.url, true)"
+              >
+                <RefreshCw :size="12" />
+              </button>
+              <button
+                type="button"
+                class="attach-chip-action"
+                title="Убрать"
+                @click="removeAttachedLink(lnk.url)"
+              >
+                <X :size="13" />
+              </button>
+            </div>
+
+            <div
+              v-for="af in attachedFiles"
+              :key="af.id"
+              class="attach-chip"
+            >
+              <img
+                v-if="af.previewUrl"
+                :src="af.previewUrl"
+                :alt="af.filename"
+                class="attach-thumb"
+              />
+              <ImageIcon v-else-if="af.mimeType.startsWith('image/')" :size="13" class="attach-chip-icon" />
+              <FileText v-else :size="13" class="attach-chip-icon" />
+              <span class="attach-chip-text">{{ af.filename }}</span>
+              <span class="attach-chip-badge">{{ formatFileSize(af.size) }}</span>
+              <button
+                type="button"
+                class="attach-chip-action"
+                title="Убрать"
+                @click="removeAttachedFile(af.id)"
+              >
+                <X :size="13" />
+              </button>
+            </div>
+          </div>
+
+          <input
+            ref="fileInputRef"
+            type="file"
+            multiple
+            accept="image/*,audio/*,application/pdf,.txt,.md,.csv,.json"
+            style="display: none"
+            @change="handleFilesSelected"
+          />
+
           <form class="composer" :class="{ 'composer--recording': isRecording }" @submit.prevent="handleSend()">
             <template v-if="isRecording">
               <div class="recording-bar">
@@ -1688,6 +2366,26 @@ function openAppNote(noteId: string) {
               </button>
             </template>
             <template v-else>
+              <button
+                type="button"
+                class="composer-icon-btn"
+                :disabled="sending"
+                title="Прикрепить файл"
+                aria-label="Прикрепить файл"
+                @click="triggerFilePicker"
+              >
+                <Paperclip :size="19" />
+              </button>
+              <button
+                type="button"
+                class="composer-icon-btn"
+                :disabled="sending"
+                title="Добавить ссылку"
+                aria-label="Добавить ссылку"
+                @click="openLinkModal()"
+              >
+                <Link2 :size="19" />
+              </button>
               <textarea
                 v-model="composerText"
                 rows="1"
@@ -1724,6 +2422,146 @@ function openAppNote(noteId: string) {
 
     <!-- MODALS -->
     <Teleport to="body">
+      <div v-if="showLinkModal" class="modal-backdrop" @click="showLinkModal = false">
+        <div class="modal-card" role="dialog" aria-modal="true" @click.stop>
+          <div class="modal-head">
+            <h3>{{ linkNeedsManual ? 'Вставить текст страницы' : 'Добавить ссылку' }}</h3>
+            <button type="button" class="icon-tap-btn" @click="showLinkModal = false">
+              <X :size="20" />
+            </button>
+          </div>
+          <label class="mem-field">
+            <span>URL страницы (HH, статьи, и др.)</span>
+            <input
+              v-model="linkUrlInput"
+              type="url"
+              placeholder="https://hh.ru/vacancy/..."
+              @keydown.enter.prevent="!linkNeedsManual && resolveAndAttachLink(linkUrlInput)"
+            />
+          </label>
+          <template v-if="linkNeedsManual">
+            <div class="mem-conflict-banner">
+              <AlertTriangle :size="16" />
+              <span>{{ linkManualError }}</span>
+            </div>
+            <label class="mem-field">
+              <span>Заголовок (необязательно)</span>
+              <input v-model="linkManualTitle" type="text" placeholder="Например: Объявление на Циан" />
+            </label>
+            <label class="mem-field">
+              <span>Текст или HTML страницы</span>
+              <textarea
+                v-model="linkManualContent"
+                rows="5"
+                class="mem-textarea mem-textarea--sm"
+                placeholder="Вставьте скопированный текст со страницы…"
+              />
+            </label>
+          </template>
+          <div class="mem-editor-actions">
+            <button
+              v-if="activeThreadId"
+              type="button"
+              class="btn-ghost-danger"
+              @click="clearCurrentThreadLinkCache"
+            >
+              <span>Сбросить кэш</span>
+            </button>
+            <div class="mem-actions-left">
+              <button type="button" class="topbar-pill-btn" @click="showLinkModal = false">Отмена</button>
+              <button
+                v-if="linkNeedsManual"
+                type="button"
+                class="btn-primary"
+                :disabled="linkResolving || !linkManualContent.trim()"
+                @click="submitManualLinkContent"
+              >
+                <Loader2 v-if="linkResolving" :size="16" class="spin-icon" />
+                <span>Сохранить</span>
+              </button>
+              <button
+                v-else
+                type="button"
+                class="btn-primary"
+                :disabled="linkResolving || !linkUrlInput.trim()"
+                @click="resolveAndAttachLink(linkUrlInput)"
+              >
+                <Loader2 v-if="linkResolving" :size="16" class="spin-icon" />
+                <span>Загрузить</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="showSpaceForm" class="modal-backdrop" @click="showSpaceForm = false">
+        <div class="modal-card modal-card--wide" role="dialog" aria-modal="true" @click.stop>
+          <div class="modal-head">
+            <h3>{{ editingSpaceId ? 'Настроить пространство' : 'Новое пространство' }}</h3>
+            <button type="button" class="icon-tap-btn" @click="showSpaceForm = false">
+              <X :size="20" />
+            </button>
+          </div>
+          <label class="mem-field">
+            <span>Название</span>
+            <input v-model="spaceName" type="text" placeholder="Например: Сопроводительные" />
+          </label>
+          <label class="mem-field">
+            <span>Описание</span>
+            <input v-model="spaceDescription" type="text" placeholder="Для чего используется это пространство" />
+          </label>
+          <label class="mem-field">
+            <span>Системный шаблон / инструкции</span>
+            <textarea
+              v-model="spacePrompt"
+              rows="4"
+              class="mem-textarea mem-textarea--sm"
+              placeholder="Пиши коротко и предметно, без клише. Опирайся на резюме и вакансию…"
+            />
+          </label>
+          <div class="mem-field">
+            <span>Закреплённые файлы памяти</span>
+            <div class="space-docs-picker">
+              <label
+                v-for="doc in memoryFiles.filter((m) => !m.is_index)"
+                :key="doc.id"
+                class="space-doc-check"
+              >
+                <input v-model="spacePinnedDocIds" type="checkbox" :value="doc.id" />
+                <span>{{ humanMemoryTitle(doc) }}</span>
+              </label>
+              <span v-if="memoryFiles.filter((m) => !m.is_index).length === 0" class="sidebar-empty">
+                В памяти пока нет файлов.
+              </span>
+            </div>
+          </div>
+          <label class="mem-field">
+            <span>RAG-области (префиксы папок/тем через запятую)</span>
+            <input v-model="spaceRagScopesText" type="text" placeholder="work, career" />
+          </label>
+          <label class="mem-field">
+            <span>Модель по умолчанию (необязательно)</span>
+            <select v-model="spaceModelOverride" class="mem-select">
+              <option value="">По умолчанию (системная)</option>
+              <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
+              <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+            </select>
+          </label>
+          <div class="mem-editor-actions">
+            <button type="button" class="topbar-pill-btn" @click="showSpaceForm = false">Отмена</button>
+            <button
+              type="button"
+              class="btn-primary"
+              :disabled="savingSpace || !spaceName.trim()"
+              @click="submitSpaceForm"
+            >
+              <Save :size="16" />
+              <span>Сохранить</span>
+            </button>
+          </div>
+        </div>
+      </div>
       <div v-if="showCatForm" class="modal-backdrop" @click="showCatForm = false">
         <div class="modal-card" role="dialog" aria-modal="true" @click.stop>
           <div class="modal-head">
@@ -2997,6 +3835,204 @@ function openAppNote(noteId: string) {
   .memory-files-col {
     border-right: none;
   }
+}
+
+.topbar-space-badge {
+  flex-shrink: 0;
+  padding: 3px 10px;
+  border-radius: var(--radius-full);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+  font-size: 0.74rem;
+  font-weight: 600;
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.outbox-card {
+  padding: 13px 15px;
+  border-radius: 18px;
+  border: 1px solid color-mix(in srgb, var(--status-danger) 40%, transparent);
+  background: color-mix(in srgb, var(--status-danger) 8%, var(--bg-surface));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.outbox-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--status-danger);
+}
+
+.outbox-warn-icon {
+  flex-shrink: 0;
+}
+
+.outbox-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: var(--radius-full);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+}
+
+.outbox-text {
+  margin: 0;
+  font-size: 0.94rem;
+  line-height: 1.45;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.outbox-error {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.outbox-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.outbox-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 12px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.82rem;
+  font-weight: 500;
+}
+
+.outbox-btn--primary {
+  border: none;
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+}
+
+.outbox-btn--danger {
+  margin-left: auto;
+  color: var(--status-danger);
+}
+
+.composer-attachments {
+  pointer-events: auto;
+  max-width: 780px;
+  margin: 0 auto 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 5px 8px 5px 10px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+}
+
+.attach-chip--link {
+  border-color: color-mix(in srgb, var(--accent-primary) 35%, transparent);
+}
+
+.attach-chip-icon {
+  color: var(--accent-primary);
+  flex-shrink: 0;
+}
+
+.attach-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.attach-chip-text {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attach-chip-badge {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  background: var(--bg-surface-muted);
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  flex-shrink: 0;
+}
+
+.attach-chip-action {
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--text-secondary);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.attach-chip-action:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.space-docs-picker {
+  max-height: 140px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+
+.space-doc-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.9rem;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.mem-select {
+  padding: 11px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.96rem;
+  font-family: inherit;
 }
 
 .spin-icon {
