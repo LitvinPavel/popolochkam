@@ -8,10 +8,13 @@ import {
   BookOpen,
   Brain,
   Check,
+  ChevronDown,
   Cloud,
   Copy,
   Database,
   FileText,
+  Folder,
+  FolderInput,
   FolderPlus,
   History,
   Image as ImageIcon,
@@ -130,7 +133,7 @@ const editingCatId = shallowRef<string | null>(null)
 const catName = shallowRef('')
 const catPrompt = shallowRef('')
 const catPinnedDocIds = ref<string[]>([])
-const catRagScopesText = shallowRef('')
+const catRagScopes = ref<string[]>([])
 const catModelOverride = shallowRef('')
 const savingCat = shallowRef(false)
 
@@ -141,9 +144,25 @@ const threadSettingsTitle = shallowRef('')
 const threadSettingsCategoryId = shallowRef('')
 const threadSettingsPrompt = shallowRef('')
 const threadSettingsPinnedDocIds = ref<string[]>([])
-const threadSettingsRagScopesText = shallowRef('')
+const threadSettingsRagScopes = ref<string[]>([])
 const threadSettingsModelOverride = shallowRef('')
 const savingThreadSettings = shallowRef(false)
+
+// Bottom action sheet (Gemini-style long-press menu) & move-to-section sheet
+type ActionSheetTarget =
+  | { kind: 'category'; item: BrainCategory }
+  | { kind: 'thread'; item: BrainThread }
+const actionSheetTarget = ref<ActionSheetTarget | null>(null)
+const showMoveThreadSheet = shallowRef(false)
+const movingThreadId = shallowRef<string | null>(null)
+const movingThreadSaving = shallowRef(false)
+let longPressTimer: number | null = null
+let longPressStartX = 0
+let longPressStartY = 0
+let suppressNextRowClick = false
+
+// Expanded folders inside hierarchical memory / RAG picker
+const expandedMemoryFolders = ref<Record<string, boolean>>({})
 
 // Thread rename state
 const editingThreadId = shallowRef<string | null>(null)
@@ -230,15 +249,123 @@ function memoryFileName(slug: string): string {
   return name.replace(/\.md$/i, '')
 }
 
-function memoryFolderLabel(slug: string): string {
-  const parts = (slug || '').split('/')
-  if (parts.length <= 1) return 'Основное'
-  const folder = parts[0]
-  if (folder === 'work') return 'Работа'
-  if (folder === 'life') return 'Жизнь'
-  if (folder === 'projects') return 'Проекты'
-  if (folder === 'topics') return 'Темы'
-  return folder
+function memoryFolderKey(slug: string): string {
+  const parts = (slug || '').split('/').filter(Boolean)
+  if (parts.length <= 1) return 'root'
+  return parts[0].toLowerCase()
+}
+
+function memoryFolderLabel(slugOrKey: string): string {
+  const key = slugOrKey.includes('/') ? memoryFolderKey(slugOrKey) : (slugOrKey || '').toLowerCase()
+  if (!key || key === 'root') return 'Основное'
+  if (key === 'work') return 'Работа'
+  if (key === 'career') return 'Карьера'
+  if (key === 'life') return 'Жизнь'
+  if (key === 'family') return 'Семья'
+  if (key === 'people') return 'Люди и семья'
+  if (key === 'projects') return 'Проекты'
+  if (key === 'topics') return 'Темы'
+  if (key === 'profile') return 'Профиль'
+  if (key === 'workflows') return 'Рабочие процессы'
+  if (key === 'devices' || key === 'tools') return 'Устройства и инструменты'
+  return key.charAt(0).toUpperCase() + key.slice(1).replace(/[_-]+/g, ' ')
+}
+
+function humanMemoryDescription(file: BrainMemoryFile): string {
+  const desc = (file.description || '').trim()
+  if (desc) return desc
+  const raw = (file.content || '')
+    .replace(/^---[\s\S]*?---\s*/m, '')
+    .replace(/#+\s*/g, '')
+    .replace(/[`*_>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!raw) return 'Нет описания'
+  return raw.length > 96 ? `${raw.slice(0, 96).trim()}…` : raw
+}
+
+interface MemoryFolderGroup {
+  key: string
+  scopeValue: string | null
+  label: string
+  docs: BrainMemoryFile[]
+}
+
+const memoryFolderGroups = computed<MemoryFolderGroup[]>(() => {
+  const map = new Map<string, BrainMemoryFile[]>()
+  for (const doc of memoryFiles.value) {
+    if (doc.is_index) continue
+    const key = memoryFolderKey(doc.slug)
+    const list = map.get(key)
+    if (list) list.push(doc)
+    else map.set(key, [doc])
+  }
+  const groups: MemoryFolderGroup[] = []
+  for (const [key, docs] of map.entries()) {
+    docs.sort((a, b) => humanMemoryTitle(a).localeCompare(humanMemoryTitle(b), 'ru'))
+    groups.push({
+      key,
+      scopeValue: key === 'root' ? null : key,
+      label: memoryFolderLabel(key),
+      docs
+    })
+  }
+  groups.sort((a, b) => {
+    if (a.key === 'root') return 1
+    if (b.key === 'root') return -1
+    return a.label.localeCompare(b.label, 'ru')
+  })
+  return groups
+})
+
+const movingThreadTarget = computed(() =>
+  movingThreadId.value ? threads.value.find((t) => t.id === movingThreadId.value) ?? null : null
+)
+
+function isFolderExpanded(key: string): boolean {
+  return Boolean(expandedMemoryFolders.value[key])
+}
+
+function toggleMemoryFolder(key: string) {
+  expandedMemoryFolders.value = {
+    ...expandedMemoryFolders.value,
+    [key]: !expandedMemoryFolders.value[key]
+  }
+}
+
+function initExpandedMemoryFolders(pinnedIds: string[], ragScopes: string[]) {
+  const next: Record<string, boolean> = {}
+  const pinnedSet = new Set(pinnedIds)
+  const scopeSet = new Set(ragScopes.map((s) => s.toLowerCase()))
+  for (const group of memoryFolderGroups.value) {
+    const hasPinned = group.docs.some((d) => pinnedSet.has(d.id))
+    const hasScope = group.scopeValue ? scopeSet.has(group.scopeValue.toLowerCase()) : false
+    if (hasPinned || hasScope) next[group.key] = true
+  }
+  if (Object.keys(next).length === 0 && memoryFolderGroups.value.length > 0) {
+    next[memoryFolderGroups.value[0].key] = true
+  }
+  expandedMemoryFolders.value = next
+}
+
+function toggleScopeInList(list: string[], scope: string) {
+  const idx = list.indexOf(scope)
+  if (idx === -1) list.push(scope)
+  else list.splice(idx, 1)
+}
+
+function countPinnedInGroup(group: MemoryFolderGroup, pinnedIds: string[]): number {
+  const set = new Set(pinnedIds)
+  return group.docs.reduce((acc, d) => acc + (set.has(d.id) ? 1 : 0), 0)
+}
+
+function customRagScopes(scopes: string[]): string[] {
+  const known = new Set(
+    memoryFolderGroups.value
+      .map((g) => g.scopeValue)
+      .filter((v): v is string => Boolean(v))
+  )
+  return scopes.filter((s) => !known.has(s))
 }
 
 function humanMemoryTitle(file: BrainMemoryFile): string {
@@ -830,6 +957,7 @@ async function removeOutboxItem(id: string) {
 }
 
 onBeforeUnmount(() => {
+  clearLongPressTimer()
   document.removeEventListener('click', handleDocumentClick)
   stopStreaming()
   clearTtsCache()
@@ -918,8 +1046,9 @@ function openNewCategoryForm() {
   catName.value = ''
   catPrompt.value = ''
   catPinnedDocIds.value = []
-  catRagScopesText.value = ''
+  catRagScopes.value = []
   catModelOverride.value = ''
+  initExpandedMemoryFolders([], [])
   showCatForm.value = true
 }
 
@@ -928,8 +1057,9 @@ function openEditCategoryForm(cat: BrainCategory) {
   catName.value = cat.name
   catPrompt.value = cat.system_prompt || ''
   catPinnedDocIds.value = [...(cat.pinned_doc_ids || [])]
-  catRagScopesText.value = (cat.rag_scopes || []).join(', ')
+  catRagScopes.value = [...(cat.rag_scopes || [])]
   catModelOverride.value = cat.model_override || ''
+  initExpandedMemoryFolders(catPinnedDocIds.value, catRagScopes.value)
   showCatForm.value = true
 }
 
@@ -940,10 +1070,7 @@ async function submitCategoryForm() {
   const contextPatch = {
     system_prompt: catPrompt.value.trim(),
     pinned_doc_ids: [...catPinnedDocIds.value],
-    rag_scopes: catRagScopesText.value
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean),
+    rag_scopes: [...catRagScopes.value],
     model_override: catModelOverride.value.trim() || null
   }
   try {
@@ -977,9 +1104,129 @@ function openThreadSettingsForm(t: BrainThread) {
   threadSettingsCategoryId.value = t.category_id
   threadSettingsPrompt.value = t.system_prompt || ''
   threadSettingsPinnedDocIds.value = [...(t.pinned_doc_ids || [])]
-  threadSettingsRagScopesText.value = (t.rag_scopes || []).join(', ')
+  threadSettingsRagScopes.value = [...(t.rag_scopes || [])]
   threadSettingsModelOverride.value = t.model_override || ''
+  initExpandedMemoryFolders(threadSettingsPinnedDocIds.value, threadSettingsRagScopes.value)
   showThreadForm.value = true
+}
+
+function clearLongPressTimer() {
+  if (longPressTimer !== null) {
+    window.clearTimeout(longPressTimer)
+    longPressTimer = null
+  }
+}
+
+function onRowPointerDown(target: ActionSheetTarget, ev: PointerEvent) {
+  if (ev.pointerType === 'mouse' && ev.button !== 0) return
+  clearLongPressTimer()
+  suppressNextRowClick = false
+  longPressStartX = ev.clientX
+  longPressStartY = ev.clientY
+  longPressTimer = window.setTimeout(() => {
+    longPressTimer = null
+    suppressNextRowClick = true
+    try {
+      navigator.vibrate?.(12)
+    } catch {
+      // ignore vibration errors
+    }
+    actionSheetTarget.value = target
+  }, 420)
+}
+
+function onRowPointerMove(ev: PointerEvent) {
+  if (longPressTimer === null) return
+  if (Math.hypot(ev.clientX - longPressStartX, ev.clientY - longPressStartY) > 10) {
+    clearLongPressTimer()
+  }
+}
+
+function onRowPointerUp() {
+  clearLongPressTimer()
+}
+
+function onRowContextMenu(target: ActionSheetTarget) {
+  clearLongPressTimer()
+  actionSheetTarget.value = target
+}
+
+function handleCategoryRowClick(catId: string) {
+  if (suppressNextRowClick) {
+    suppressNextRowClick = false
+    return
+  }
+  selectCategory(catId)
+}
+
+function handleThreadRowClick(threadId: string) {
+  if (suppressNextRowClick) {
+    suppressNextRowClick = false
+    return
+  }
+  openThread(threadId)
+}
+
+function closeActionSheet() {
+  actionSheetTarget.value = null
+}
+
+function triggerActionEdit() {
+  const target = actionSheetTarget.value
+  actionSheetTarget.value = null
+  if (!target) return
+  if (target.kind === 'category') openEditCategoryForm(target.item)
+  else openThreadSettingsForm(target.item)
+}
+
+function triggerActionMoveThread() {
+  const target = actionSheetTarget.value
+  actionSheetTarget.value = null
+  if (!target || target.kind !== 'thread') return
+  movingThreadId.value = target.item.id
+  showMoveThreadSheet.value = true
+}
+
+function triggerActionDelete() {
+  const target = actionSheetTarget.value
+  actionSheetTarget.value = null
+  if (!target) return
+  if (target.kind === 'category') void removeCategory(target.item)
+  else void removeThread(target.item)
+}
+
+async function moveThreadToCategory(categoryId: string) {
+  const id = movingThreadId.value
+  if (!id || movingThreadSaving.value) return
+  const current = threads.value.find((item) => item.id === id)
+  if (!current) {
+    showMoveThreadSheet.value = false
+    return
+  }
+  if (current.category_id === categoryId) {
+    showMoveThreadSheet.value = false
+    return
+  }
+  movingThreadSaving.value = true
+  const prevCatId = current.category_id
+  try {
+    const updated = await brainApi.updateThread(id, { category_id: categoryId })
+    const idx = threads.value.findIndex((item) => item.id === updated.id)
+    if (idx !== -1) threads.value[idx] = updated
+    const oldCat = categories.value.find((c) => c.id === prevCatId)
+    if (oldCat && oldCat.thread_count > 0) oldCat.thread_count -= 1
+    const newCat = categories.value.find((c) => c.id === categoryId)
+    if (newCat) newCat.thread_count += 1
+    if (activeThreadId.value === id) {
+      activeCategoryId.value = categoryId
+    }
+    showMoveThreadSheet.value = false
+    toast.success(newCat ? `Перенесено в «${newCat.name}»` : 'Чат перенесён')
+  } catch (err) {
+    toast.error(humanizeError(err, 'Не удалось перенести чат.'))
+  } finally {
+    movingThreadSaving.value = false
+  }
 }
 
 async function submitThreadSettingsForm() {
@@ -996,10 +1243,7 @@ async function submitThreadSettingsForm() {
       category_id: nextCatId,
       system_prompt: threadSettingsPrompt.value.trim(),
       pinned_doc_ids: [...threadSettingsPinnedDocIds.value],
-      rag_scopes: threadSettingsRagScopesText.value
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
+      rag_scopes: [...threadSettingsRagScopes.value],
       model_override: threadSettingsModelOverride.value.trim() || null
     })
     const idx = threads.value.findIndex((item) => item.id === updated.id)
@@ -1771,29 +2015,17 @@ function openAppNote(noteId: string) {
           :key="cat.id"
           class="cat-row"
           :class="{ 'cat-row--active': activeCategoryId === cat.id && activePanel === 'chat' }"
+          @pointerdown="onRowPointerDown({ kind: 'category', item: cat }, $event)"
+          @pointermove="onRowPointerMove"
+          @pointerup="onRowPointerUp"
+          @pointercancel="onRowPointerUp"
+          @pointerleave="onRowPointerUp"
+          @contextmenu.prevent="onRowContextMenu({ kind: 'category', item: cat })"
         >
-          <button type="button" class="cat-btn" @click="selectCategory(cat.id)">
+          <button type="button" class="cat-btn" @click="handleCategoryRowClick(cat.id)">
             <span class="cat-name">{{ cat.name }}</span>
             <span class="cat-count">{{ cat.thread_count }}</span>
           </button>
-          <div class="row-actions">
-            <button
-              type="button"
-              class="icon-tap-btn icon-tap-btn--sm"
-              title="Настроить раздел"
-              @click.stop="openEditCategoryForm(cat)"
-            >
-              <Pencil :size="15" />
-            </button>
-            <button
-              type="button"
-              class="icon-tap-btn icon-tap-btn--sm icon-tap-btn--danger"
-              title="Удалить раздел"
-              @click.stop="removeCategory(cat)"
-            >
-              <Trash2 :size="15" />
-            </button>
-          </div>
         </div>
       </div>
 
@@ -1819,6 +2051,12 @@ function openAppNote(noteId: string) {
           :key="t.id"
           class="thread-row"
           :class="{ 'thread-row--active': activeThreadId === t.id && activePanel === 'chat' }"
+          @pointerdown="onRowPointerDown({ kind: 'thread', item: t }, $event)"
+          @pointermove="onRowPointerMove"
+          @pointerup="onRowPointerUp"
+          @pointercancel="onRowPointerUp"
+          @pointerleave="onRowPointerUp"
+          @contextmenu.prevent="onRowContextMenu({ kind: 'thread', item: t })"
         >
           <template v-if="editingThreadId === t.id">
             <input
@@ -1831,27 +2069,9 @@ function openAppNote(noteId: string) {
             />
           </template>
           <template v-else>
-            <button type="button" class="thread-btn" @click="openThread(t.id)">
+            <button type="button" class="thread-btn" @click="handleThreadRowClick(t.id)">
               <span class="thread-title">{{ t.title }}</span>
             </button>
-            <div class="row-actions">
-              <button
-                type="button"
-                class="icon-tap-btn icon-tap-btn--sm"
-                title="Настроить чат"
-                @click.stop="openThreadSettingsForm(t)"
-              >
-                <Pencil :size="15" />
-              </button>
-              <button
-                type="button"
-                class="icon-tap-btn icon-tap-btn--sm icon-tap-btn--danger"
-                title="Удалить чат"
-                @click.stop="removeThread(t)"
-              >
-                <Trash2 :size="15" />
-              </button>
-            </div>
           </template>
         </div>
       </div>
@@ -2636,6 +2856,56 @@ function openAppNote(noteId: string) {
         </div>
       </div>
 
+      <!-- GEMINI-STYLE LONG-PRESS ACTION SHEET -->
+      <div v-if="actionSheetTarget" class="modal-backdrop" @click="closeActionSheet">
+        <div class="modal-card modal-card--sheet" role="dialog" aria-modal="true" @click.stop>
+          <div class="sheet-title">
+            {{ actionSheetTarget.kind === 'category' ? actionSheetTarget.item.name : actionSheetTarget.item.title }}
+          </div>
+          <div class="sheet-actions">
+            <button type="button" class="sheet-action-btn" @click="triggerActionEdit">
+              <Pencil :size="20" />
+              <span>{{ actionSheetTarget.kind === 'category' ? 'Настроить раздел' : 'Настроить чат' }}</span>
+            </button>
+            <button
+              v-if="actionSheetTarget.kind === 'thread'"
+              type="button"
+              class="sheet-action-btn"
+              @click="triggerActionMoveThread"
+            >
+              <FolderInput :size="20" />
+              <span>Перенести в раздел</span>
+            </button>
+            <button type="button" class="sheet-action-btn sheet-action-btn--danger" @click="triggerActionDelete">
+              <Trash2 :size="20" />
+              <span>Удалить</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- GEMINI-STYLE MOVE THREAD TO SECTION SHEET -->
+      <div v-if="showMoveThreadSheet" class="modal-backdrop" @click="showMoveThreadSheet = false">
+        <div class="modal-card modal-card--sheet" role="dialog" aria-modal="true" @click.stop>
+          <div class="sheet-title">Перенести в раздел</div>
+          <div class="sheet-actions">
+            <button
+              v-for="cat in categories"
+              :key="cat.id"
+              type="button"
+              class="sheet-action-btn"
+              :class="{ 'sheet-action-btn--active': movingThreadTarget?.category_id === cat.id }"
+              :disabled="movingThreadSaving"
+              @click="moveThreadToCategory(cat.id)"
+            >
+              <Folder :size="20" />
+              <span class="sheet-action-label">{{ cat.name }}</span>
+              <Check v-if="movingThreadTarget?.category_id === cat.id" :size="18" class="sheet-check-icon" />
+            </button>
+          </div>
+        </div>
+      </div>
+
       <div v-if="showCatForm" class="modal-backdrop" @click="showCatForm = false">
         <div class="modal-card modal-card--wide" role="dialog" aria-modal="true" @click.stop>
           <div class="modal-head">
@@ -2659,25 +2929,68 @@ function openAppNote(noteId: string) {
               />
             </label>
             <div class="mem-field">
-              <span>Закреплённые файлы памяти</span>
-              <div class="space-docs-picker">
-                <label
-                  v-for="doc in memoryFiles.filter((m) => !m.is_index)"
-                  :key="doc.id"
-                  class="space-doc-check"
+              <span>Память и области знаний</span>
+              <div v-if="catRagScopes.length > 0" class="rag-active-chips">
+                <button
+                  v-for="scope in catRagScopes"
+                  :key="scope"
+                  type="button"
+                  class="rag-chip"
+                  @click="toggleScopeInList(catRagScopes, scope)"
                 >
-                  <input v-model="catPinnedDocIds" type="checkbox" :value="doc.id" />
-                  <span>{{ humanMemoryTitle(doc) }}</span>
-                </label>
-                <span v-if="memoryFiles.filter((m) => !m.is_index).length === 0" class="sidebar-empty">
-                  В памяти пока нет файлов.
-                </span>
+                  <span>{{ memoryFolderLabel(scope) }}</span>
+                  <X :size="12" />
+                </button>
+              </div>
+              <div v-if="memoryFolderGroups.length > 0" class="mem-tree-picker">
+                <div v-for="group in memoryFolderGroups" :key="group.key" class="mem-tree-group">
+                  <div class="mem-tree-group-head">
+                    <button
+                      type="button"
+                      class="mem-tree-toggle"
+                      @click="toggleMemoryFolder(group.key)"
+                    >
+                      <ChevronDown
+                        :size="16"
+                        class="mem-tree-chevron"
+                        :class="{ 'mem-tree-chevron--open': isFolderExpanded(group.key) }"
+                      />
+                      <Folder :size="16" class="mem-tree-folder-icon" />
+                      <span class="mem-tree-group-label">{{ group.label }}</span>
+                      <span class="mem-tree-group-count">
+                        {{ countPinnedInGroup(group, catPinnedDocIds) ? `${countPinnedInGroup(group, catPinnedDocIds)}/${group.docs.length}` : group.docs.length }}
+                      </span>
+                    </button>
+                    <button
+                      v-if="group.scopeValue"
+                      type="button"
+                      class="mem-scope-toggle-btn"
+                      :class="{ 'mem-scope-toggle-btn--active': catRagScopes.includes(group.scopeValue) }"
+                      @click="toggleScopeInList(catRagScopes, group.scopeValue)"
+                    >
+                      {{ catRagScopes.includes(group.scopeValue) ? 'Вся область' : '+ Область' }}
+                    </button>
+                  </div>
+                  <div v-if="isFolderExpanded(group.key)" class="mem-tree-docs">
+                    <label
+                      v-for="doc in group.docs"
+                      :key="doc.id"
+                      class="mem-tree-doc"
+                    >
+                      <input v-model="catPinnedDocIds" type="checkbox" :value="doc.id" />
+                      <div class="mem-tree-doc-info">
+                        <span class="mem-tree-doc-title">{{ humanMemoryTitle(doc) }}</span>
+                        <span class="mem-tree-doc-desc">{{ humanMemoryDescription(doc) }}</span>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+              </div>
+              <span v-else class="sidebar-empty">В памяти пока нет файлов.</span>
+              <div v-if="customRagScopes(catRagScopes).length > 0" class="mem-tree-custom-hint">
+                Прочие области: {{ customRagScopes(catRagScopes).join(', ') }}
               </div>
             </div>
-            <label class="mem-field">
-              <span>RAG-области (префиксы папок/тем через запятую)</span>
-              <input v-model="catRagScopesText" type="text" placeholder="work, career" />
-            </label>
             <label class="mem-field">
               <span>Модель по умолчанию (необязательно)</span>
               <select v-model="catModelOverride" class="mem-select">
@@ -2727,25 +3040,68 @@ function openAppNote(noteId: string) {
               />
             </label>
             <div class="mem-field">
-              <span>Закреплённые файлы памяти (только для чата)</span>
-              <div class="space-docs-picker">
-                <label
-                  v-for="doc in memoryFiles.filter((m) => !m.is_index)"
-                  :key="doc.id"
-                  class="space-doc-check"
+              <span>Память и области знаний (переопределяют раздел)</span>
+              <div v-if="threadSettingsRagScopes.length > 0" class="rag-active-chips">
+                <button
+                  v-for="scope in threadSettingsRagScopes"
+                  :key="scope"
+                  type="button"
+                  class="rag-chip"
+                  @click="toggleScopeInList(threadSettingsRagScopes, scope)"
                 >
-                  <input v-model="threadSettingsPinnedDocIds" type="checkbox" :value="doc.id" />
-                  <span>{{ humanMemoryTitle(doc) }}</span>
-                </label>
-                <span v-if="memoryFiles.filter((m) => !m.is_index).length === 0" class="sidebar-empty">
-                  В памяти пока нет файлов.
-                </span>
+                  <span>{{ memoryFolderLabel(scope) }}</span>
+                  <X :size="12" />
+                </button>
+              </div>
+              <div v-if="memoryFolderGroups.length > 0" class="mem-tree-picker">
+                <div v-for="group in memoryFolderGroups" :key="group.key" class="mem-tree-group">
+                  <div class="mem-tree-group-head">
+                    <button
+                      type="button"
+                      class="mem-tree-toggle"
+                      @click="toggleMemoryFolder(group.key)"
+                    >
+                      <ChevronDown
+                        :size="16"
+                        class="mem-tree-chevron"
+                        :class="{ 'mem-tree-chevron--open': isFolderExpanded(group.key) }"
+                      />
+                      <Folder :size="16" class="mem-tree-folder-icon" />
+                      <span class="mem-tree-group-label">{{ group.label }}</span>
+                      <span class="mem-tree-group-count">
+                        {{ countPinnedInGroup(group, threadSettingsPinnedDocIds) ? `${countPinnedInGroup(group, threadSettingsPinnedDocIds)}/${group.docs.length}` : group.docs.length }}
+                      </span>
+                    </button>
+                    <button
+                      v-if="group.scopeValue"
+                      type="button"
+                      class="mem-scope-toggle-btn"
+                      :class="{ 'mem-scope-toggle-btn--active': threadSettingsRagScopes.includes(group.scopeValue) }"
+                      @click="toggleScopeInList(threadSettingsRagScopes, group.scopeValue)"
+                    >
+                      {{ threadSettingsRagScopes.includes(group.scopeValue) ? 'Вся область' : '+ Область' }}
+                    </button>
+                  </div>
+                  <div v-if="isFolderExpanded(group.key)" class="mem-tree-docs">
+                    <label
+                      v-for="doc in group.docs"
+                      :key="doc.id"
+                      class="mem-tree-doc"
+                    >
+                      <input v-model="threadSettingsPinnedDocIds" type="checkbox" :value="doc.id" />
+                      <div class="mem-tree-doc-info">
+                        <span class="mem-tree-doc-title">{{ humanMemoryTitle(doc) }}</span>
+                        <span class="mem-tree-doc-desc">{{ humanMemoryDescription(doc) }}</span>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+              </div>
+              <span v-else class="sidebar-empty">В памяти пока нет файлов.</span>
+              <div v-if="customRagScopes(threadSettingsRagScopes).length > 0" class="mem-tree-custom-hint">
+                Прочие области: {{ customRagScopes(threadSettingsRagScopes).join(', ') }}
               </div>
             </div>
-            <label class="mem-field">
-              <span>RAG-области (переопределяют раздел)</span>
-              <input v-model="threadSettingsRagScopesText" type="text" placeholder="work, career" />
-            </label>
             <label class="mem-field">
               <span>Модель для этого чата</span>
               <select v-model="threadSettingsModelOverride" class="mem-select">
@@ -2916,6 +3272,9 @@ function openAppNote(noteId: string) {
 
 .cat-row,
 .thread-row {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -3879,34 +4238,130 @@ function openAppNote(noteId: string) {
   font-weight: 500;
 }
 
-/* MODALS */
+/* MODALS (GEMINI BOTTOM-SHEET STYLE) */
+@keyframes sheetSlideUp {
+  from {
+    transform: translateY(32px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
 .modal-backdrop {
   position: fixed;
   inset: 0;
   z-index: 80;
-  background: rgba(9, 12, 16, 0.55);
-  display: grid;
-  place-items: center;
-  padding: 16px;
+  background: rgba(9, 12, 16, 0.6);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 0;
 }
 
 .modal-card {
-  width: min(460px, 100%);
-  max-height: calc(100dvh - 28px - var(--safe-top, 0px) - var(--safe-bottom, 0px));
+  position: relative;
+  width: min(560px, 100%);
+  max-height: calc(100dvh - 36px - var(--safe-top, 0px));
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  border-radius: 22px;
-  padding: 20px;
+  border-bottom: none;
+  border-radius: 28px 28px 0 0;
+  padding: 12px 20px calc(20px + var(--safe-bottom, 0px));
   display: flex;
   flex-direction: column;
   gap: 14px;
   overflow: hidden;
-  box-shadow: var(--shadow-md);
+  box-shadow: 0 -10px 36px rgba(0, 0, 0, 0.35);
+  animation: sheetSlideUp 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.modal-card::before {
+  content: '';
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-secondary) 45%, transparent);
+  align-self: center;
+  flex-shrink: 0;
+  margin-bottom: 2px;
 }
 
 .modal-card--wide {
   width: min(640px, 100%);
-  max-height: calc(100dvh - 28px - var(--safe-top, 0px) - var(--safe-bottom, 0px));
+  max-height: calc(100dvh - 36px - var(--safe-top, 0px));
+}
+
+.modal-card--sheet {
+  padding-top: 12px;
+  padding-left: 12px;
+  padding-right: 12px;
+  gap: 6px;
+}
+
+.sheet-title {
+  padding: 4px 14px 6px;
+  font-size: 0.88rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sheet-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 60dvh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.sheet-action-btn {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  padding: 15px 16px;
+  border: none;
+  border-radius: 16px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 1rem;
+  font-weight: 500;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+.sheet-action-btn:hover:not(:disabled),
+.sheet-action-btn:active:not(:disabled) {
+  background: var(--bg-surface-hover);
+}
+
+.sheet-action-btn--active {
+  color: var(--accent-primary-text);
+  background: var(--accent-primary-soft);
+}
+
+.sheet-action-btn--danger {
+  color: var(--status-danger);
+}
+
+.sheet-action-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheet-check-icon {
+  flex-shrink: 0;
 }
 
 .modal-body {
@@ -4200,25 +4655,176 @@ function openAppNote(noteId: string) {
   color: var(--text-primary);
 }
 
-.space-docs-picker {
-  max-height: 140px;
+.rag-active-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.rag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 45%, transparent);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.mem-tree-picker {
+  max-height: 300px;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
-  border-radius: 14px;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 16px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-canvas);
 }
 
-.space-doc-check {
+.mem-tree-group {
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--border-subtle) 80%, transparent);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.mem-tree-group-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 0.9rem;
+  padding: 8px 10px;
+}
+
+.mem-tree-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: none;
+  background: transparent;
   color: var(--text-primary);
+  font-size: 0.92rem;
+  font-weight: 600;
+  font-family: inherit;
+  text-align: left;
+  padding: 2px 0;
   cursor: pointer;
+}
+
+.mem-tree-chevron {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  transform: rotate(-90deg);
+  transition: transform 0.16s ease;
+}
+
+.mem-tree-chevron--open {
+  transform: rotate(0deg);
+}
+
+.mem-tree-folder-icon {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.mem-tree-group-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mem-tree-group-count {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  margin-left: auto;
+  padding-right: 4px;
+  flex-shrink: 0;
+}
+
+.mem-scope-toggle-btn {
+  flex-shrink: 0;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-secondary);
+  font-size: 0.76rem;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mem-scope-toggle-btn--active {
+  border-color: color-mix(in srgb, var(--accent-primary) 55%, transparent);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary-text);
+}
+
+.mem-tree-docs {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid color-mix(in srgb, var(--border-subtle) 65%, transparent);
+  padding: 4px 6px;
+  gap: 2px;
+}
+
+.mem-tree-doc {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 8px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.mem-tree-doc:hover {
+  background: var(--bg-surface-hover);
+}
+
+.mem-tree-doc input[type='checkbox'] {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.mem-tree-doc-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mem-tree-doc-title {
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.mem-tree-doc-desc {
+  font-size: 0.79rem;
+  color: var(--text-secondary);
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.mem-tree-custom-hint {
+  margin-top: 6px;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
 }
 
 .mem-select {
