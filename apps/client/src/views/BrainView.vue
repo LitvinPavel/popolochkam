@@ -15,7 +15,6 @@ import {
   FolderPlus,
   History,
   Image as ImageIcon,
-  Layers,
   Link2,
   Loader2,
   Paperclip,
@@ -134,12 +133,26 @@ const attachingDriveFileId = shallowRef<string | null>(null)
 const outboxItems = ref<OutboxItem[]>([])
 const retryingOutboxId = shallowRef<string | null>(null)
 
-// Category modal/form
+// Category modal/form (local context at section level)
 const showCatForm = shallowRef(false)
 const editingCatId = shallowRef<string | null>(null)
 const catName = shallowRef('')
 const catPrompt = shallowRef('')
+const catPinnedDocIds = ref<string[]>([])
+const catRagScopesText = shallowRef('')
+const catModelOverride = shallowRef('')
 const savingCat = shallowRef(false)
+
+// Thread settings modal/form (move between sections + local context at chat level)
+const showThreadForm = shallowRef(false)
+const editingThreadSettingsId = shallowRef<string | null>(null)
+const threadSettingsTitle = shallowRef('')
+const threadSettingsCategoryId = shallowRef('')
+const threadSettingsPrompt = shallowRef('')
+const threadSettingsPinnedDocIds = ref<string[]>([])
+const threadSettingsRagScopesText = shallowRef('')
+const threadSettingsModelOverride = shallowRef('')
+const savingThreadSettings = shallowRef(false)
 
 // Thread rename state
 const editingThreadId = shallowRef<string | null>(null)
@@ -1000,13 +1013,19 @@ function openNewCategoryForm() {
   editingCatId.value = null
   catName.value = ''
   catPrompt.value = ''
+  catPinnedDocIds.value = []
+  catRagScopesText.value = ''
+  catModelOverride.value = ''
   showCatForm.value = true
 }
 
 function openEditCategoryForm(cat: BrainCategory) {
   editingCatId.value = cat.id
   catName.value = cat.name
-  catPrompt.value = cat.system_prompt
+  catPrompt.value = cat.system_prompt || ''
+  catPinnedDocIds.value = [...(cat.pinned_doc_ids || [])]
+  catRagScopesText.value = (cat.rag_scopes || []).join(', ')
+  catModelOverride.value = cat.model_override || ''
   showCatForm.value = true
 }
 
@@ -1014,28 +1033,88 @@ async function submitCategoryForm() {
   const name = catName.value.trim()
   if (!name || savingCat.value) return
   savingCat.value = true
+  const contextPatch = {
+    system_prompt: catPrompt.value.trim(),
+    pinned_doc_ids: [...catPinnedDocIds.value],
+    rag_scopes: catRagScopesText.value
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+    model_override: catModelOverride.value.trim() || null
+  }
   try {
     if (editingCatId.value) {
       const updated = await brainApi.updateCategory(editingCatId.value, {
         name,
-        system_prompt: catPrompt.value.trim()
+        ...contextPatch
       })
       const idx = categories.value.findIndex((c) => c.id === updated.id)
       if (idx !== -1) categories.value[idx] = updated
-      toast.success('Категория обновлена')
+      toast.success('Раздел обновлён')
     } else {
-      const created = await brainApi.createCategory(name, catPrompt.value.trim())
+      const created = await brainApi.createCategory(name, contextPatch.system_prompt, contextPatch)
       categories.value.push(created)
       activeCategoryId.value = created.id
       activeThreadId.value = null
       messages.value = []
-      toast.success('Категория создана')
+      toast.success('Раздел создан')
     }
     showCatForm.value = false
   } catch (err) {
-    toast.error(humanizeError(err, 'Не удалось сохранить категорию.'))
+    toast.error(humanizeError(err, 'Не удалось сохранить раздел.'))
   } finally {
     savingCat.value = false
+  }
+}
+
+function openThreadSettingsForm(t: BrainThread) {
+  editingThreadSettingsId.value = t.id
+  threadSettingsTitle.value = t.title
+  threadSettingsCategoryId.value = t.category_id
+  threadSettingsPrompt.value = t.system_prompt || ''
+  threadSettingsPinnedDocIds.value = [...(t.pinned_doc_ids || [])]
+  threadSettingsRagScopesText.value = (t.rag_scopes || []).join(', ')
+  threadSettingsModelOverride.value = t.model_override || ''
+  showThreadForm.value = true
+}
+
+async function submitThreadSettingsForm() {
+  const id = editingThreadSettingsId.value
+  const title = threadSettingsTitle.value.trim()
+  if (!id || !title || savingThreadSettings.value) return
+  savingThreadSettings.value = true
+  const prevThread = threads.value.find((item) => item.id === id)
+  const prevCatId = prevThread?.category_id
+  const nextCatId = threadSettingsCategoryId.value || prevCatId
+  try {
+    const updated = await brainApi.updateThread(id, {
+      title,
+      category_id: nextCatId,
+      system_prompt: threadSettingsPrompt.value.trim(),
+      pinned_doc_ids: [...threadSettingsPinnedDocIds.value],
+      rag_scopes: threadSettingsRagScopesText.value
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+      model_override: threadSettingsModelOverride.value.trim() || null
+    })
+    const idx = threads.value.findIndex((item) => item.id === updated.id)
+    if (idx !== -1) threads.value[idx] = updated
+    if (prevCatId && nextCatId && prevCatId !== nextCatId) {
+      const oldCat = categories.value.find((c) => c.id === prevCatId)
+      if (oldCat && oldCat.thread_count > 0) oldCat.thread_count -= 1
+      const newCat = categories.value.find((c) => c.id === nextCatId)
+      if (newCat) newCat.thread_count += 1
+      if (activeThreadId.value === id) {
+        activeCategoryId.value = nextCatId
+      }
+    }
+    showThreadForm.value = false
+    toast.success('Настройки чата сохранены')
+  } catch (err) {
+    toast.error(humanizeError(err, 'Не удалось сохранить настройки чата.'))
+  } finally {
+    savingThreadSettings.value = false
   }
 }
 
@@ -1820,54 +1899,6 @@ function openAppNote(noteId: string) {
       </div>
 
       <div class="sidebar-section-head">
-        <span>Пространства</span>
-        <button
-          type="button"
-          class="icon-tap-btn"
-          title="Новое пространство"
-          aria-label="Новое пространство"
-          @click="openNewSpaceForm"
-        >
-          <Layers :size="18" />
-        </button>
-      </div>
-
-      <div class="categories-list">
-        <div v-if="spaces.length === 0" class="sidebar-empty">
-          Шаблоны с инструкциями, например «Сопроводительные».
-        </div>
-        <div
-          v-for="sp in spaces"
-          :key="sp.id"
-          class="cat-row"
-          :class="{ 'cat-row--active': activeSpace?.id === sp.id && activePanel === 'chat' }"
-        >
-          <button type="button" class="cat-btn" @click="startThreadInSpace(sp)">
-            <span class="cat-name">{{ sp.name }}</span>
-            <span class="cat-count">{{ sp.thread_count }}</span>
-          </button>
-          <div class="row-actions">
-            <button
-              type="button"
-              class="icon-tap-btn icon-tap-btn--sm"
-              title="Настроить пространство"
-              @click.stop="openEditSpaceForm(sp)"
-            >
-              <Pencil :size="15" />
-            </button>
-            <button
-              type="button"
-              class="icon-tap-btn icon-tap-btn--sm icon-tap-btn--danger"
-              title="Удалить пространство"
-              @click.stop="removeSpace(sp)"
-            >
-              <Trash2 :size="15" />
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div class="sidebar-section-head">
         <span>Чаты</span>
         <button
           type="button"
@@ -1908,8 +1939,8 @@ function openAppNote(noteId: string) {
               <button
                 type="button"
                 class="icon-tap-btn icon-tap-btn--sm"
-                title="Переименовать"
-                @click.stop="startRenameThread(t)"
+                title="Настроить чат"
+                @click.stop="openThreadSettingsForm(t)"
               >
                 <Pencil :size="15" />
               </button>
@@ -1967,13 +1998,7 @@ function openAppNote(noteId: string) {
                 : activeThread?.title || activeCategory?.name || 'Second Brain'
             }}
           </h1>
-          <span
-            v-if="activePanel === 'chat' && activeSpace"
-            class="topbar-space-badge"
-            :title="`Пространство: ${activeSpace.name}`"
-          >
-            {{ activeSpace.name }}
-          </span>
+
         </div>
 
         <div class="topbar-right">
@@ -2712,98 +2737,134 @@ function openAppNote(noteId: string) {
         </div>
       </div>
 
-      <div v-if="showSpaceForm" class="modal-backdrop" @click="showSpaceForm = false">
-        <div class="modal-card modal-card--wide" role="dialog" aria-modal="true" @click.stop>
-          <div class="modal-head">
-            <h3>{{ editingSpaceId ? 'Настроить пространство' : 'Новое пространство' }}</h3>
-            <button type="button" class="icon-tap-btn" @click="showSpaceForm = false">
-              <X :size="20" />
-            </button>
-          </div>
-          <label class="mem-field">
-            <span>Название</span>
-            <input v-model="spaceName" type="text" placeholder="Например: Сопроводительные" />
-          </label>
-          <label class="mem-field">
-            <span>Описание</span>
-            <input v-model="spaceDescription" type="text" placeholder="Для чего используется это пространство" />
-          </label>
-          <label class="mem-field">
-            <span>Системный шаблон / инструкции</span>
-            <textarea
-              v-model="spacePrompt"
-              rows="4"
-              class="mem-textarea mem-textarea--sm"
-              placeholder="Пиши коротко и предметно, без клише. Опирайся на резюме и вакансию…"
-            />
-          </label>
-          <div class="mem-field">
-            <span>Закреплённые файлы памяти</span>
-            <div class="space-docs-picker">
-              <label
-                v-for="doc in memoryFiles.filter((m) => !m.is_index)"
-                :key="doc.id"
-                class="space-doc-check"
-              >
-                <input v-model="spacePinnedDocIds" type="checkbox" :value="doc.id" />
-                <span>{{ humanMemoryTitle(doc) }}</span>
-              </label>
-              <span v-if="memoryFiles.filter((m) => !m.is_index).length === 0" class="sidebar-empty">
-                В памяти пока нет файлов.
-              </span>
-            </div>
-          </div>
-          <label class="mem-field">
-            <span>RAG-области (префиксы папок/тем через запятую)</span>
-            <input v-model="spaceRagScopesText" type="text" placeholder="work, career" />
-          </label>
-          <label class="mem-field">
-            <span>Модель по умолчанию (необязательно)</span>
-            <select v-model="spaceModelOverride" class="mem-select">
-              <option value="">По умолчанию (системная)</option>
-              <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
-              <option value="gemini-3.8-flash">gemini-3.8-flash</option>
-              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
-            </select>
-          </label>
-          <div class="mem-editor-actions">
-            <button type="button" class="topbar-pill-btn" @click="showSpaceForm = false">Отмена</button>
-            <button
-              type="button"
-              class="btn-primary"
-              :disabled="savingSpace || !spaceName.trim()"
-              @click="submitSpaceForm"
-            >
-              <Save :size="16" />
-              <span>Сохранить</span>
-            </button>
-          </div>
-        </div>
-      </div>
       <div v-if="showCatForm" class="modal-backdrop" @click="showCatForm = false">
-        <div class="modal-card" role="dialog" aria-modal="true" @click.stop>
+        <div class="modal-card modal-card--wide" role="dialog" aria-modal="true" @click.stop>
           <div class="modal-head">
             <h3>{{ editingCatId ? 'Настроить раздел' : 'Новый раздел' }}</h3>
             <button type="button" class="icon-tap-btn" @click="showCatForm = false">
               <X :size="20" />
             </button>
           </div>
-          <label class="mem-field">
-            <span>Название</span>
-            <input v-model="catName" type="text" placeholder="Например: Работа, Дом, Проекты" />
-          </label>
-          <label class="mem-field">
-            <span>Инструкции для ИИ (необязательно)</span>
-            <textarea
-              v-model="catPrompt"
-              rows="4"
-              class="mem-textarea mem-textarea--sm"
-              placeholder="Стиль и правила ответов для всех чатов в этом разделе…"
-            />
-          </label>
+          <div class="modal-body">
+            <label class="mem-field">
+              <span>Название</span>
+              <input v-model="catName" type="text" placeholder="Например: Общее, Работа, Проекты" />
+            </label>
+            <label class="mem-field">
+              <span>Локальные инструкции раздела</span>
+              <textarea
+                v-model="catPrompt"
+                rows="4"
+                class="mem-textarea mem-textarea--sm"
+                placeholder="Стиль и правила ответов для всех чатов в этом разделе…"
+              />
+            </label>
+            <div class="mem-field">
+              <span>Закреплённые файлы памяти</span>
+              <div class="space-docs-picker">
+                <label
+                  v-for="doc in memoryFiles.filter((m) => !m.is_index)"
+                  :key="doc.id"
+                  class="space-doc-check"
+                >
+                  <input v-model="catPinnedDocIds" type="checkbox" :value="doc.id" />
+                  <span>{{ humanMemoryTitle(doc) }}</span>
+                </label>
+                <span v-if="memoryFiles.filter((m) => !m.is_index).length === 0" class="sidebar-empty">
+                  В памяти пока нет файлов.
+                </span>
+              </div>
+            </div>
+            <label class="mem-field">
+              <span>RAG-области (префиксы папок/тем через запятую)</span>
+              <input v-model="catRagScopesText" type="text" placeholder="work, career" />
+            </label>
+            <label class="mem-field">
+              <span>Модель по умолчанию (необязательно)</span>
+              <select v-model="catModelOverride" class="mem-select">
+                <option value="">По умолчанию (системная)</option>
+                <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
+                <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+              </select>
+            </label>
+          </div>
           <div class="mem-editor-actions">
             <button type="button" class="topbar-pill-btn" @click="showCatForm = false">Отмена</button>
             <button type="button" class="btn-primary" :disabled="savingCat || !catName.trim()" @click="submitCategoryForm">
+              <Save :size="16" />
+              <span>Сохранить</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="showThreadForm" class="modal-backdrop" @click="showThreadForm = false">
+        <div class="modal-card modal-card--wide" role="dialog" aria-modal="true" @click.stop>
+          <div class="modal-head">
+            <h3>Настроить чат</h3>
+            <button type="button" class="icon-tap-btn" @click="showThreadForm = false">
+              <X :size="20" />
+            </button>
+          </div>
+          <div class="modal-body">
+            <label class="mem-field">
+              <span>Название</span>
+              <input v-model="threadSettingsTitle" type="text" placeholder="Название чата" />
+            </label>
+            <label class="mem-field">
+              <span>Раздел</span>
+              <select v-model="threadSettingsCategoryId" class="mem-select">
+                <option v-for="c in categories" :key="c.id" :value="c.id">{{ c.name }}</option>
+              </select>
+            </label>
+            <label class="mem-field">
+              <span>Локальные инструкции чата (необязательно)</span>
+              <textarea
+                v-model="threadSettingsPrompt"
+                rows="4"
+                class="mem-textarea mem-textarea--sm"
+                placeholder="Особые инструкции только для этого чата…"
+              />
+            </label>
+            <div class="mem-field">
+              <span>Закреплённые файлы памяти (только для чата)</span>
+              <div class="space-docs-picker">
+                <label
+                  v-for="doc in memoryFiles.filter((m) => !m.is_index)"
+                  :key="doc.id"
+                  class="space-doc-check"
+                >
+                  <input v-model="threadSettingsPinnedDocIds" type="checkbox" :value="doc.id" />
+                  <span>{{ humanMemoryTitle(doc) }}</span>
+                </label>
+                <span v-if="memoryFiles.filter((m) => !m.is_index).length === 0" class="sidebar-empty">
+                  В памяти пока нет файлов.
+                </span>
+              </div>
+            </div>
+            <label class="mem-field">
+              <span>RAG-области (переопределяют раздел)</span>
+              <input v-model="threadSettingsRagScopesText" type="text" placeholder="work, career" />
+            </label>
+            <label class="mem-field">
+              <span>Модель для этого чата</span>
+              <select v-model="threadSettingsModelOverride" class="mem-select">
+                <option value="">Наследовать из раздела</option>
+                <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
+                <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+              </select>
+            </label>
+          </div>
+          <div class="mem-editor-actions">
+            <button type="button" class="topbar-pill-btn" @click="showThreadForm = false">Отмена</button>
+            <button
+              type="button"
+              class="btn-primary"
+              :disabled="savingThreadSettings || !threadSettingsTitle.trim()"
+              @click="submitThreadSettingsForm"
+            >
               <Save :size="16" />
               <span>Сохранить</span>
             </button>
@@ -3932,6 +3993,7 @@ function openAppNote(noteId: string) {
 
 .modal-card {
   width: min(460px, 100%);
+  max-height: calc(100dvh - 28px - var(--safe-top, 0px) - var(--safe-bottom, 0px));
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: 22px;
@@ -3939,18 +4001,35 @@ function openAppNote(noteId: string) {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  overflow: hidden;
   box-shadow: var(--shadow-md);
 }
 
 .modal-card--wide {
   width: min(640px, 100%);
-  max-height: 82vh;
+  max-height: calc(100dvh - 28px - var(--safe-top, 0px) - var(--safe-bottom, 0px));
+}
+
+.modal-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-right: 2px;
 }
 
 .modal-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-shrink: 0;
+}
+
+.modal-card > .mem-editor-actions {
+  flex-shrink: 0;
 }
 
 .modal-head h3 {

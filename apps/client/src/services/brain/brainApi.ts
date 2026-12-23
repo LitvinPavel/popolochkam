@@ -4,10 +4,22 @@ export interface BrainCategory {
   id: string
   name: string
   system_prompt: string
+  pinned_doc_ids?: string[]
+  rag_scopes?: string[]
+  model_override?: string | null
+  flags?: Record<string, unknown>
   sort_order: number
   thread_count: number
   created_at: string
   updated_at: string
+}
+
+export interface BrainContextPatch {
+  system_prompt?: string
+  pinned_doc_ids?: string[]
+  rag_scopes?: string[]
+  model_override?: string | null
+  flags?: Record<string, unknown>
 }
 
 export interface BrainSpace {
@@ -58,6 +70,11 @@ export interface BrainThread {
   space_id?: string | null
   space_name?: string | null
   title: string
+  system_prompt?: string
+  pinned_doc_ids?: string[]
+  rag_scopes?: string[]
+  model_override?: string | null
+  flags?: Record<string, unknown>
   message_count: number
   created_at: string
   updated_at: string
@@ -236,13 +253,20 @@ export const brainApi = {
   listCategories(): Promise<BrainCategory[]> {
     return requestJson('/categories')
   },
-  createCategory(name: string, system_prompt = ''): Promise<BrainCategory> {
+  createCategory(
+    name: string,
+    system_prompt = '',
+    context: BrainContextPatch = {}
+  ): Promise<BrainCategory> {
     return requestJson('/categories', {
       method: 'POST',
-      body: JSON.stringify({ name, system_prompt })
+      body: JSON.stringify({ name, system_prompt, ...context })
     })
   },
-  updateCategory(id: string, patch: { name?: string; system_prompt?: string }): Promise<BrainCategory> {
+  updateCategory(
+    id: string,
+    patch: { name?: string } & BrainContextPatch
+  ): Promise<BrainCategory> {
     return requestJson(`/categories/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch)
@@ -298,7 +322,7 @@ export const brainApi = {
   },
   updateThread(
     id: string,
-    patch: string | { title?: string; space_id?: string | null }
+    patch: string | ({ title?: string; category_id?: string; space_id?: string | null } & BrainContextPatch)
   ): Promise<BrainThread> {
     const body = typeof patch === 'string' ? { title: patch } : patch
     return requestJson(`/threads/${encodeURIComponent(id)}`, {

@@ -132,6 +132,10 @@ class BrainCategory(Base):
     user_id = Column(String(64), nullable=False, index=True)
     name = Column(String(120), nullable=False)
     system_prompt = Column(Text, nullable=False, default="", server_default="")
+    pinned_doc_ids = Column(JSONB, nullable=False, default=list, server_default="[]")
+    rag_scopes = Column(JSONB, nullable=False, default=list, server_default="[]")
+    model_override = Column(String(96), nullable=True)
+    flags = Column(JSONB, nullable=False, default=dict, server_default="{}")
     sort_order = Column(Integer, nullable=False, default=0, server_default="0")
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
@@ -171,6 +175,11 @@ class BrainThread(Base):
         index=True,
     )
     title = Column(String(200), nullable=False, server_default="Новый чат")
+    system_prompt = Column(Text, nullable=False, default="", server_default="")
+    pinned_doc_ids = Column(JSONB, nullable=False, default=list, server_default="[]")
+    rag_scopes = Column(JSONB, nullable=False, default=list, server_default="[]")
+    model_override = Column(String(96), nullable=True)
+    flags = Column(JSONB, nullable=False, default=dict, server_default="{}")
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 

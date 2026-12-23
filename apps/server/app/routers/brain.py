@@ -57,18 +57,30 @@ router = APIRouter(tags=["brain"])
 
 class CategoryCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
-    system_prompt: str = Field("", max_length=4000)
+    system_prompt: str = Field("", max_length=8000)
+    pinned_doc_ids: list[str] = Field(default_factory=list)
+    rag_scopes: list[str] = Field(default_factory=list)
+    model_override: str | None = Field(None, max_length=96)
+    flags: dict[str, Any] = Field(default_factory=dict)
 
 
 class CategoryUpdate(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=120)
-    system_prompt: str | None = Field(None, max_length=4000)
+    system_prompt: str | None = Field(None, max_length=8000)
+    pinned_doc_ids: list[str] | None = None
+    rag_scopes: list[str] | None = None
+    model_override: str | None = Field(None, max_length=96)
+    flags: dict[str, Any] | None = None
 
 
 class CategoryOut(BaseModel):
     id: str
     name: str
     system_prompt: str
+    pinned_doc_ids: list[str] = Field(default_factory=list)
+    rag_scopes: list[str] = Field(default_factory=list)
+    model_override: str | None = None
+    flags: dict[str, Any] = Field(default_factory=dict)
     sort_order: int
     thread_count: int
     created_at: datetime
@@ -137,11 +149,22 @@ class ThreadCreate(BaseModel):
     category_id: UUID
     title: str = Field("Новый чат", max_length=200)
     space_id: UUID | None = None
+    system_prompt: str = Field("", max_length=8000)
+    pinned_doc_ids: list[str] = Field(default_factory=list)
+    rag_scopes: list[str] = Field(default_factory=list)
+    model_override: str | None = Field(None, max_length=96)
+    flags: dict[str, Any] = Field(default_factory=dict)
 
 
 class ThreadUpdate(BaseModel):
+    category_id: UUID | None = None
     title: str | None = Field(None, min_length=1, max_length=200)
     space_id: UUID | None = None
+    system_prompt: str | None = Field(None, max_length=8000)
+    pinned_doc_ids: list[str] | None = None
+    rag_scopes: list[str] | None = None
+    model_override: str | None = Field(None, max_length=96)
+    flags: dict[str, Any] | None = None
 
 
 class ThreadOut(BaseModel):
@@ -150,6 +173,11 @@ class ThreadOut(BaseModel):
     space_id: str | None = None
     space_name: str | None = None
     title: str
+    system_prompt: str = ""
+    pinned_doc_ids: list[str] = Field(default_factory=list)
+    rag_scopes: list[str] = Field(default_factory=list)
+    model_override: str | None = None
+    flags: dict[str, Any] = Field(default_factory=dict)
     message_count: int
     created_at: datetime
     updated_at: datetime
@@ -243,6 +271,40 @@ class TtsRequest(BaseModel):
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _serialize_category(c: BrainCategory, thread_count: int = 0) -> CategoryOut:
+    return CategoryOut(
+        id=str(c.id),
+        name=c.name,
+        system_prompt=c.system_prompt or "",
+        pinned_doc_ids=list(c.pinned_doc_ids or []),
+        rag_scopes=list(c.rag_scopes or []),
+        model_override=c.model_override,
+        flags=dict(c.flags or {}),
+        sort_order=int(c.sort_order or 0),
+        thread_count=thread_count,
+        created_at=c.created_at,
+        updated_at=c.updated_at,
+    )
+
+
+def _serialize_thread(t: BrainThread, message_count: int = 0, space_name: str | None = None) -> ThreadOut:
+    return ThreadOut(
+        id=str(t.id),
+        category_id=str(t.category_id),
+        space_id=str(t.space_id) if t.space_id else None,
+        space_name=space_name,
+        title=t.title,
+        system_prompt=t.system_prompt or "",
+        pinned_doc_ids=list(t.pinned_doc_ids or []),
+        rag_scopes=list(t.rag_scopes or []),
+        model_override=t.model_override,
+        flags=dict(t.flags or {}),
+        message_count=message_count,
+        created_at=t.created_at,
+        updated_at=t.updated_at,
+    )
 
 
 def _serialize_message(m: BrainMessage) -> MessageOut:
@@ -357,6 +419,12 @@ async def list_categories(
         .scalars()
         .all()
     )
+    if not cats:
+        default_cat = BrainCategory(user_id=uid, name="Общее", system_prompt="", sort_order=0)
+        db.add(default_cat)
+        await db.commit()
+        await db.refresh(default_cat)
+        cats = [default_cat]
     counts_rows = (
         await db.execute(
             select(BrainThread.category_id, func.count(BrainThread.id))
@@ -365,18 +433,7 @@ async def list_categories(
         )
     ).all()
     counts = {cid: int(cnt) for cid, cnt in counts_rows}
-    return [
-        CategoryOut(
-            id=str(c.id),
-            name=c.name,
-            system_prompt=c.system_prompt or "",
-            sort_order=int(c.sort_order or 0),
-            thread_count=counts.get(c.id, 0),
-            created_at=c.created_at,
-            updated_at=c.updated_at,
-        )
-        for c in cats
-    ]
+    return [_serialize_category(c, counts.get(c.id, 0)) for c in cats]
 
 
 @router.post("/categories", response_model=CategoryOut, status_code=status.HTTP_201_CREATED)
@@ -391,19 +448,15 @@ async def create_category(
         user_id=uid,
         name=payload.name.strip(),
         system_prompt=(payload.system_prompt or "").strip(),
+        pinned_doc_ids=[str(x).strip() for x in payload.pinned_doc_ids if str(x).strip()][:20],
+        rag_scopes=[str(x).strip() for x in payload.rag_scopes if str(x).strip()][:20],
+        model_override=(payload.model_override or "").strip() or None,
+        flags=dict(payload.flags or {}),
     )
     db.add(cat)
     await db.commit()
     await db.refresh(cat)
-    return CategoryOut(
-        id=str(cat.id),
-        name=cat.name,
-        system_prompt=cat.system_prompt or "",
-        sort_order=int(cat.sort_order or 0),
-        thread_count=0,
-        created_at=cat.created_at,
-        updated_at=cat.updated_at,
-    )
+    return _serialize_category(cat, 0)
 
 
 @router.patch("/categories/{category_id}", response_model=CategoryOut)
@@ -420,6 +473,14 @@ async def update_category(
         cat.name = payload.name.strip()
     if payload.system_prompt is not None:
         cat.system_prompt = payload.system_prompt.strip()
+    if payload.pinned_doc_ids is not None:
+        cat.pinned_doc_ids = [str(x).strip() for x in payload.pinned_doc_ids if str(x).strip()][:20]
+    if payload.rag_scopes is not None:
+        cat.rag_scopes = [str(x).strip() for x in payload.rag_scopes if str(x).strip()][:20]
+    if payload.model_override is not None:
+        cat.model_override = payload.model_override.strip() or None
+    if payload.flags is not None:
+        cat.flags = dict(payload.flags)
     await db.commit()
     await db.refresh(cat)
     cnt = (
@@ -430,15 +491,7 @@ async def update_category(
             )
         )
     ).scalar_one()
-    return CategoryOut(
-        id=str(cat.id),
-        name=cat.name,
-        system_prompt=cat.system_prompt or "",
-        sort_order=int(cat.sort_order or 0),
-        thread_count=int(cnt or 0),
-        created_at=cat.created_at,
-        updated_at=cat.updated_at,
-    )
+    return _serialize_category(cat, int(cnt or 0))
 
 
 @router.delete("/categories/{category_id}", status_code=status.HTTP_200_OK)
@@ -497,16 +550,7 @@ async def list_threads(
         ).all()
         space_names = {sid: sname for sid, sname in sp_rows}
     return [
-        ThreadOut(
-            id=str(t.id),
-            category_id=str(t.category_id),
-            space_id=str(t.space_id) if t.space_id else None,
-            space_name=space_names.get(t.space_id) if t.space_id else None,
-            title=t.title,
-            message_count=counts.get(t.id, 0),
-            created_at=t.created_at,
-            updated_at=t.updated_at,
-        )
+        _serialize_thread(t, counts.get(t.id, 0), space_names.get(t.space_id) if t.space_id else None)
         for t in threads
     ]
 
@@ -529,20 +573,16 @@ async def create_thread(
         category_id=payload.category_id,
         space_id=payload.space_id,
         title=(payload.title or "Новый чат").strip()[:200] or "Новый чат",
+        system_prompt=(payload.system_prompt or "").strip(),
+        pinned_doc_ids=[str(x).strip() for x in payload.pinned_doc_ids if str(x).strip()][:20],
+        rag_scopes=[str(x).strip() for x in payload.rag_scopes if str(x).strip()][:20],
+        model_override=(payload.model_override or "").strip() or None,
+        flags=dict(payload.flags or {}),
     )
     db.add(thread)
     await db.commit()
     await db.refresh(thread)
-    return ThreadOut(
-        id=str(thread.id),
-        category_id=str(thread.category_id),
-        space_id=str(thread.space_id) if thread.space_id else None,
-        space_name=space_name,
-        title=thread.title,
-        message_count=0,
-        created_at=thread.created_at,
-        updated_at=thread.updated_at,
-    )
+    return _serialize_thread(thread, 0, space_name)
 
 
 @router.patch("/threads/{thread_id}", response_model=ThreadOut)
@@ -555,8 +595,21 @@ async def update_thread(
     await ensure_schema_initialized()
     uid = current_user.user_id or ""
     thread = await _get_user_thread(db, uid, thread_id)
+    if payload.category_id is not None:
+        await _get_user_category(db, uid, payload.category_id)
+        thread.category_id = payload.category_id
     if payload.title is not None:
         thread.title = payload.title.strip()[:200]
+    if payload.system_prompt is not None:
+        thread.system_prompt = payload.system_prompt.strip()
+    if payload.pinned_doc_ids is not None:
+        thread.pinned_doc_ids = [str(x).strip() for x in payload.pinned_doc_ids if str(x).strip()][:20]
+    if payload.rag_scopes is not None:
+        thread.rag_scopes = [str(x).strip() for x in payload.rag_scopes if str(x).strip()][:20]
+    if payload.model_override is not None:
+        thread.model_override = payload.model_override.strip() or None
+    if payload.flags is not None:
+        thread.flags = dict(payload.flags)
     space_name: str | None = None
     if payload.space_id is not None:
         sp = await _get_user_space(db, uid, payload.space_id)
@@ -574,16 +627,7 @@ async def update_thread(
             select(func.count(BrainMessage.id)).where(BrainMessage.thread_id == thread.id)
         )
     ).scalar_one()
-    return ThreadOut(
-        id=str(thread.id),
-        category_id=str(thread.category_id),
-        space_id=str(thread.space_id) if thread.space_id else None,
-        space_name=space_name,
-        title=thread.title,
-        message_count=int(cnt or 0),
-        created_at=thread.created_at,
-        updated_at=thread.updated_at,
-    )
+    return _serialize_thread(thread, int(cnt or 0), space_name)
 
 
 @router.delete("/threads/{thread_id}", status_code=status.HTTP_200_OK)
@@ -789,9 +833,36 @@ async def _run_chat_turn(
             )
         ).scalar_one_or_none()
 
-    space_flags = dict(space.flags or {}) if space else {}
-    effective_notes_ctx = use_notes_context and bool(space_flags.get("use_notes_context", True))
-    effective_index_ctx = bool(space_flags.get("use_memory_index", True))
+    merged_flags: dict[str, Any] = {}
+    if space:
+        merged_flags.update(dict(space.flags or {}))
+    merged_flags.update(dict(category.flags or {}))
+    merged_flags.update(dict(thread.flags or {}))
+    effective_notes_ctx = use_notes_context and bool(merged_flags.get("use_notes_context", True))
+    effective_index_ctx = bool(merged_flags.get("use_memory_index", True))
+
+    merged_pinned_ids: list[str] = []
+    for source_list in (
+        list(space.pinned_doc_ids or []) if space else [],
+        list(category.pinned_doc_ids or []),
+        list(thread.pinned_doc_ids or []),
+    ):
+        for doc_id in source_list:
+            s = str(doc_id).strip()
+            if s and s not in merged_pinned_ids:
+                merged_pinned_ids.append(s)
+
+    effective_rag_scopes = (
+        list(thread.rag_scopes or [])
+        or list(category.rag_scopes or [])
+        or (list(space.rag_scopes or []) if space else [])
+    )
+    effective_model_override = (
+        (thread.model_override or "").strip()
+        or (category.model_override or "").strip()
+        or ((space.model_override or "").strip() if space else "")
+        or None
+    )
 
     prior_msgs = list(
         (
@@ -818,12 +889,12 @@ async def _run_chat_turn(
         .scalars()
         .all()
     )
-    pinned_chunks = resolve_pinned_chunks(all_chunks, list(space.pinned_doc_ids or [])) if space else []
+    pinned_chunks = resolve_pinned_chunks(all_chunks, merged_pinned_ids) if merged_pinned_ids else []
     pinned_ids = {c.id for c in pinned_chunks}
     scoped_pool = (
-        filter_chunks_by_scopes([c for c in all_chunks if c.id not in pinned_ids], list(space.rag_scopes or []))
-        if space
-        else all_chunks
+        filter_chunks_by_scopes([c for c in all_chunks if c.id not in pinned_ids], effective_rag_scopes)
+        if effective_rag_scopes
+        else [c for c in all_chunks if c.id not in pinned_ids]
     )
     relevant_chunks = select_relevant_chunks(user_text, scoped_pool, top_k=4)
     relevant_notes = (
@@ -831,6 +902,10 @@ async def _run_chat_turn(
         if effective_notes_ctx
         else []
     )
+
+    local_thread_prompt = (thread.system_prompt or "").strip()
+    effective_local_name = thread.title if local_thread_prompt else (space.name if space else None)
+    effective_local_prompt = local_thread_prompt or (space.system_prompt if space else None)
 
     try:
         reply_text, suggestions, used_model = await generate_brain_reply(
@@ -841,11 +916,11 @@ async def _run_chat_turn(
             category_prompt=category.system_prompt or "",
             history=[{"role": m.role, "content": m.content} for m in prior_msgs],
             user_message=user_text,
-            space_name=space.name if space else None,
-            space_prompt=space.system_prompt if space else None,
+            space_name=effective_local_name,
+            space_prompt=effective_local_prompt,
             pinned_chunks=pinned_chunks,
-            rag_scopes=list(space.rag_scopes or []) if space else None,
-            model_override=space.model_override if space else None,
+            rag_scopes=effective_rag_scopes or None,
+            model_override=effective_model_override,
             attached_links=attached_links,
             attachments=attachments,
         )

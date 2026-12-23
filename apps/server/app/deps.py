@@ -138,6 +138,33 @@ async def ensure_schema_initialized(force: bool = False) -> None:
                 text("CREATE INDEX IF NOT EXISTS ix_brain_threads_space_id ON brain_threads (space_id)")
             )
             await conn.execute(
+                text("ALTER TABLE brain_categories ADD COLUMN IF NOT EXISTS pinned_doc_ids JSONB NOT NULL DEFAULT '[]'::jsonb")
+            )
+            await conn.execute(
+                text("ALTER TABLE brain_categories ADD COLUMN IF NOT EXISTS rag_scopes JSONB NOT NULL DEFAULT '[]'::jsonb")
+            )
+            await conn.execute(
+                text("ALTER TABLE brain_categories ADD COLUMN IF NOT EXISTS model_override VARCHAR(96)")
+            )
+            await conn.execute(
+                text("ALTER TABLE brain_categories ADD COLUMN IF NOT EXISTS flags JSONB NOT NULL DEFAULT '{}'::jsonb")
+            )
+            await conn.execute(
+                text("ALTER TABLE brain_threads ADD COLUMN IF NOT EXISTS system_prompt TEXT NOT NULL DEFAULT ''")
+            )
+            await conn.execute(
+                text("ALTER TABLE brain_threads ADD COLUMN IF NOT EXISTS pinned_doc_ids JSONB NOT NULL DEFAULT '[]'::jsonb")
+            )
+            await conn.execute(
+                text("ALTER TABLE brain_threads ADD COLUMN IF NOT EXISTS rag_scopes JSONB NOT NULL DEFAULT '[]'::jsonb")
+            )
+            await conn.execute(
+                text("ALTER TABLE brain_threads ADD COLUMN IF NOT EXISTS model_override VARCHAR(96)")
+            )
+            await conn.execute(
+                text("ALTER TABLE brain_threads ADD COLUMN IF NOT EXISTS flags JSONB NOT NULL DEFAULT '{}'::jsonb")
+            )
+            await conn.execute(
                 text("ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS telegram_chat_id VARCHAR(64)")
             )
             await conn.execute(
