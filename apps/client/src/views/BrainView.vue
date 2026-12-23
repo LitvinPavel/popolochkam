@@ -1618,8 +1618,24 @@ async function executeSendWithOutbox(params: {
   }
 }
 
+const canSendComposer = computed(
+  () =>
+    composerText.value.trim().length > 0 ||
+    attachedLinks.value.length > 0 ||
+    attachedFiles.value.length > 0
+)
+
 async function handleSend(overrideText?: string, inputMode: 'text' | 'audio' = 'text') {
-  const text = (overrideText ?? composerText.value).trim()
+  let text = (overrideText ?? composerText.value).trim()
+  if (!text && overrideText === undefined) {
+    if (attachedLinks.value.length === 1 && attachedFiles.value.length === 0) {
+      text = 'Изучи прикреплённую ссылку.'
+    } else if (attachedLinks.value.length > 1 && attachedFiles.value.length === 0) {
+      text = 'Изучи прикреплённые ссылки.'
+    } else if (attachedFiles.value.length > 0 || attachedLinks.value.length > 0) {
+      text = 'Изучи прикреплённые материалы.'
+    }
+  }
   if (!text || sending.value) return
 
   if (!activeCategoryId.value) {
@@ -2836,10 +2852,10 @@ function openAppNote(noteId: string) {
                 <Mic :size="21" />
               </button>
               <button
-                v-if="composerText.trim() || sending"
+                v-if="canSendComposer || sending"
                 type="submit"
                 class="send-btn"
-                :disabled="sending || !composerText.trim()"
+                :disabled="sending || !canSendComposer"
                 aria-label="Отправить"
               >
                 <Loader2 v-if="sending" :size="20" class="spin-icon" />

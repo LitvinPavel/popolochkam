@@ -995,7 +995,10 @@ async def send_message(
     thread = await _get_user_thread(db, uid, thread_id)
     user_text = payload.content.strip()
     if not user_text:
-        raise HTTPException(status_code=400, detail="Сообщение не может быть пустым")
+        if payload.attached_links:
+            user_text = "Изучи прикреплённую ссылку." if len(payload.attached_links) == 1 else "Изучи прикреплённые ссылки."
+        else:
+            raise HTTPException(status_code=400, detail="Сообщение не может быть пустым")
     return await _run_chat_turn(
         db=db,
         uid=uid,
@@ -1023,7 +1026,11 @@ async def send_message_multipart(
     thread = await _get_user_thread(db, uid, thread_id)
     user_text = (content or "").strip()
     if not user_text:
-        raise HTTPException(status_code=400, detail="Сообщение не может быть пустым")
+        has_links = (attached_links_json or "[]").strip() not in ("", "[]", "null")
+        if has_links or len(files) > 0:
+            user_text = "Изучи прикреплённые материалы."
+        else:
+            raise HTTPException(status_code=400, detail="Сообщение не может быть пустым")
     if len(files) > MAX_ATTACHMENTS_COUNT:
         raise HTTPException(status_code=400, detail=f"Можно прикрепить не более {MAX_ATTACHMENTS_COUNT} файлов")
 
