@@ -9,6 +9,7 @@ import {
   Brain,
   Check,
   ChevronDown,
+  ChevronRight,
   Cloud,
   Copy,
   Database,
@@ -161,6 +162,10 @@ let longPressStartX = 0
 let longPressStartY = 0
 let suppressNextRowClick = false
 
+// Separate full-height Memory & RAG picker sheet
+const memoryPickerTarget = shallowRef<'category' | 'thread' | null>(null)
+const memoryPickerSearch = shallowRef('')
+
 // Expanded folders inside hierarchical memory / RAG picker
 const expandedMemoryFolders = ref<Record<string, boolean>>({})
 
@@ -271,17 +276,39 @@ function memoryFolderLabel(slugOrKey: string): string {
   return key.charAt(0).toUpperCase() + key.slice(1).replace(/[_-]+/g, ' ')
 }
 
-function humanMemoryDescription(file: BrainMemoryFile): string {
-  const desc = (file.description || '').trim()
-  if (desc) return desc
-  const raw = (file.content || '')
-    .replace(/^---[\s\S]*?---\s*/m, '')
-    .replace(/#+\s*/g, '')
-    .replace(/[`*_>]/g, '')
+function cleanMemorySnippet(text: string): string {
+  const cleaned = text
+    .replace(/<!--([\s\S]*?)-->/g, ' ')
+    .replace(/^---[\s\S]*?---\s*/m, ' ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\b(?:parent|slug|tags|updated|created|source|file|path|category|status|type|id|author|ref)\s*:\s*\S+/gi, ' ')
+    .replace(/\S+\.md\b/gi, ' ')
+    .replace(/^\s*#+\s.*$/gm, ' ')
+    .replace(/[`*_>|#]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-  if (!raw) return 'Нет описания'
-  return raw.length > 96 ? `${raw.slice(0, 96).trim()}…` : raw
+  if (!cleaned) return ''
+  // Filter out strings that are mostly Latin technical tokens / paths
+  const hasLetters = /[а-яёА-ЯЁa-zA-Z]{3,}/.test(cleaned)
+  if (!hasLetters) return ''
+  return cleaned.length > 110 ? `${cleaned.slice(0, 110).trim()}…` : cleaned
+}
+
+function humanMemoryDescription(file: BrainMemoryFile): string {
+  const desc = cleanMemorySnippet(file.description || '')
+  if (desc) return desc
+  const lines = (file.content || '')
+    .replace(/<!--([\s\S]*?)-->/g, ' ')
+    .replace(/^---[\s\S]*?---\s*/m, ' ')
+    .split('\n')
+  for (const line of lines) {
+    const t = line.trim()
+    if (!t || t.startsWith('#') || t.startsWith('---')) continue
+    if (/^(?:parent|slug|tags|updated|created|source|file|path|category|status|type|id|author|ref)\s*:/i.test(t)) continue
+    const snippet = cleanMemorySnippet(t)
+    if (snippet && snippet.length >= 12) return snippet
+  }
+  return ''
 }
 
 interface MemoryFolderGroup {
@@ -366,6 +393,99 @@ function customRagScopes(scopes: string[]): string[] {
       .filter((v): v is string => Boolean(v))
   )
   return scopes.filter((s) => !known.has(s))
+}
+
+const activePickerPinnedIds = computed(() =>
+  memoryPickerTarget.value === 'category'
+    ? catPinnedDocIds.value
+    : memoryPickerTarget.value === 'thread'
+      ? threadSettingsPinnedDocIds.value
+      : []
+)
+
+const activePickerRagScopes = computed(() =>
+  memoryPickerTarget.value === 'category'
+    ? catRagScopes.value
+    : memoryPickerTarget.value === 'thread'
+      ? threadSettingsRagScopes.value
+      : []
+)
+
+const filteredMemoryFolderGroups = computed<MemoryFolderGroup[]>(() => {
+  const q = memoryPickerSearch.value.trim().toLowerCase()
+  if (!q) return memoryFolderGroups.value
+  const result: MemoryFolderGroup[] = []
+  for (const group of memoryFolderGroups.value) {
+    const groupMatch = group.label.toLowerCase().includes(q)
+    const docs = groupMatch
+      ? group.docs
+      : group.docs.filter(
+          (doc) =>
+            humanMemoryTitle(doc).toLowerCase().includes(q) ||
+            humanMemoryDescription(doc).toLowerCase().includes(q)
+        )
+    if (groupMatch || docs.length > 0) {
+      result.push({ ...group, docs })
+    }
+  }
+  return result
+})
+
+function isGroupExpandedInPicker(key: string): boolean {
+  if (memoryPickerSearch.value.trim()) return true
+  return isFolderExpanded(key)
+}
+
+function openMemoryPicker(target: 'category' | 'thread') {
+  memoryPickerSearch.value = ''
+  const pinned = target === 'category' ? catPinnedDocIds.value : threadSettingsPinnedDocIds.value
+  const scopes = target === 'category' ? catRagScopes.value : threadSettingsRagScopes.value
+  initExpandedMemoryFolders(pinned, scopes)
+  memoryPickerTarget.value = target
+}
+
+function closeMemoryPicker() {
+  memoryPickerTarget.value = null
+  memoryPickerSearch.value = ''
+}
+
+function toggleActivePickerDoc(docId: string) {
+  const target = memoryPickerTarget.value
+  if (!target) return
+  const list = target === 'category' ? catPinnedDocIds.value : threadSettingsPinnedDocIds.value
+  const idx = list.indexOf(docId)
+  if (idx === -1) list.push(docId)
+  else list.splice(idx, 1)
+}
+
+function toggleActivePickerScope(scope: string) {
+  const target = memoryPickerTarget.value
+  if (!target) return
+  const list = target === 'category' ? catRagScopes.value : threadSettingsRagScopes.value
+  toggleScopeInList(list, scope)
+}
+
+function clearActiveMemoryPicker() {
+  const target = memoryPickerTarget.value
+  if (!target) return
+  if (target === 'category') {
+    catPinnedDocIds.value = []
+    catRagScopes.value = []
+  } else {
+    threadSettingsPinnedDocIds.value = []
+    threadSettingsRagScopes.value = []
+  }
+}
+
+function memorySummaryText(pinnedIds: string[], scopes: string[]): string {
+  const parts: string[] = []
+  if (scopes.length > 0) {
+    parts.push(`${scopes.length} ${scopes.length === 1 ? 'область' : scopes.length < 5 ? 'области' : 'областей'}`)
+  }
+  if (pinnedIds.length > 0) {
+    parts.push(`${pinnedIds.length} ${pinnedIds.length === 1 ? 'файл' : pinnedIds.length < 5 ? 'файла' : 'файлов'}`)
+  }
+  return parts.length > 0 ? parts.join(' · ') : 'Не выбрано'
 }
 
 function humanMemoryTitle(file: BrainMemoryFile): string {
@@ -2930,66 +3050,13 @@ function openAppNote(noteId: string) {
             </label>
             <div class="mem-field">
               <span>Память и области знаний</span>
-              <div v-if="catRagScopes.length > 0" class="rag-active-chips">
-                <button
-                  v-for="scope in catRagScopes"
-                  :key="scope"
-                  type="button"
-                  class="rag-chip"
-                  @click="toggleScopeInList(catRagScopes, scope)"
-                >
-                  <span>{{ memoryFolderLabel(scope) }}</span>
-                  <X :size="12" />
-                </button>
-              </div>
-              <div v-if="memoryFolderGroups.length > 0" class="mem-tree-picker">
-                <div v-for="group in memoryFolderGroups" :key="group.key" class="mem-tree-group">
-                  <div class="mem-tree-group-head">
-                    <button
-                      type="button"
-                      class="mem-tree-toggle"
-                      @click="toggleMemoryFolder(group.key)"
-                    >
-                      <ChevronDown
-                        :size="16"
-                        class="mem-tree-chevron"
-                        :class="{ 'mem-tree-chevron--open': isFolderExpanded(group.key) }"
-                      />
-                      <Folder :size="16" class="mem-tree-folder-icon" />
-                      <span class="mem-tree-group-label">{{ group.label }}</span>
-                      <span class="mem-tree-group-count">
-                        {{ countPinnedInGroup(group, catPinnedDocIds) ? `${countPinnedInGroup(group, catPinnedDocIds)}/${group.docs.length}` : group.docs.length }}
-                      </span>
-                    </button>
-                    <button
-                      v-if="group.scopeValue"
-                      type="button"
-                      class="mem-scope-toggle-btn"
-                      :class="{ 'mem-scope-toggle-btn--active': catRagScopes.includes(group.scopeValue) }"
-                      @click="toggleScopeInList(catRagScopes, group.scopeValue)"
-                    >
-                      {{ catRagScopes.includes(group.scopeValue) ? 'Вся область' : '+ Область' }}
-                    </button>
-                  </div>
-                  <div v-if="isFolderExpanded(group.key)" class="mem-tree-docs">
-                    <label
-                      v-for="doc in group.docs"
-                      :key="doc.id"
-                      class="mem-tree-doc"
-                    >
-                      <input v-model="catPinnedDocIds" type="checkbox" :value="doc.id" />
-                      <div class="mem-tree-doc-info">
-                        <span class="mem-tree-doc-title">{{ humanMemoryTitle(doc) }}</span>
-                        <span class="mem-tree-doc-desc">{{ humanMemoryDescription(doc) }}</span>
-                      </div>
-                    </label>
-                  </div>
+              <button type="button" class="mem-picker-trigger" @click="openMemoryPicker('category')">
+                <div class="mem-picker-trigger-info">
+                  <span class="mem-picker-trigger-title">Выбрать файлы и области</span>
+                  <span class="mem-picker-trigger-meta">{{ memorySummaryText(catPinnedDocIds, catRagScopes) }}</span>
                 </div>
-              </div>
-              <span v-else class="sidebar-empty">В памяти пока нет файлов.</span>
-              <div v-if="customRagScopes(catRagScopes).length > 0" class="mem-tree-custom-hint">
-                Прочие области: {{ customRagScopes(catRagScopes).join(', ') }}
-              </div>
+                <ChevronRight :size="18" class="mem-picker-trigger-arrow" />
+              </button>
             </div>
             <label class="mem-field">
               <span>Модель по умолчанию (необязательно)</span>
@@ -3041,66 +3108,13 @@ function openAppNote(noteId: string) {
             </label>
             <div class="mem-field">
               <span>Память и области знаний (переопределяют раздел)</span>
-              <div v-if="threadSettingsRagScopes.length > 0" class="rag-active-chips">
-                <button
-                  v-for="scope in threadSettingsRagScopes"
-                  :key="scope"
-                  type="button"
-                  class="rag-chip"
-                  @click="toggleScopeInList(threadSettingsRagScopes, scope)"
-                >
-                  <span>{{ memoryFolderLabel(scope) }}</span>
-                  <X :size="12" />
-                </button>
-              </div>
-              <div v-if="memoryFolderGroups.length > 0" class="mem-tree-picker">
-                <div v-for="group in memoryFolderGroups" :key="group.key" class="mem-tree-group">
-                  <div class="mem-tree-group-head">
-                    <button
-                      type="button"
-                      class="mem-tree-toggle"
-                      @click="toggleMemoryFolder(group.key)"
-                    >
-                      <ChevronDown
-                        :size="16"
-                        class="mem-tree-chevron"
-                        :class="{ 'mem-tree-chevron--open': isFolderExpanded(group.key) }"
-                      />
-                      <Folder :size="16" class="mem-tree-folder-icon" />
-                      <span class="mem-tree-group-label">{{ group.label }}</span>
-                      <span class="mem-tree-group-count">
-                        {{ countPinnedInGroup(group, threadSettingsPinnedDocIds) ? `${countPinnedInGroup(group, threadSettingsPinnedDocIds)}/${group.docs.length}` : group.docs.length }}
-                      </span>
-                    </button>
-                    <button
-                      v-if="group.scopeValue"
-                      type="button"
-                      class="mem-scope-toggle-btn"
-                      :class="{ 'mem-scope-toggle-btn--active': threadSettingsRagScopes.includes(group.scopeValue) }"
-                      @click="toggleScopeInList(threadSettingsRagScopes, group.scopeValue)"
-                    >
-                      {{ threadSettingsRagScopes.includes(group.scopeValue) ? 'Вся область' : '+ Область' }}
-                    </button>
-                  </div>
-                  <div v-if="isFolderExpanded(group.key)" class="mem-tree-docs">
-                    <label
-                      v-for="doc in group.docs"
-                      :key="doc.id"
-                      class="mem-tree-doc"
-                    >
-                      <input v-model="threadSettingsPinnedDocIds" type="checkbox" :value="doc.id" />
-                      <div class="mem-tree-doc-info">
-                        <span class="mem-tree-doc-title">{{ humanMemoryTitle(doc) }}</span>
-                        <span class="mem-tree-doc-desc">{{ humanMemoryDescription(doc) }}</span>
-                      </div>
-                    </label>
-                  </div>
+              <button type="button" class="mem-picker-trigger" @click="openMemoryPicker('thread')">
+                <div class="mem-picker-trigger-info">
+                  <span class="mem-picker-trigger-title">Выбрать файлы и области</span>
+                  <span class="mem-picker-trigger-meta">{{ memorySummaryText(threadSettingsPinnedDocIds, threadSettingsRagScopes) }}</span>
                 </div>
-              </div>
-              <span v-else class="sidebar-empty">В памяти пока нет файлов.</span>
-              <div v-if="customRagScopes(threadSettingsRagScopes).length > 0" class="mem-tree-custom-hint">
-                Прочие области: {{ customRagScopes(threadSettingsRagScopes).join(', ') }}
-              </div>
+                <ChevronRight :size="18" class="mem-picker-trigger-arrow" />
+              </button>
             </div>
             <label class="mem-field">
               <span>Модель для этого чата</span>
@@ -3122,6 +3136,116 @@ function openAppNote(noteId: string) {
             >
               <Save :size="16" />
               <span>Сохранить</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- SEPARATE FULL-HEIGHT MEMORY & RAG PICKER SHEET -->
+      <div v-if="memoryPickerTarget" class="modal-backdrop modal-backdrop--top" @click="closeMemoryPicker">
+        <div class="modal-card modal-card--full" role="dialog" aria-modal="true" @click.stop>
+          <div class="modal-head">
+            <h3>Память и области знаний</h3>
+            <button type="button" class="icon-tap-btn" @click="closeMemoryPicker">
+              <X :size="20" />
+            </button>
+          </div>
+          <div class="mem-picker-toolbar">
+            <div class="mem-picker-search-wrap">
+              <Search :size="16" class="mem-picker-search-icon" />
+              <input
+                v-model="memoryPickerSearch"
+                type="text"
+                class="mem-picker-search"
+                placeholder="Поиск по темам и файлам…"
+              />
+            </div>
+            <div v-if="activePickerRagScopes.length > 0" class="rag-active-chips">
+              <button
+                v-for="scope in activePickerRagScopes"
+                :key="scope"
+                type="button"
+                class="rag-chip"
+                @click="toggleActivePickerScope(scope)"
+              >
+                <span>{{ memoryFolderLabel(scope) }}</span>
+                <X :size="12" />
+              </button>
+            </div>
+          </div>
+          <div class="modal-body mem-picker-body">
+            <div v-if="filteredMemoryFolderGroups.length > 0" class="mem-tree-list">
+              <div v-for="group in filteredMemoryFolderGroups" :key="group.key" class="mem-tree-group">
+                <div class="mem-tree-group-head">
+                  <button
+                    type="button"
+                    class="mem-tree-toggle"
+                    @click="toggleMemoryFolder(group.key)"
+                  >
+                    <ChevronDown
+                      :size="16"
+                      class="mem-tree-chevron"
+                      :class="{ 'mem-tree-chevron--open': isGroupExpandedInPicker(group.key) }"
+                    />
+                    <Folder :size="16" class="mem-tree-folder-icon" />
+                    <span class="mem-tree-group-label">{{ group.label }}</span>
+                    <span class="mem-tree-group-count">
+                      {{ countPinnedInGroup(group, activePickerPinnedIds) ? `${countPinnedInGroup(group, activePickerPinnedIds)}/${group.docs.length}` : group.docs.length }}
+                    </span>
+                  </button>
+                  <button
+                    v-if="group.scopeValue"
+                    type="button"
+                    class="mem-scope-toggle-btn"
+                    :class="{ 'mem-scope-toggle-btn--active': activePickerRagScopes.includes(group.scopeValue) }"
+                    @click="toggleActivePickerScope(group.scopeValue)"
+                  >
+                    {{ activePickerRagScopes.includes(group.scopeValue) ? 'Вся область' : '+ Область' }}
+                  </button>
+                </div>
+                <div v-if="isGroupExpandedInPicker(group.key)" class="mem-tree-docs">
+                  <label
+                    v-for="doc in group.docs"
+                    :key="doc.id"
+                    class="mem-tree-doc"
+                  >
+                    <input
+                      type="checkbox"
+                      :checked="activePickerPinnedIds.includes(doc.id)"
+                      @change="toggleActivePickerDoc(doc.id)"
+                    />
+                    <div class="mem-tree-doc-info">
+                      <span class="mem-tree-doc-title">{{ humanMemoryTitle(doc) }}</span>
+                      <span v-if="humanMemoryDescription(doc)" class="mem-tree-doc-desc">
+                        {{ humanMemoryDescription(doc) }}
+                      </span>
+                    </div>
+                  </label>
+                </div>
+              </div>
+            </div>
+            <div v-else class="sidebar-empty mem-picker-empty">
+              {{ memoryFiles.length === 0 ? 'В памяти пока нет файлов.' : 'Ничего не найдено.' }}
+            </div>
+            <div v-if="customRagScopes(activePickerRagScopes).length > 0" class="mem-tree-custom-hint">
+              Прочие области: {{ customRagScopes(activePickerRagScopes).join(', ') }}
+            </div>
+          </div>
+          <div class="mem-editor-actions mem-picker-footer">
+            <button
+              v-if="activePickerPinnedIds.length > 0 || activePickerRagScopes.length > 0"
+              type="button"
+              class="topbar-pill-btn"
+              @click="clearActiveMemoryPicker"
+            >
+              Сбросить
+            </button>
+            <span v-else class="mem-picker-footer-summary">
+              {{ memorySummaryText(activePickerPinnedIds, activePickerRagScopes) }}
+            </span>
+            <button type="button" class="btn-primary" @click="closeMemoryPicker">
+              <Check :size="16" />
+              <span>Готово</span>
             </button>
           </div>
         </div>
@@ -4676,17 +4800,122 @@ function openAppNote(noteId: string) {
   cursor: pointer;
 }
 
-.mem-tree-picker {
-  max-height: 300px;
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
+.modal-backdrop--top {
+  z-index: 95;
+}
+
+.modal-card--full {
+  width: min(640px, 100%);
+  height: calc(100dvh - 44px - var(--safe-top, 0px));
+  max-height: calc(100dvh - 44px - var(--safe-top, 0px));
+}
+
+.mem-picker-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 13px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.mem-picker-trigger:hover,
+.mem-picker-trigger:active {
+  background: var(--bg-surface-hover);
+}
+
+.mem-picker-trigger-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mem-picker-trigger-title {
+  font-size: 0.94rem;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.mem-picker-trigger-meta {
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+
+.mem-picker-trigger-arrow {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.mem-picker-toolbar {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 8px;
-  border-radius: 16px;
+  flex-shrink: 0;
+}
+
+.mem-picker-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.mem-picker-search-icon {
+  position: absolute;
+  left: 12px;
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+
+.mem-picker-search {
+  width: 100%;
+  padding: 10px 12px 10px 36px;
+  border-radius: 14px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 0.94rem;
+  font-family: inherit;
+}
+
+.mem-picker-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+.mem-tree-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 12px;
+}
+
+.mem-picker-empty {
+  padding: 28px 12px;
+  text-align: center;
+}
+
+.mem-picker-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mem-picker-footer-summary {
+  font-size: 0.84rem;
+  color: var(--text-secondary);
 }
 
 .mem-tree-group {
