@@ -196,6 +196,8 @@ const restoringBackupId = shallowRef<string | null>(null)
 
 // Copy feedback
 const copiedMessageId = shallowRef<string | null>(null)
+const copiedBlockKey = shallowRef<string | null>(null)
+const markdownPreviewKeys = ref<Record<string, boolean>>({})
 
 // Progressive response reveal state
 const streamingMessageId = shallowRef<string | null>(null)
@@ -609,11 +611,25 @@ function renderMarkdown(raw: string): string {
       i += 1
       continue
     }
-    const headingMatch = trimmed.match(/^(#{1,3})\s+(.+)$/)
+    if (/^([-*_])\1{2,}$/.test(trimmed)) {
+      blocks.push('<hr class="md-hr" />')
+      i += 1
+      continue
+    }
+    const headingMatch = trimmed.match(/^(#{1,6})\s+(.+)$/)
     if (headingMatch) {
-      const level = headingMatch[1].length
+      const level = Math.min(3, headingMatch[1].length)
       blocks.push(`<h${level + 1} class="md-h md-h--${level}">${formatInlineMarkdown(headingMatch[2])}</h${level + 1}>`)
       i += 1
+      continue
+    }
+    if (/^&gt;\s?/.test(trimmed)) {
+      const quoteLines: string[] = []
+      while (i < lines.length && /^&gt;\s?/.test(lines[i].trim())) {
+        quoteLines.push(formatInlineMarkdown(lines[i].trim().replace(/^&gt;\s?/, '')))
+        i += 1
+      }
+      blocks.push(`<blockquote class="md-quote">${quoteLines.join('<br />')}</blockquote>`)
       continue
     }
     if (/^[-*•]\s+/.test(trimmed)) {
@@ -639,7 +655,9 @@ function renderMarkdown(raw: string): string {
       i < lines.length &&
       lines[i].trim() !== '' &&
       !/^\u0000BLOCK(\d+)\u0000$/.test(lines[i].trim()) &&
-      !/^(#{1,3})\s+/.test(lines[i].trim()) &&
+      !/^(#{1,6})\s+/.test(lines[i].trim()) &&
+      !/^&gt;\s?/.test(lines[i].trim()) &&
+      !/^([-*_])\1{2,}$/.test(lines[i].trim()) &&
       !/^[-*•]\s+/.test(lines[i].trim()) &&
       !/^\d+\.\s+/.test(lines[i].trim())
     ) {
@@ -651,6 +669,74 @@ function renderMarkdown(raw: string): string {
     }
   }
   return blocks.join('')
+}
+
+
+type MessageSegment =
+  | { type: 'markdown'; html: string; key: string }
+  | { type: 'code'; lang: string; code: string; key: string }
+
+function parseMessageSegments(msg: BrainMessage): MessageSegment[] {
+  const raw = getDisplayedContent(msg).replace(/\r\n/g, '\n')
+  if (!raw) return []
+  const segments: MessageSegment[] = []
+  const fenceRe = /```([a-zA-Z0-9_-]*)\n?([\s\S]*?)(?:```|$)/g
+  let lastIndex = 0
+  let match: RegExpExecArray | null
+  let idx = 0
+  while ((match = fenceRe.exec(raw)) !== null) {
+    if (match.index > lastIndex) {
+      const before = raw.slice(lastIndex, match.index).trim()
+      if (before) {
+        segments.push({ type: 'markdown', html: renderMarkdown(before), key: `${msg.id}:md:${idx++}` })
+      }
+    }
+    const lang = (match[1] || '').trim().toLowerCase()
+    const code = (match[2] || '').replace(/\n$/, '')
+    if (code.trim() || lang) {
+      segments.push({ type: 'code', lang, code, key: `${msg.id}:code:${idx++}` })
+    }
+    lastIndex = fenceRe.lastIndex
+    if (!match[0].endsWith('```')) break
+  }
+  if (lastIndex < raw.length) {
+    const rest = raw.slice(lastIndex).trim()
+    if (rest) {
+      segments.push({ type: 'markdown', html: renderMarkdown(rest), key: `${msg.id}:md:${idx++}` })
+    }
+  }
+  return segments
+}
+
+function isMarkdownFence(lang: string): boolean {
+  return lang === 'markdown' || lang === 'md'
+}
+
+function codeBlockLabel(lang: string): string {
+  if (lang === 'markdown' || lang === 'md') return 'Markdown'
+  if (lang === 'text' || lang === 'txt' || lang === 'plain') return 'Текст'
+  if (!lang) return 'Текст'
+  return lang.toUpperCase()
+}
+
+function toggleCodePreview(key: string) {
+  markdownPreviewKeys.value = {
+    ...markdownPreviewKeys.value,
+    [key]: !markdownPreviewKeys.value[key]
+  }
+}
+
+async function copyCodeBlock(key: string, code: string) {
+  try {
+    await navigator.clipboard.writeText(code)
+    copiedBlockKey.value = key
+    toast.success('Скопировано')
+    window.setTimeout(() => {
+      if (copiedBlockKey.value === key) copiedBlockKey.value = null
+    }, 1800)
+  } catch {
+    toast.error('Не удалось скопировать текст')
+  }
 }
 
 function getDisplayedContent(msg: BrainMessage): string {
@@ -2516,11 +2602,46 @@ function openAppNote(noteId: string) {
               :class="`msg-row--${msg.role}`"
             >
               <div class="msg-bubble">
-                <div
-                  v-if="msg.role === 'assistant'"
-                  class="msg-markdown"
-                  v-html="renderMarkdown(getDisplayedContent(msg))"
-                />
+                <div v-if="msg.role === 'assistant'" class="msg-assistant-body">
+                  <template v-for="seg in parseMessageSegments(msg)" :key="seg.key">
+                    <div
+                      v-if="seg.type === 'markdown'"
+                      class="msg-markdown"
+                      v-html="seg.html"
+                    />
+                    <div v-else class="md-card">
+                      <div class="md-card-head">
+                        <span class="md-card-lang">{{ codeBlockLabel(seg.lang) }}</span>
+                        <div class="md-card-actions">
+                          <button
+                            v-if="isMarkdownFence(seg.lang)"
+                            type="button"
+                            class="md-card-btn"
+                            @click="toggleCodePreview(seg.key)"
+                          >
+                            <span>{{ markdownPreviewKeys[seg.key] ? 'Исходник' : 'Просмотр' }}</span>
+                          </button>
+                          <button
+                            type="button"
+                            class="md-card-btn"
+                            :class="{ 'md-card-btn--done': copiedBlockKey === seg.key }"
+                            @click="copyCodeBlock(seg.key, seg.code)"
+                          >
+                            <Check v-if="copiedBlockKey === seg.key" :size="14" />
+                            <Copy v-else :size="14" />
+                            <span>{{ copiedBlockKey === seg.key ? 'Скопировано' : 'Копировать' }}</span>
+                          </button>
+                        </div>
+                      </div>
+                      <div
+                        v-if="isMarkdownFence(seg.lang) && markdownPreviewKeys[seg.key]"
+                        class="md-card-rendered msg-markdown"
+                        v-html="renderMarkdown(seg.code)"
+                      />
+                      <pre v-else class="md-card-pre"><code>{{ seg.code }}</code></pre>
+                    </div>
+                  </template>
+                </div>
                 <div v-else class="msg-user-body">
                   <p class="msg-content">{{ msg.content }}</p>
                   <div v-if="msg.meta?.attached_links?.length" class="msg-sent-links">
@@ -3887,6 +4008,99 @@ function openAppNote(noteId: string) {
   background: var(--bg-surface-muted);
   border: 1px solid var(--border-subtle);
   color: var(--text-primary);
+}
+
+.msg-assistant-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.md-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.md-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: color-mix(in srgb, var(--bg-surface-muted) 80%, transparent);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.md-card-lang {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  letter-spacing: 0.02em;
+}
+
+.md-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.md-card-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 0.76rem;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.md-card-btn:hover,
+.md-card-btn:active {
+  background: var(--bg-surface-hover);
+}
+
+.md-card-btn--done {
+  border-color: color-mix(in srgb, var(--accent-primary) 55%, transparent);
+  color: var(--accent-primary-text);
+  background: var(--accent-primary-soft);
+}
+
+.md-card-pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-mono);
+  font-size: 0.86rem;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
+.md-card-rendered {
+  padding: 12px 14px;
+}
+
+.msg-markdown :deep(.md-hr) {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  margin: 14px 0;
+}
+
+.msg-markdown :deep(.md-quote) {
+  margin: 10px 0 14px;
+  padding: 6px 12px;
+  border-left: 3px solid var(--accent-primary);
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--bg-surface-muted) 45%, transparent);
+  border-radius: 0 10px 10px 0;
 }
 
 .msg-markdown :deep(.md-pre) {
