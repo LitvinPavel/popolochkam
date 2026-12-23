@@ -11,7 +11,9 @@ from app.services.link_resolver_service import (
     detect_antibot,
     extract_hh_vacancy_id,
     format_hh_vacancy_markdown,
+    is_error_or_stub_page,
     normalize_client_content,
+    strip_jina_envelope,
     validate_public_url,
 )
 
@@ -163,3 +165,24 @@ class BrainSpaceHelpersTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_strip_jina_envelope_and_error_detection(self) -> None:
+        raw = (
+            "Title: Frontend Developer — VK\n"
+            "URL Source: https://team.vk.company/vacancy/12345/\n\n"
+            "Markdown Content:\n"
+            "Требования: TypeScript, Vue 3, опыт от 3 лет, архитектура SPA и работа с API. "
+            "Мы предлагаем гибкий график и удалённую работу по всей России."
+        )
+        title, body = strip_jina_envelope(raw)
+        self.assertEqual(title, "Frontend Developer — VK")
+        self.assertNotIn("URL Source:", body)
+        self.assertFalse(is_error_or_stub_page(title, body))
+
+    def test_rejects_error_title_and_jina_warning(self) -> None:
+        self.assertTrue(
+            is_error_or_stub_page("Ошибка загрузки", "x" * 200)
+        )
+        self.assertTrue(
+            is_error_or_stub_page("Normal Title", "Warning: Target URL returned error 403 Forbidden " + "x" * 200)
+        )

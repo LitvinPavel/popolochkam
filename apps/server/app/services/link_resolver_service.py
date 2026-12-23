@@ -49,12 +49,72 @@ _ANTIBOT_MARKERS = (
     "cf-challenge",
     "just a moment",
     "attention required! | cloudflare",
+    "checking your browser",
+    "enable javascript and cookies",
     "подтвердите, что вы не робот",
     "проверка браузера",
     "включите javascript",
     "вы не робот",
     "access denied",
 )
+
+_ERROR_TITLE_MARKERS = (
+    "ошибка загрузки",
+    "ошибка 403",
+    "ошибка 404",
+    "доступ запрещён",
+    "доступ запрещен",
+    "страница не найдена",
+    "не удалось загрузить",
+    "just a moment",
+    "attention required",
+    "cloudflare",
+    "access denied",
+    "403 forbidden",
+    "404 not found",
+    "ddos-guard",
+    "проверка браузера",
+    "robot or human",
+)
+
+_JINA_ERROR_MARKERS = (
+    "warning: target url returned error",
+    "warning: this page maybe not yet fully loaded",
+    '"error":"',
+    "err_blocked",
+)
+
+
+def strip_jina_envelope(raw_text: str) -> tuple[str, str]:
+    """Extract Title and clean body after 'Markdown Content:' from Jina Reader output."""
+    text = (raw_text or "").strip()
+    title = ""
+    title_match = re.search(r"^Title:\s*(.+)$", text, flags=re.MULTILINE)
+    if title_match:
+        title = title_match.group(1).strip()[:240]
+    marker = "Markdown Content:"
+    if marker in text:
+        body = text.split(marker, 1)[1].strip()
+    else:
+        body_lines = []
+        for line in text.splitlines():
+            if re.match(r"^(?:Title|URL Source|Published Time|Warning):\s*", line):
+                continue
+            body_lines.append(line)
+        body = "\n".join(body_lines).strip()
+    return title, body
+
+
+def is_error_or_stub_page(title: str, markdown: str) -> bool:
+    t_low = (title or "").lower().strip()
+    m_low = (markdown or "").lower()[:2000]
+    if any(marker in t_low for marker in _ERROR_TITLE_MARKERS):
+        return True
+    if any(marker in m_low for marker in _JINA_ERROR_MARKERS):
+        return True
+    if len((markdown or "").strip()) < 100:
+        return True
+    return False
 
 
 @dataclass
@@ -330,12 +390,21 @@ class LinkResolverService:
         url = validate_public_url(raw_url)
         fetched_at = _now_iso()
 
-        # Stage 1: Official HH.ru API
+        # Stage 1: Official HH.ru API (+ mobile HTML fallback)
         hh_id = extract_hh_vacancy_id(url)
         if hh_id:
             hh_result = await self._fetch_hh_api(hh_id, url, fetched_at)
             if hh_result is not None:
                 return hh_result
+            try:
+                mobile_url = f"https://m.hh.ru/vacancy/{hh_id}"
+                mobile_res, _ = await self._fetch_httpx(mobile_url, fetched_at)
+                if mobile_res is not None:
+                    mobile_res.url = url
+                    mobile_res.source = "httpx_extractor"
+                    return mobile_res
+            except Exception as exc:
+                logger.info("HH mobile fallback failed for %s: %s", hh_id, exc)
 
         # Stage 2: Lightweight httpx + extractor
         httpx_antibot = False
@@ -380,6 +449,7 @@ class LinkResolverService:
     async def _fetch_hh_api(self, vacancy_id: str, url: str, fetched_at: str) -> ResolvedLink | None:
         api_url = f"https://api.hh.ru/vacancies/{vacancy_id}"
         headers = {
+            "HH-User-Agent": "PoPoLochkam-Brain/1.0 (https://github.com/LitvinPavel/popolochkam)",
             "User-Agent": "PoPoLochkam-Brain/1.0 (+https://github.com/LitvinPavel/popolochkam)",
             "Accept": "application/json",
         }
@@ -423,7 +493,7 @@ class LinkResolverService:
             title, markdown = _html_to_markdown(text, url)
             title = title or urlparse(url).hostname or url
 
-        if len(markdown.strip()) < 80:
+        if is_error_or_stub_page(title, markdown):
             return None, False
 
         return (
@@ -457,12 +527,13 @@ class LinkResolverService:
             return None
         if len(text) < 80:
             return None
+        if "warning: target url returned error" in text.lower()[:400]:
+            return None
 
-        title = ""
-        title_match = re.search(r"^Title:\s*(.+)$", text, flags=re.MULTILINE)
-        if title_match:
-            title = title_match.group(1).strip()[:240]
-        markdown = _truncate_markdown(text)
+        title, body = strip_jina_envelope(text)
+        markdown = _truncate_markdown(body)
+        if is_error_or_stub_page(title, markdown) or detect_antibot(resp.status_code, markdown):
+            return None
         return ResolvedLink(
             url=url,
             title=title or urlparse(url).hostname or url,

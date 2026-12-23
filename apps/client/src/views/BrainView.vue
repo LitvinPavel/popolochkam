@@ -90,6 +90,7 @@ interface AttachedLinkItem extends AttachedLinkPayload {
   fromCache?: boolean
 }
 const attachedLinks = ref<AttachedLinkItem[]>([])
+const previewingLink = ref<AttachedLinkItem | null>(null)
 const showLinkModal = shallowRef(false)
 const linkUrlInput = shallowRef('')
 const linkResolving = shallowRef(false)
@@ -729,12 +730,24 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`
 }
 
+function formatLinkCharCount(len: number): string {
+  if (!len) return '0'
+  if (len < 1000) return `${len}`
+  return `${(len / 1000).toFixed(1)}k`
+}
+
 function linkSourceLabel(item: AttachedLinkItem): string {
-  if (item.fromCache) return 'Кэш'
-  if (item.source === 'hh_api') return 'HH API'
-  if (item.source === 'external_reader') return 'Reader'
-  if (item.source === 'client_manual') return 'Вручную'
-  return 'Web'
+  const base = item.fromCache
+    ? 'Кэш'
+    : item.source === 'hh_api'
+      ? 'HH API'
+      : item.source === 'external_reader'
+        ? 'Reader'
+        : item.source === 'client_manual'
+          ? 'Вручную'
+          : 'Web'
+  const len = (item.markdown || '').length
+  return len > 0 ? `${base} · ${formatLinkCharCount(len)}` : base
 }
 
 function clearAttachedFiles() {
@@ -2492,7 +2505,20 @@ function openAppNote(noteId: string) {
                   class="msg-markdown"
                   v-html="renderMarkdown(getDisplayedContent(msg))"
                 />
-                <p v-else class="msg-content">{{ msg.content }}</p>
+                <div v-else class="msg-user-body">
+                  <p class="msg-content">{{ msg.content }}</p>
+                  <div v-if="msg.meta?.attached_links?.length" class="msg-sent-links">
+                    <span
+                      v-for="(lnk, lIdx) in msg.meta.attached_links"
+                      :key="`${lnk.url}-${lIdx}`"
+                      class="msg-sent-link-chip"
+                      :title="lnk.url"
+                    >
+                      <Link2 :size="12" />
+                      <span class="msg-sent-link-title">{{ lnk.title || lnk.url }}</span>
+                    </span>
+                  </div>
+                </div>
 
                 <div v-if="msg.role === 'assistant'" class="msg-footer">
                   <div class="msg-actions-row">
@@ -2651,8 +2677,15 @@ function openAppNote(noteId: string) {
               class="attach-chip attach-chip--link"
             >
               <Link2 :size="13" class="attach-chip-icon" />
-              <span class="attach-chip-text" :title="lnk.url">{{ lnk.title }}</span>
-              <span class="attach-chip-badge">{{ linkSourceLabel(lnk) }}</span>
+              <button
+                type="button"
+                class="attach-chip-preview-btn"
+                :title="`Предпросмотр: ${lnk.url}`"
+                @click="previewingLink = lnk"
+              >
+                <span class="attach-chip-text">{{ lnk.title }}</span>
+                <span class="attach-chip-badge">{{ linkSourceLabel(lnk) }}</span>
+              </button>
               <button
                 type="button"
                 class="attach-chip-action"
@@ -3246,6 +3279,49 @@ function openAppNote(noteId: string) {
             <button type="button" class="btn-primary" @click="closeMemoryPicker">
               <Check :size="16" />
               <span>Готово</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ATTACHED LINK PREVIEW SHEET -->
+      <div v-if="previewingLink" class="modal-backdrop modal-backdrop--top" @click="previewingLink = null">
+        <div class="modal-card modal-card--wide" role="dialog" aria-modal="true" @click.stop>
+          <div class="modal-head">
+            <h3>Предпросмотр ссылки</h3>
+            <button type="button" class="icon-tap-btn" @click="previewingLink = null">
+              <X :size="20" />
+            </button>
+          </div>
+          <div class="modal-body">
+            <div class="link-preview-meta">
+              <div class="link-preview-title">{{ previewingLink.title }}</div>
+              <div class="link-preview-url">{{ previewingLink.url }}</div>
+              <div class="link-preview-badge-row">
+                <span class="attach-chip-badge">{{ linkSourceLabel(previewingLink) }}</span>
+                <span class="link-preview-chars">
+                  В запрос к LLM уйдёт {{ (previewingLink.markdown || '').length }} симв.
+                </span>
+              </div>
+            </div>
+            <pre class="link-preview-text">{{ previewingLink.markdown || 'Текст не извлечён.' }}</pre>
+          </div>
+          <div class="mem-editor-actions">
+            <button
+              type="button"
+              class="topbar-pill-btn"
+              @click="resolveAndAttachLink(previewingLink.url, true); previewingLink = null"
+            >
+              <RefreshCw :size="15" />
+              <span>Обновить</span>
+            </button>
+            <button
+              type="button"
+              class="btn-primary"
+              @click="removeAttachedLink(previewingLink.url); previewingLink = null"
+            >
+              <Trash2 :size="15" />
+              <span>Убрать</span>
             </button>
           </div>
         </div>
@@ -4744,6 +4820,95 @@ function openAppNote(noteId: string) {
   border-radius: 6px;
   object-fit: cover;
   flex-shrink: 0;
+}
+
+.msg-user-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.msg-sent-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.msg-sent-link-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--border-subtle) 90%, transparent);
+  background: color-mix(in srgb, var(--bg-canvas) 70%, transparent);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+}
+
+.msg-sent-link-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+
+.attach-chip-preview-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.link-preview-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.link-preview-title {
+  font-size: 0.98rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.link-preview-url {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.link-preview-badge-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.link-preview-chars {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.link-preview-text {
+  margin: 0;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 0.82rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
 }
 
 .attach-chip-text {
