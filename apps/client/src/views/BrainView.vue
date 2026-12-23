@@ -80,15 +80,6 @@ const scrollContainer = ref<HTMLElement | null>(null)
 // Brain Spaces (3-layer personalization)
 const spaces = ref<BrainSpace[]>([])
 const selectedSpaceIdForNew = shallowRef<string | null>(null)
-const showSpaceForm = shallowRef(false)
-const editingSpaceId = shallowRef<string | null>(null)
-const spaceName = shallowRef('')
-const spaceDescription = shallowRef('')
-const spacePrompt = shallowRef('')
-const spacePinnedDocIds = ref<string[]>([])
-const spaceRagScopesText = shallowRef('')
-const spaceModelOverride = shallowRef('')
-const savingSpace = shallowRef(false)
 
 // Link resolver + IndexedDB cache
 interface AttachedLinkItem extends AttachedLinkPayload {
@@ -209,11 +200,6 @@ const activeCategory = computed(() =>
 const activeThread = computed(() =>
   threads.value.find((t) => t.id === activeThreadId.value) ?? null
 )
-const activeSpace = computed(() => {
-  const sid = activeThread.value?.space_id ?? selectedSpaceIdForNew.value
-  if (!sid) return null
-  return spaces.value.find((s) => s.id === sid) ?? null
-})
 const filteredThreads = computed(() =>
   activeCategoryId.value
     ? threads.value.filter((t) => t.category_id === activeCategoryId.value)
@@ -843,88 +829,6 @@ async function removeOutboxItem(id: string) {
   outboxItems.value = outboxItems.value.filter((i) => i.id !== id)
 }
 
-function openNewSpaceForm() {
-  editingSpaceId.value = null
-  spaceName.value = ''
-  spaceDescription.value = ''
-  spacePrompt.value = ''
-  spacePinnedDocIds.value = []
-  spaceRagScopesText.value = ''
-  spaceModelOverride.value = ''
-  showSpaceForm.value = true
-}
-
-function openEditSpaceForm(sp: BrainSpace) {
-  editingSpaceId.value = sp.id
-  spaceName.value = sp.name
-  spaceDescription.value = sp.description || ''
-  spacePrompt.value = sp.system_prompt || ''
-  spacePinnedDocIds.value = [...(sp.pinned_doc_ids || [])]
-  spaceRagScopesText.value = (sp.rag_scopes || []).join(', ')
-  spaceModelOverride.value = sp.model_override || ''
-  showSpaceForm.value = true
-}
-
-async function submitSpaceForm() {
-  const name = spaceName.value.trim()
-  if (!name || savingSpace.value) return
-  savingSpace.value = true
-  const payload = {
-    name,
-    description: spaceDescription.value.trim(),
-    system_prompt: spacePrompt.value.trim(),
-    pinned_doc_ids: [...spacePinnedDocIds.value],
-    rag_scopes: spaceRagScopesText.value
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean),
-    model_override: spaceModelOverride.value.trim() || null
-  }
-  try {
-    if (editingSpaceId.value) {
-      const updated = await brainApi.updateSpace(editingSpaceId.value, payload)
-      const idx = spaces.value.findIndex((s) => s.id === updated.id)
-      if (idx !== -1) spaces.value[idx] = updated
-      toast.success('Пространство обновлено')
-    } else {
-      const created = await brainApi.createSpace(payload)
-      spaces.value.push(created)
-      selectedSpaceIdForNew.value = created.id
-      toast.success('Пространство создано')
-    }
-    await brainDb.saveSpacesCache(spaces.value).catch(() => undefined)
-    showSpaceForm.value = false
-  } catch (err) {
-    toast.error(humanizeError(err, 'Не удалось сохранить пространство.'))
-  } finally {
-    savingSpace.value = false
-  }
-}
-
-async function removeSpace(sp: BrainSpace) {
-  if (!window.confirm(`Удалить пространство «${sp.name}»? Чаты останутся без пространства.`)) return
-  try {
-    await brainApi.deleteSpace(sp.id)
-    spaces.value = spaces.value.filter((s) => s.id !== sp.id)
-    if (selectedSpaceIdForNew.value === sp.id) selectedSpaceIdForNew.value = null
-    for (const th of threads.value) {
-      if (th.space_id === sp.id) {
-        th.space_id = null
-        th.space_name = null
-      }
-    }
-    await brainDb.saveSpacesCache(spaces.value).catch(() => undefined)
-    toast.success('Пространство удалено')
-  } catch (err) {
-    toast.error(humanizeError(err, 'Не удалось удалить пространство.'))
-  }
-}
-
-async function startThreadInSpace(sp: BrainSpace) {
-  selectedSpaceIdForNew.value = sp.id
-  await createNewThread(sp.id)
-}
-
 onBeforeUnmount(() => {
   document.removeEventListener('click', handleDocumentClick)
   stopStreaming()
@@ -1190,11 +1094,6 @@ async function openThread(threadId: string) {
   } finally {
     loadingMessages.value = false
   }
-}
-
-function startRenameThread(t: BrainThread) {
-  editingThreadId.value = t.id
-  editingThreadTitle.value = t.title
 }
 
 async function saveRenameThread(t: BrainThread) {
