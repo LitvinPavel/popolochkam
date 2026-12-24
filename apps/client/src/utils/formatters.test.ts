@@ -54,18 +54,17 @@ describe('quick action formatters', () => {
 
   it('maps transparent lifecycle stages for pending, active and failed notes', () => {
     expect(statusLabel('pending_sync')).toBe('Ожидает отправки')
-    expect(statusLabel('queued')).toBe('Распознаётся')
+    expect(statusLabel('queued')).toBe('Структурируется')
     expect(statusLabel('transcribed')).toBe('Структурируется')
 
     const failedStages = getNoteLifecycleStages('failed')
     expect(failedStages.map((s) => s.label)).toEqual([
       'Записано',
       'Ожидает отправки',
-      'Распознаётся',
       'Структурируется',
       'Готово'
     ])
-    expect(failedStages.find((s) => s.key === 'transcribing')?.state).toBe('error')
+    expect(failedStages.find((s) => s.key === 'structuring')?.state).toBe('error')
   })
 
   it('formats due_at labels, detects overdue dates, and roundtrips datetime-local values', () => {

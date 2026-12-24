@@ -83,9 +83,8 @@ const processingStatusLabel = computed(() => {
     ['uploading', 'queued', 'transcribed'].includes(n.status)
   )
   if (active) {
-    if (active.status === 'uploading') return 'Отправляем аудио…'
-    if (active.status === 'transcribed') return 'AI структурирует…'
-    return 'Обработка…'
+    if (active.status === 'uploading') return 'Отправляем запись…'
+    return 'Структурируем…'
   }
   return null
 })

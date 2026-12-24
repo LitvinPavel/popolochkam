@@ -129,7 +129,7 @@ export const useNotesStore = defineStore('notes', () => {
         }
 
         if (serverNote.status === 'transcribed' && apiTransport && !isOffline.value) {
-          toast.info('Расшифровка готова, обрабатываю…', 2200)
+          toast.info('Заметка получена, структурирую…', 2200)
           void structureNote(serverNote.id)
         } else if (serverNote.status === 'structured') {
           toast.success(wasMerged ? 'Существующая заметка дополнена' : 'Заметка обработана')
@@ -520,7 +520,7 @@ export const useNotesStore = defineStore('notes', () => {
     await storage.enqueue(queueItem)
 
     if (!isOffline.value) {
-      toast.info('Запись отправлена на расшифровку…', 2500)
+      toast.info('Запись отправлена на обработку…', 2500)
       void syncQueue.flush(true)
     } else {
       toast.info('Запись сохранена офлайн')
@@ -848,11 +848,11 @@ export const useNotesStore = defineStore('notes', () => {
         toast.info('Поставлено в очередь — обработаю в фоне…', 2500)
         startPollingIfNeeded()
       } else if (updated.status === 'transcribed' && updated.raw_transcript) {
-        toast.info('Аудио расшифровано, пересобираю заметку…', 2000)
+        toast.info('Пересобираю заметку…', 2000)
         delete processingSteps.value[noteId]
         await structureNote(updated.id)
       } else {
-        toast.success('Аудио расшифровано')
+        toast.success('Заметка обновлена')
       }
     } catch (err) {
       const statusCode =

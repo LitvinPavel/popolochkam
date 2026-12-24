@@ -145,8 +145,9 @@ const totalTasks = computed(() => props.note.action_items.length)
 const doneTasks = computed(() => props.note.action_items.filter((a) => a.done).length)
 
 const activeStatusText = computed(() => {
-  if (props.processingStep === 'transcribing') return 'Расшифровка…'
-  if (props.processingStep === 'structuring') return 'Обработка AI…'
+  if (props.processingStep === 'transcribing' || props.processingStep === 'structuring') {
+    return 'Структурируется…'
+  }
   if (props.processingStep === 'appending') return 'Дополняю…'
   return statusLabel(props.note.status)
 })
@@ -187,8 +188,7 @@ const diagnosticSummary = computed(() => {
   const parts = [
     `Статус: ${props.note.status}`,
     ...(ageLabel ? [`в этом статусе: ${ageLabel}`] : []),
-    `аудио: ${props.note.audio_url ? 'есть' : 'нет'}`,
-    `расшифровка: ${props.note.raw_transcript?.trim() ? 'есть' : 'нет'}`
+    `текст: ${props.note.raw_transcript?.trim() ? 'есть' : 'нет'}`
   ]
   return parts.join(' · ')
 })
@@ -638,11 +638,9 @@ function downloadMarkdown() {
       <Loader2 :size="16" class="spin-icon" />
       <span>
         {{
-          processingStep === 'transcribing'
-            ? 'Расшифровываем аудио…'
-            : processingStep === 'appending'
-              ? 'Дополняем заметку и обновляем структуру…'
-              : 'Структурируем заметку через AI…'
+          processingStep === 'appending'
+            ? 'Дополняем заметку и обновляем структуру…'
+            : 'Структурируем заметку через AI…'
         }}
       </span>
     </div>
@@ -653,28 +651,13 @@ function downloadMarkdown() {
       role="status"
     >
       <div class="diagnostic-text">
-        <strong>
-          {{
-            note.status === 'queued'
-              ? 'Заметка ожидает расшифровки на сервере'
-              : 'Расшифровка готова, ожидает структурирования AI'
-          }}
-        </strong>
+        <strong>Заметка ожидает структурирования AI</strong>
         <span class="diagnostic-meta">{{ diagnosticSummary }}</span>
         <span v-if="note.error_message" class="diagnostic-err">{{ note.error_message }}</span>
       </div>
       <div class="diagnostic-actions">
         <button
-          v-if="!note.id.startsWith('local-') && note.status === 'queued' && note.audio_url"
-          type="button"
-          class="diagnostic-btn diagnostic-btn--primary"
-          @click="emit('transcribe', note.id)"
-        >
-          <Mic :size="14" />
-          <span>Расшифровать сейчас</span>
-        </button>
-        <button
-          v-if="!note.id.startsWith('local-') && note.status === 'transcribed' && note.raw_transcript"
+          v-if="!note.id.startsWith('local-') && note.raw_transcript"
           type="button"
           class="diagnostic-btn diagnostic-btn--primary"
           @click="emit('structure', note.id)"
@@ -922,17 +905,6 @@ function downloadMarkdown() {
           <span>Отправить повторно</span>
         </button>
         <button
-          v-if="!note.id.startsWith('local-') && note.audio_url && !isAudioExpired"
-          type="button"
-          class="retry-btn"
-          :disabled="isBusy"
-          @click="emit('transcribe', note.id)"
-        >
-          <Loader2 v-if="processingStep === 'transcribing'" :size="14" class="spin-icon" />
-          <Mic v-else :size="14" />
-          <span>{{ processingStep === 'transcribing' ? 'Расшифровка…' : 'Расшифровать' }}</span>
-        </button>
-        <button
           v-if="!note.id.startsWith('local-') && note.raw_transcript"
           type="button"
           class="retry-btn"
@@ -944,7 +916,7 @@ function downloadMarkdown() {
           <span>{{ processingStep === 'structuring' ? 'Обработка…' : 'Пересобрать AI' }}</span>
         </button>
         <button
-          v-if="!note.id.startsWith('local-') && (!note.audio_url || isAudioExpired) && !note.raw_transcript"
+          v-if="!note.id.startsWith('local-') && !note.raw_transcript"
           type="button"
           class="retry-btn"
           :disabled="isBusy"
@@ -960,7 +932,7 @@ function downloadMarkdown() {
       v-if="(note.status === 'failed' || note.status === 'transcribed') && note.raw_transcript && !isEditing"
       class="preserved-transcript"
     >
-      <div class="preserved-transcript-title">Сохранённая расшифровка</div>
+      <div class="preserved-transcript-title">Исходный текст</div>
       <p class="transcript-body">{{ note.raw_transcript }}</p>
     </div>
 
@@ -1205,7 +1177,7 @@ function downloadMarkdown() {
             class="sub-toggle"
             @click="showTranscript = !showTranscript"
           >
-            <span>Исходная расшифровка</span>
+            <span>Исходный текст</span>
             <ChevronUp v-if="showTranscript" :size="15" />
             <ChevronDown v-else :size="15" />
           </button>
@@ -1254,27 +1226,6 @@ function downloadMarkdown() {
             <Lightbulb v-if="activeKind === 'task'" :size="14" />
             <CheckSquare v-else :size="14" />
             <span>{{ activeKind === 'task' ? 'Сделать Идеей' : 'Перенести в Дела' }}</span>
-          </button>
-
-          <button
-            v-if="note.audio_url || note.duration_sec !== null"
-            type="button"
-            class="service-btn"
-            :disabled="isBusy || isAudioExpired"
-            :title="isAudioExpired ? 'Аудиозапись хранится 7 дней и уже удалена с сервера' : undefined"
-            @click="emit('transcribe', note.id)"
-          >
-            <Loader2 v-if="processingStep === 'transcribing'" :size="14" class="spin-icon" />
-            <Mic v-else :size="14" />
-            <span>
-              {{
-                processingStep === 'transcribing'
-                  ? 'Расшифровка…'
-                  : isAudioExpired
-                    ? 'Аудио устарело'
-                    : 'Расшифровать заново'
-              }}
-            </span>
           </button>
 
           <button
@@ -1362,9 +1313,7 @@ function downloadMarkdown() {
             </div>
           </div>
         </div>
-        <p v-if="isAudioExpired && (note.audio_url || note.duration_sec !== null)" class="audio-expired-hint">
-          Аудиозапись хранится на сервере 7 дней и уже удалена для экономии места — расшифровка заново недоступна, но заметку можно пересобрать из текста.
-        </p>
+
       </div>
     </div>
   </section>

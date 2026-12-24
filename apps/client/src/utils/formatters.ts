@@ -102,7 +102,7 @@ export function statusLabel(status: NoteStatus): string {
   const map: Record<NoteStatus, string> = {
     pending_sync: 'Ожидает отправки',
     uploading: 'Отправляется…',
-    queued: 'Распознаётся',
+    queued: 'Структурируется',
     transcribed: 'Структурируется',
     structured: 'Готово',
     failed: 'Ошибка'
@@ -111,7 +111,7 @@ export function statusLabel(status: NoteStatus): string {
 }
 
 export interface LifecycleStage {
-  key: 'recorded' | 'pending' | 'transcribing' | 'structuring' | 'done'
+  key: 'recorded' | 'pending' | 'structuring' | 'done'
   label: string
   state: 'done' | 'active' | 'pending' | 'error'
 }
@@ -123,19 +123,22 @@ export function getNoteLifecycleStages(
   const labels: Array<{ key: LifecycleStage['key']; label: string }> = [
     { key: 'recorded', label: 'Записано' },
     { key: 'pending', label: 'Ожидает отправки' },
-    { key: 'transcribing', label: 'Распознаётся' },
     { key: 'structuring', label: 'Структурируется' },
     { key: 'done', label: 'Готово' }
   ]
 
-  let activeIndex = 4
-  if (processingStep === 'transcribing') activeIndex = 2
-  else if (processingStep === 'structuring' || processingStep === 'appending') activeIndex = 3
-  else if (status === 'pending_sync' || status === 'uploading') activeIndex = 1
-  else if (status === 'queued') activeIndex = 2
-  else if (status === 'transcribed') activeIndex = 3
-  else if (status === 'structured') activeIndex = 4
-  else if (status === 'failed') activeIndex = 2
+  let activeIndex = 3
+  if (processingStep === 'transcribing' || processingStep === 'structuring' || processingStep === 'appending') {
+    activeIndex = 2
+  } else if (status === 'pending_sync' || status === 'uploading') {
+    activeIndex = 1
+  } else if (status === 'queued' || status === 'transcribed') {
+    activeIndex = 2
+  } else if (status === 'structured') {
+    activeIndex = 3
+  } else if (status === 'failed') {
+    activeIndex = 2
+  }
 
   return labels.map((stage, idx) => {
     if (status === 'failed') {
@@ -215,7 +218,7 @@ export function noteToMarkdown(note: Note): string {
   }
 
   if (note.raw_transcript) {
-    lines.push('## Расшифровка', '', note.raw_transcript, '')
+    lines.push('## Исходный текст', '', note.raw_transcript, '')
   }
 
   return lines.join('\n')
