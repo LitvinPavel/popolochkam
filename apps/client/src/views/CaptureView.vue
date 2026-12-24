@@ -19,7 +19,7 @@ import QuickTagPicker from '@/components/capture/QuickTagPicker.vue'
 import RecordButton from '@/components/capture/RecordButton.vue'
 import QuickTextBox from '@/components/capture/QuickTextBox.vue'
 import { QUICK_TAGS } from '@/data/mockNotes'
-import { useRecorder } from '@/composables/useRecorder'
+import { useSpeechToText } from '@/composables/useSpeechToText'
 import { useNotesStore } from '@/stores/notesStore'
 import { useSpacesStore } from '@/stores/spacesStore'
 import { formatRecordedAt, statusLabel } from '@/utils/formatters'
@@ -28,7 +28,7 @@ const route = useRoute()
 const router = useRouter()
 const store = useNotesStore()
 const spacesStore = useSpacesStore()
-const recorder = useRecorder()
+const speech = useSpeechToText({ lang: 'ru-RU', interimResults: true })
 
 const CUSTOM_TAGS_KEY = 'popolochkam_custom_tags'
 
@@ -99,20 +99,26 @@ function showSavedFeedback(message: string) {
 
 async function handleToggleRecord() {
   if (isSubmitting.value) return
-  if (!recorder.isRecording.value) {
-    await recorder.start()
+  if (!speech.isListening.value) {
+    await speech.start({ lang: 'ru-RU', interimResults: true })
     return
   }
-  const audio = await recorder.stop()
-  if (!audio) return
+  const transcript = await speech.stop()
+  if (!transcript || transcript.length < 2) {
+    if (!speech.errorMessage.value) {
+      showSavedFeedback('Не удалось распознать речь. Попробуйте ещё раз.')
+    }
+    return
+  }
   isSubmitting.value = true
   try {
     const kindHint = selectedKind.value === 'auto' ? null : selectedKind.value
-    const created = await store.addVoiceNote(audio, selectedTag.value, selectedSpaceId.value, kindHint)
+    const created = await store.addTextNote(transcript, selectedTag.value, selectedSpaceId.value, kindHint)
+    speech.reset()
     showSavedFeedback(
       store.isOffline
         ? `Сохранено офлайн (${statusLabel(created.status)})`
-        : 'Запись сохранена и отправляется…'
+        : 'Заметка сохранена и отправляется…'
     )
   } finally {
     isSubmitting.value = false
@@ -135,14 +141,14 @@ async function handleQuickText(text: string) {
 }
 
 function handleBeforeUnload(e: BeforeUnloadEvent) {
-  if (recorder.isRecording.value) {
+  if (speech.isListening.value) {
     e.preventDefault()
     e.returnValue = ''
   }
 }
 
 watch(
-  () => recorder.isRecording.value,
+  () => speech.isListening.value,
   (active) => {
     if (typeof window === 'undefined') return
     if (active) {
@@ -166,8 +172,8 @@ function applyRouteQuery() {
     inputMode.value = 'text'
   } else if (record === '1') {
     inputMode.value = 'voice'
-    if (!recorder.isRecording.value) {
-      void recorder.start()
+    if (!speech.isListening.value) {
+      void speech.start({ lang: 'ru-RU', interimResults: true })
     }
   }
   void router.replace({ path: '/' })
@@ -217,7 +223,7 @@ onUnmounted(() => {
             type="button"
             class="space-chip"
             :class="{ 'space-chip--active': selectedSpaceId === null }"
-            :disabled="recorder.isRecording.value || isSubmitting"
+            :disabled="speech.isListening.value || isSubmitting"
             @click="selectedSpaceId = null"
           >
             <Lock :size="13" />
@@ -229,7 +235,7 @@ onUnmounted(() => {
             type="button"
             class="space-chip"
             :class="{ 'space-chip--active': selectedSpaceId === space.id }"
-            :disabled="recorder.isRecording.value || isSubmitting"
+            :disabled="speech.isListening.value || isSubmitting"
             @click="selectedSpaceId = space.id"
           >
             <Users :size="13" />
@@ -240,7 +246,7 @@ onUnmounted(() => {
 
       <!-- 2. Тип записи: Авто / Дело / Идея -->
       <div
-        v-if="!recorder.isRecording.value"
+        v-if="!speech.isListening.value"
         class="kind-switch"
         role="group"
         aria-label="Тип записи"
@@ -280,7 +286,7 @@ onUnmounted(() => {
       <!-- 3. Режим ввода + компактный контекстный тег (не смешиваем с пространствами) -->
       <div class="controls-row">
         <div
-          v-if="!recorder.isRecording.value"
+          v-if="!speech.isListening.value"
           class="mode-switch"
           role="tablist"
           aria-label="Режим ввода"
@@ -316,7 +322,7 @@ onUnmounted(() => {
             v-if="selectedTag"
             type="button"
             class="tag-selected-pill"
-            :disabled="recorder.isRecording.value || isSubmitting"
+            :disabled="speech.isListening.value || isSubmitting"
             title="Сбросить тег"
             @click="selectedTag = null"
           >
@@ -328,7 +334,7 @@ onUnmounted(() => {
             type="button"
             class="tag-toggle-btn"
             :class="{ 'tag-toggle-btn--open': tagPickerOpen }"
-            :disabled="recorder.isRecording.value || isSubmitting"
+            :disabled="speech.isListening.value || isSubmitting"
             :aria-expanded="tagPickerOpen"
             :aria-label="selectedTag ? 'Сменить тег' : 'Добавить тег'"
             :title="selectedTag ? 'Сменить тег' : 'Добавить тег'"
@@ -340,17 +346,17 @@ onUnmounted(() => {
       </div>
 
       <QuickTagPicker
-        v-if="tagPickerOpen && !recorder.isRecording.value"
+        v-if="tagPickerOpen && !speech.isListening.value"
         :tags="availableTags"
         :selected-tag="selectedTag"
-        :disabled="recorder.isRecording.value || isSubmitting"
+        :disabled="speech.isListening.value || isSubmitting"
         @select="handleSelectTag"
         @add-tag="handleAddCustomTag"
       />
 
-      <div v-if="recorder.errorMessage.value" class="error-toast" role="alert">
+      <div v-if="speech.errorMessage.value" class="error-toast" role="alert">
         <AlertCircle :size="16" />
-        <span>{{ recorder.errorMessage.value }}</span>
+        <span>{{ speech.errorMessage.value }}</span>
       </div>
 
       <div v-else-if="savedBanner" class="saved-toast" role="status">
@@ -361,22 +367,32 @@ onUnmounted(() => {
 
     <section class="capture-center">
       <RecordButton
-        v-if="inputMode === 'voice' || recorder.isRecording.value"
-        :is-recording="recorder.isRecording.value"
-        :is-paused="recorder.isPaused.value"
+        v-if="inputMode === 'voice' || speech.isListening.value"
+        :is-recording="speech.isListening.value"
+        :is-paused="false"
         :is-processing="isSubmitting"
         :processing-label="processingStatusLabel"
-        :elapsed-sec="recorder.elapsedSec.value"
-        :bars="recorder.bars.value"
+        :elapsed-sec="speech.elapsedSec.value"
+        :bars="[]"
         @toggle="handleToggleRecord"
-        @toggle-pause="recorder.togglePause()"
-        @cancel="recorder.cancel()"
+        @toggle-pause="handleToggleRecord"
+        @cancel="speech.cancel()"
       />
+
+      <div
+        v-if="speech.isListening.value || speech.transcript.value"
+        class="capture-live-transcript"
+        aria-live="polite"
+      >
+        <span v-if="speech.finalText.value">{{ speech.finalText.value }} </span>
+        <span v-if="speech.interimText.value" class="capture-live-interim">{{ speech.interimText.value }}</span>
+        <span v-if="!speech.transcript.value" class="capture-live-placeholder">Говорите — текст появится здесь…</span>
+      </div>
 
       <QuickTextBox v-else :disabled="isSubmitting" @submit="handleQuickText" />
     </section>
 
-    <section v-if="recentNotes.length > 0 && !recorder.isRecording.value" class="recent-strip">
+    <section v-if="recentNotes.length > 0 && !speech.isListening.value" class="recent-strip">
       <div class="recent-header">
         <span class="recent-title">Недавние</span>
         <div class="recent-links">
@@ -599,6 +615,29 @@ onUnmounted(() => {
 .error-toast {
   background: var(--status-danger-soft);
   color: var(--status-danger);
+}
+
+.capture-live-transcript {
+  width: 100%;
+  max-width: 560px;
+  min-height: 54px;
+  padding: 12px 16px;
+  border-radius: 16px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.98rem;
+  line-height: 1.48;
+  word-break: break-word;
+}
+
+.capture-live-interim {
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+.capture-live-placeholder {
+  color: var(--text-muted);
 }
 
 .capture-center {

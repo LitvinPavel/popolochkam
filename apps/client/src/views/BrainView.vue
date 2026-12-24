@@ -40,7 +40,7 @@ import {
   X
 } from 'lucide-vue-next'
 import { useToast } from '@/composables/useToast'
-import { RecorderService } from '@/services/audio/RecorderService'
+import { useSpeechToText } from '@/composables/useSpeechToText'
 import {
   brainApi,
   type AttachedLinkPayload,
@@ -215,11 +215,9 @@ const ttsInflight = new Map<string, Promise<{ url: string; model: string } | nul
 let currentAudio: HTMLAudioElement | null = null
 let currentAudioMessageId: string | null = null
 
-// Voice recording state
-const recorder = new RecorderService()
-const isRecording = shallowRef(false)
-const recordingSeconds = shallowRef(0)
-let recordingTimer: number | null = null
+// Native streaming Speech-to-Text state (PWA/iOS Web Speech API + Capacitor Android)
+const speech = useSpeechToText({ lang: 'ru-RU', interimResults: true })
+const isRecording = speech.isListening
 
 const activeCategory = computed(() =>
   categories.value.find((c) => c.id === activeCategoryId.value) ?? null
@@ -803,13 +801,6 @@ function clearTtsCache() {
   ttsInflight.clear()
 }
 
-function clearRecordingTimer() {
-  if (recordingTimer !== null) {
-    window.clearInterval(recordingTimer)
-    recordingTimer = null
-  }
-}
-
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} Б`
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} КБ`
@@ -1180,11 +1171,9 @@ onBeforeUnmount(() => {
   document.removeEventListener('click', handleDocumentClick)
   stopStreaming()
   clearTtsCache()
-  clearRecordingTimer()
   clearAttachedFiles()
   if (isRecording.value) {
-    void recorder.cancel()
-    isRecording.value = false
+    void speech.cancel()
   }
 })
 
@@ -1908,109 +1897,34 @@ async function toggleRecording() {
     await stopAndSendRecording()
     return
   }
-  try {
-    stopAudioPlayback(false)
-    await recorder.start()
-    isRecording.value = true
-    recordingSeconds.value = 0
-    clearRecordingTimer()
-    recordingTimer = window.setInterval(() => {
-      recordingSeconds.value += 1
-    }, 1000)
-  } catch (err) {
-    toast.error(humanizeError(err, 'Не удалось начать запись аудио.'))
+  // Release HTML5 <audio> session before starting SpeechRecognition (iOS Safari AVAudioSession workaround)
+  stopAudioPlayback(true)
+  if (currentAudio) {
+    try {
+      currentAudio.removeAttribute('src')
+      currentAudio.load()
+    } catch {
+      // ignore audio element release errors
+    }
+  }
+  const ok = await speech.start({ lang: 'ru-RU', interimResults: true })
+  if (!ok) {
+    toast.error(speech.errorMessage.value || 'Не удалось запустить распознавание речи.')
   }
 }
 
 async function cancelRecording() {
-  clearRecordingTimer()
-  isRecording.value = false
-  recordingSeconds.value = 0
-  await recorder.cancel()
+  await speech.cancel()
 }
 
 async function stopAndSendRecording() {
-  clearRecordingTimer()
-  isRecording.value = false
   unlockAudioForAutoplay()
-
-  if (!activeCategoryId.value) {
-    try {
-      const cat = await brainApi.createCategory('Общее', '')
-      categories.value.push(cat)
-      activeCategoryId.value = cat.id
-    } catch (err) {
-      toast.error(humanizeError(err, 'Создайте категорию, чтобы начать чат.'))
-      recordingSeconds.value = 0
-      return
-    }
+  const transcript = (await speech.stop()).trim()
+  if (!transcript) {
+    toast.info('Речь не распознана.')
+    return
   }
-  if (!activeThreadId.value) {
-    try {
-      const created = await brainApi.createThread(activeCategoryId.value, 'Новый чат')
-      threads.value.unshift(created)
-      activeThreadId.value = created.id
-    } catch (err) {
-      toast.error(humanizeError(err, 'Не удалось создать чат.'))
-      recordingSeconds.value = 0
-      return
-    }
-  }
-
-  const targetThreadId = activeThreadId.value
-  const tempUserId = `temp-audio-${Date.now()}`
-  messages.value.push({
-    id: tempUserId,
-    thread_id: targetThreadId,
-    role: 'user',
-    content: '🎤 Голосовое сообщение…',
-    meta: { input_mode: 'audio' },
-    created_at: new Date().toISOString()
-  })
-  await scrollToBottom()
-
-  sending.value = true
-  try {
-    const recorded = await recorder.stop()
-    const ext = recorded.mimeType.includes('ogg')
-      ? 'ogg'
-      : recorded.mimeType.includes('mp4')
-        ? 'm4a'
-        : 'webm'
-    const res = await brainApi.sendAudioMessage(
-      targetThreadId,
-      recorded.blob,
-      `brain-voice.${ext}`,
-      useNotesContext.value
-    )
-    const tempIdx = messages.value.findIndex((m) => m.id === tempUserId)
-    if (tempIdx !== -1) {
-      messages.value.splice(tempIdx, 1, res.user_message)
-    } else {
-      messages.value.push(res.user_message)
-    }
-    messages.value.push(res.assistant_message)
-    const idx = threads.value.findIndex((t) => t.id === targetThreadId)
-    if (idx !== -1) {
-      threads.value[idx] = {
-        ...threads.value[idx],
-        title: res.thread_title,
-        message_count: threads.value[idx].message_count + 2,
-        updated_at: res.assistant_message.created_at
-      }
-      const [moved] = threads.value.splice(idx, 1)
-      threads.value.unshift(moved)
-    }
-    startProgressiveReveal(res.assistant_message)
-    preloadTts(res.assistant_message)
-    void playMessageTts(res.assistant_message, true)
-  } catch (err) {
-    messages.value = messages.value.filter((m) => m.id !== tempUserId)
-    toast.error(humanizeError(err, 'Не удалось обработать голосовое сообщение.'))
-  } finally {
-    sending.value = false
-    recordingSeconds.value = 0
-  }
+  await handleSend(transcript, 'audio')
 }
 
 // Memory panel functions
@@ -2880,7 +2794,14 @@ function openAppNote(noteId: string) {
             <template v-if="isRecording">
               <div class="recording-bar">
                 <span class="rec-dot" />
-                <span class="rec-label">Запись · {{ formatDuration(recordingSeconds) }}</span>
+                <div class="live-transcript-box">
+                  <template v-if="speech.finalText.value || speech.interimText.value">
+                    <span v-if="speech.finalText.value">{{ speech.finalText.value }}</span>
+                    <span v-if="speech.finalText.value && speech.interimText.value"> </span>
+                    <span v-if="speech.interimText.value" class="live-interim">{{ speech.interimText.value }}</span>
+                  </template>
+                  <span v-else class="live-placeholder">Слушаю… {{ formatDuration(speech.elapsedSec.value) }}</span>
+                </div>
               </div>
               <button
                 type="button"
@@ -4318,7 +4239,30 @@ function openAppNote(noteId: string) {
   height: 10px;
   border-radius: 50%;
   background: var(--status-danger);
+  flex-shrink: 0;
   animation: rec-pulse 1.1s ease-in-out infinite;
+}
+
+.live-transcript-box {
+  flex: 1;
+  min-width: 0;
+  max-height: 96px;
+  overflow-y: auto;
+  font-size: 0.96rem;
+  line-height: 1.4;
+  font-weight: 400;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.live-interim {
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+.live-placeholder {
+  color: var(--status-danger);
+  font-weight: 600;
 }
 
 @keyframes rec-pulse {

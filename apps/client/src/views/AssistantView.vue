@@ -13,7 +13,7 @@ import {
   Users,
   X
 } from 'lucide-vue-next'
-import { useRecorder } from '@/composables/useRecorder'
+import { useSpeechToText } from '@/composables/useSpeechToText'
 import { useToast } from '@/composables/useToast'
 import type {
   NotesAskResponse,
@@ -37,15 +37,14 @@ interface AssistantChatMessage {
 const router = useRouter()
 const store = useNotesStore()
 const spacesStore = useSpacesStore()
-const recorder = useRecorder()
 const toast = useToast()
 
 const activeTab = shallowRef<AssistantTab>('ask')
 const spaceFilter = shallowRef<'all' | 'personal' | string>('all')
 
 const askQuestion = shallowRef('')
+const speech = useSpeechToText({ lang: 'ru-RU', interimResults: true })
 const askLoading = shallowRef(false)
-const transcribingVoice = shallowRef(false)
 const chatMessages = ref<AssistantChatMessage[]>([])
 const scrollContainer = ref<HTMLElement | null>(null)
 
@@ -130,39 +129,29 @@ function formatElapsed(sec: number): string {
 }
 
 async function startVoiceQuestion() {
-  if (askLoading.value || transcribingVoice.value || recorder.isRecording.value) return
-  await recorder.start()
-  if (recorder.errorMessage.value) {
-    toast.error(recorder.errorMessage.value)
+  if (askLoading.value || speech.isListening.value) return
+  const started = await speech.start({ lang: 'ru-RU', interimResults: true })
+  if (!started && speech.errorMessage.value) {
+    toast.error(speech.errorMessage.value)
   }
 }
 
 async function cancelVoiceQuestion() {
-  await recorder.cancel()
+  await speech.cancel()
 }
 
 async function stopAndSendVoiceQuestion() {
-  if (!recorder.isRecording.value) return
-  const audio = await recorder.stop()
-  if (!audio) {
-    if (recorder.errorMessage.value) {
-      toast.error(recorder.errorMessage.value)
+  if (!speech.isListening.value) return
+  const transcript = await speech.stop()
+  if (!transcript || transcript.length < 2) {
+    if (speech.errorMessage.value) {
+      toast.error(speech.errorMessage.value)
+    } else {
+      toast.info('Не удалось распознать речь. Попробуйте ещё раз.')
     }
     return
   }
-  transcribingVoice.value = true
-  try {
-    const transcript = await store.transcribeSpeech(audio)
-    if (!transcript || transcript.length < 2) {
-      toast.info('Не удалось распознать речь. Попробуйте ещё раз.')
-      return
-    }
-    await submitAsk(transcript)
-  } catch (err) {
-    toast.error(humanizeError(err, 'Не удалось распознать голосовой вопрос.'))
-  } finally {
-    transcribingVoice.value = false
-  }
+  await submitAsk(transcript)
 }
 
 async function loadDigest(days = digestDays.value) {
@@ -321,29 +310,28 @@ async function loadDigest(days = digestDays.value) {
       </div>
 
       <div class="chat-composer-wrap">
-        <form v-if="!recorder.isRecording.value" class="chat-composer" @submit.prevent="submitAsk()">
+        <form v-if="!speech.isListening.value" class="chat-composer" @submit.prevent="submitAsk()">
           <input
             v-model="askQuestion"
             type="text"
             class="chat-input"
-            :placeholder="transcribingVoice ? 'Распознаю речь…' : 'Спросить по заметкам'"
-            :disabled="askLoading || transcribingVoice"
+            placeholder="Спросить по заметкам"
+            :disabled="askLoading"
           />
           <button
             type="button"
             class="chat-mic-btn"
-            :disabled="askLoading || transcribingVoice"
+            :disabled="askLoading"
             aria-label="Задать вопрос голосом"
             title="Задать вопрос голосом"
             @click="startVoiceQuestion"
           >
-            <Loader2 v-if="transcribingVoice" :size="17" class="spin-icon" />
-            <Mic v-else :size="18" />
+            <Mic :size="18" />
           </button>
           <button
             type="submit"
             class="chat-send-btn"
-            :disabled="askLoading || transcribingVoice || askQuestion.trim().length < 2"
+            :disabled="askLoading || askQuestion.trim().length < 2"
             aria-label="Спросить"
           >
             <Loader2 v-if="askLoading" :size="17" class="spin-icon" />
@@ -354,7 +342,13 @@ async function loadDigest(days = digestDays.value) {
         <div v-else class="chat-composer chat-composer--recording">
           <div class="recording-status">
             <span class="recording-dot" aria-hidden="true" />
-            <span class="recording-label">Слушаю вопрос… {{ formatElapsed(recorder.elapsedSec.value) }}</span>
+            <div class="live-transcript-box">
+              <span v-if="speech.finalText.value">{{ speech.finalText.value }} </span>
+              <span v-if="speech.interimText.value" class="live-interim">{{ speech.interimText.value }}</span>
+              <span v-if="!speech.transcript.value" class="recording-label">
+                Слушаю вопрос… {{ formatElapsed(speech.elapsedSec.value) }}
+              </span>
+            </div>
           </div>
           <button
             type="button"
@@ -954,6 +948,22 @@ async function loadDigest(days = digestDays.value) {
   font-size: 0.96rem;
   font-weight: 500;
   color: var(--text-primary);
+}
+
+.live-transcript-box {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.96rem;
+  line-height: 1.38;
+  color: var(--text-primary);
+  max-height: 76px;
+  overflow-y: auto;
+  word-break: break-word;
+}
+
+.live-interim {
+  color: var(--text-secondary);
+  font-style: italic;
 }
 
 @keyframes pulse-dot {
