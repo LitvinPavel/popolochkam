@@ -2,7 +2,7 @@
 
 import asyncio
 import base64
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import mimetypes
@@ -216,7 +216,46 @@ class _StructuredResponseModel(BaseModel):
     ambiguity_note: str | None = None
 
 
-def _normalize_due_at(raw_due_at: Any, transcript: str = "") -> datetime | None:
+def _resolve_user_tz(user_timezone: str | None) -> timezone | ZoneInfo:
+    tz_name = (user_timezone or "").strip()
+    if tz_name:
+        try:
+            return ZoneInfo(tz_name)
+        except ZoneInfoNotFoundError:
+            pass
+    return timezone.utc
+
+
+def _explicit_hour_minute_in_transcript(transcript: str) -> tuple[int, int] | None:
+    if not transcript:
+        return None
+    m_clock = re.search(r"\b(\d{1,2})[:.](\d{2})\b", transcript)
+    if m_clock:
+        hour, minute = int(m_clock.group(1)), int(m_clock.group(2))
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            return (hour, minute)
+    m_word = re.search(
+        r"\bв\s+(\d{1,2})(?:\s*час\w*)?(?:\s+(утра|вечера|дня|ночи))?\b",
+        transcript,
+        flags=re.IGNORECASE,
+    )
+    if m_word:
+        hour = int(m_word.group(1))
+        period = (m_word.group(2) or "").lower()
+        if period in {"вечера", "дня"} and 1 <= hour <= 11:
+            hour += 12
+        elif period == "ночи" and hour == 12:
+            hour = 0
+        if 0 <= hour <= 23:
+            return (hour, 0)
+    return None
+
+
+def _normalize_due_at(
+    raw_due_at: Any,
+    transcript: str = "",
+    user_timezone: str | None = None,
+) -> datetime | None:
     if not isinstance(raw_due_at, str):
         return None
     cleaned = raw_due_at.strip()
@@ -230,8 +269,19 @@ def _normalize_due_at(raw_due_at: Any, transcript: str = "") -> datetime | None:
         dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
     except ValueError:
         return None
+    user_tz = _resolve_user_tz(user_timezone)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=user_tz)
+    elif (
+        user_tz != timezone.utc
+        and dt.utcoffset() == timedelta(0)
+        and transcript
+    ):
+        # Если LLM ошибочно поставил Z / +00:00 вместо локального пояса пользователя,
+        # но часы:минуты совпадают с явно названным временем в тексте — трактуем их как локальное время.
+        explicit_hm = _explicit_hour_minute_in_transcript(transcript)
+        if explicit_hm is not None and (dt.hour, dt.minute) == explicit_hm:
+            dt = dt.replace(tzinfo=user_tz)
     if transcript and not _EXPLICIT_CLOCK_ANCHORS.search(transcript):
         # Если время суток не указано явно, не ставим ночные напоминания (22:00–06:59 или 23:59)
         if dt.hour >= 22 or dt.hour < 7:
@@ -260,6 +310,9 @@ def _normalize_note_kind(
 ) -> str:
     if hint_kind in _VALID_NOTE_KINDS:
         return hint_kind
+    # В режиме «Авто» наличие срока или списка дел однозначно означает задачу/напоминание
+    if due_at is not None or action_items:
+        return "task"
     if isinstance(raw_kind, str):
         cleaned = raw_kind.strip().lower()
         if cleaned in _VALID_NOTE_KINDS:
@@ -268,8 +321,6 @@ def _normalize_note_kind(
             return "task"
         if cleaned == "note":
             return "idea"
-    if due_at is not None or action_items:
-        return "task"
     return "idea"
 
 
@@ -278,6 +329,7 @@ def _normalize_structured_payload(
     fallback_transcript: str,
     existing_tags: list[str] | None = None,
     hint_kind: str | None = None,
+    user_timezone: str | None = None,
 ) -> dict[str, Any]:
     validated = _StructuredResponseModel.model_validate(data)
     transcript = str(data.get("raw_transcript") or fallback_transcript or "").strip()
@@ -291,7 +343,7 @@ def _normalize_structured_payload(
     ]
     normalized_actions = _normalize_action_items(raw_actions)
     normalized_tags = _normalize_tags(validated.tags, existing_tags=existing_tags)
-    normalized_due_at = _normalize_due_at(validated.due_at, transcript=transcript)
+    normalized_due_at = _normalize_due_at(validated.due_at, transcript=transcript, user_timezone=user_timezone)
     resolved_kind = _normalize_note_kind(
         validated.kind,
         normalized_actions,
@@ -436,12 +488,12 @@ def _build_text_prompt(
         '- "interpretation": 1-2 коротких предложения — что именно имел в виду автор в реальной жизни (восстанови знаки препинания, границы фраз и кто к чему относится в разговорной речи) перед заполнением остальных полей\n'
         '- "target_note_id": UUID существующей заметки из [EXISTING_NOTES], если пользователь просит дополнить/добавить/дописать в существующую заметку или это продолжение похожего открытого списка (подбирай по смыслу заголовка, summary и тегов, даже если формулировка не дословная), иначе null\n'
         f"{space_field_line}"
+        '- "kind": ровно одно из 2 значений: "task" (любое дело, список, встреча, поручение или напоминание со сроком/действием) или "idea" (идея, мысль, конспект без действия)\n'
         '- "title": короткий заголовок до 60 символов от лица автора заметки\n'
-        '- "summary": для kind="task" возвращай ""; для kind="idea" — ёмкое резюме сути (1-3 предложения) от лица автора (без «У пользователя...»)\n'
+        '- "summary": для kind="task" ВСЕГДА возвращай ""; для kind="idea" — ёмкое резюме сути (1-3 предложения) от лица автора (без «У пользователя...» и без фраз вроде «в назначенное время»)\n'
         '- "action_items": для kind="task" — чистый список пунктов/шагов (без выдуманных подзадач); для kind="idea" — только если автор явно назвал шаги\n'
-        '- "due_at": ISO 8601 дата и время события/напоминания с часовым поясом из [CURRENT_TIME], ТОЛЬКО если дата/время названы явно (не выдумывай из «нужно», «не забыть», «скоро»/«потом»; если названа только дата без часа — ставь 10:00, не 23:59), иначе null\n'
+        '- "due_at": ISO 8601 дата и время события/напоминания СТРОГО со смещением часового пояса из [CURRENT_TIME] (НЕ используй Z или +00:00 для локального времени пользователя!), ТОЛЬКО если дата/время названы явно (не выдумывай из «нужно», «не забыть», «скоро»/«потом»; если названа только дата без часа — ставь 10:00, не 23:59), иначе null\n'
         '- "tags": 1-4 смысловых тега темы/сферы в нижнем регистре без # (например: ["работа", "дом", "семья", "коммуналка", "покупки", "здоровье"]); НЕ добавляй общие теги "дела", "дело", "задача", "идея", "заметка"\n'
-        '- "kind": ровно одно из 2 значений: "task" (дело, список, напоминание) или "idea" (идея, мысль, заметка)\n'
         '- "ambiguity_note": для kind="idea" — 1 короткий вопрос/направление для размышления (или null); для kind="task" — только если есть явная неясность, иначе null\n\n'
         f"Текст заметки:\n{bounded_transcript}"
     )
@@ -1328,6 +1380,7 @@ async def structure_text_with_ai(
             transcript,
             existing_tags=existing_tags,
             hint_kind=hint_kind,
+            user_timezone=user_timezone,
         )
     except (ValueError, ValidationError) as exc:
         logger.warning("Falling back to raw transcript after invalid AI JSON: %s", exc)
@@ -1390,12 +1443,12 @@ def _build_audio_prompt(
         '- "interpretation": 1-2 коротких предложения — что именно имел в виду автор в реальной жизни перед заполнением остальных полей\n'
         '- "target_note_id": UUID существующей заметки из [EXISTING_NOTES], если пользователь просит дополнить/добавить/дописать в существующую заметку или это продолжение похожего открытого списка (подбирай по смыслу заголовка, summary и тегов, даже если формулировка не дословная), иначе null\n'
         f"{space_field_line}"
+        '- "kind": ровно одно из 2 значений: "task" (любое дело, список, встреча, поручение или напоминание со сроком/действием) или "idea" (идея, мысль, конспект без действия)\n'
         '- "title": короткий заголовок до 60 символов от лица автора заметки\n'
-        '- "summary": для kind="task" возвращай ""; для kind="idea" — ёмкое резюме сути (1-3 предложения) от лица автора (без «У пользователя...»)\n'
+        '- "summary": для kind="task" ВСЕГДА возвращай ""; для kind="idea" — ёмкое резюме сути (1-3 предложения) от лица автора (без «У пользователя...» и без фраз вроде «в назначенное время»)\n'
         '- "action_items": для kind="task" — чистый список пунктов/шагов (без выдуманных подзадач); для kind="idea" — только если автор явно назвал шаги\n'
-        '- "due_at": ISO 8601 дата и время события/напоминания с часовым поясом из [CURRENT_TIME], ТОЛЬКО если дата/время названы явно (не выдумывай из «нужно», «не забыть», «скоро»/«потом»; если названа только дата без часа — ставь 10:00, не 23:59), иначе null\n'
+        '- "due_at": ISO 8601 дата и время события/напоминания СТРОГО со смещением часового пояса из [CURRENT_TIME] (НЕ используй Z или +00:00 для локального времени пользователя!), ТОЛЬКО если дата/время названы явно (не выдумывай из «нужно», «не забыть», «скоро»/«потом»; если названа только дата без часа — ставь 10:00, не 23:59), иначе null\n'
         '- "tags": 1-4 смысловых тега темы/сферы в нижнем регистре без # (например: ["работа", "дом", "семья", "коммуналка", "покупки", "здоровье"]); НЕ добавляй общие теги "дела", "дело", "задача", "идея", "заметка"\n'
-        '- "kind": ровно одно из 2 значений: "task" (дело, список, напоминание) или "idea" (идея, мысль, заметка)\n'
         '- "ambiguity_note": для kind="idea" — 1 короткий вопрос/направление для размышления (или null); для kind="task" — только если есть явная неясность, иначе null\n'
     )
 
@@ -1486,6 +1539,7 @@ async def process_audio_with_ai(
             transcript,
             existing_tags=existing_tags,
             hint_kind=hint_kind,
+            user_timezone=user_timezone,
         )
 
     transcript = await transcribe_audio_with_ai(

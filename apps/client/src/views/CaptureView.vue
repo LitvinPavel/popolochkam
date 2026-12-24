@@ -389,7 +389,7 @@ onUnmounted(() => {
         <span v-if="!speech.transcript.value" class="capture-live-placeholder">Говорите — текст появится здесь…</span>
       </div>
 
-      <QuickTextBox v-else :disabled="isSubmitting" @submit="handleQuickText" />
+      <QuickTextBox v-else-if="inputMode === 'text'" :disabled="isSubmitting" @submit="handleQuickText" />
     </section>
 
     <section v-if="recentNotes.length > 0 && !speech.isListening.value" class="recent-strip">

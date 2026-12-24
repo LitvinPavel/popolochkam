@@ -191,3 +191,45 @@ def test_sliding_window_rate_limiter():
     assert limiter.allow("user-1", now=120.0) is False
     assert limiter.allow("user-2", now=120.0) is True
     assert limiter.allow("user-1", now=161.0) is True
+
+
+def test_normalize_due_at_uses_user_timezone_for_naive_and_mislabelled_utc():
+    # Наивное время от LLM должно привязываться к часовому поясу пользователя, а не к UTC
+    naive_dt = _normalize_due_at(
+        "2026-12-25T09:00:00",
+        transcript="нужно забрать Нокса у бабушки завтра в 9:00 утра",
+        user_timezone="Europe/Moscow",
+    )
+    assert naive_dt is not None
+    assert naive_dt.hour == 9 and naive_dt.minute == 0
+    assert naive_dt.utcoffset().total_seconds() == 3 * 3600
+
+    # Если LLM ошибочно добавил Z к явному локальному времени 9:00 — не сдвигаем на 12:00 MSK
+    utc_labelled_dt = _normalize_due_at(
+        "2026-12-25T09:00:00Z",
+        transcript="нужно забрать Нокса у бабушки завтра в 9:00 утра",
+        user_timezone="Europe/Moscow",
+    )
+    assert utc_labelled_dt is not None
+    assert utc_labelled_dt.hour == 9 and utc_labelled_dt.minute == 0
+    assert utc_labelled_dt.utcoffset().total_seconds() == 3 * 3600
+
+
+def test_normalize_structured_payload_forces_task_when_due_at_or_actions_present():
+    res = _normalize_structured_payload(
+        {
+            "kind": "idea",
+            "title": "Забрать Нокса у бабушки",
+            "summary": "Нужно не забыть забрать Нокса у бабушки в назначенное время.",
+            "action_items": ["Забрать Нокса у бабушки"],
+            "due_at": "2026-12-25T09:00:00Z",
+            "tags": ["семья", "дети"],
+        },
+        fallback_transcript="нужно забрать Нокса у бабушки завтра в 9:00 утра",
+        user_timezone="Europe/Moscow",
+    )
+    assert res["kind"] == "task"
+    assert res["summary"] == ""
+    assert res["due_at"] is not None
+    assert res["due_at"].hour == 9 and res["due_at"].minute == 0
+    assert res["due_at"].utcoffset().total_seconds() == 3 * 3600
