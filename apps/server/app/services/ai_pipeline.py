@@ -217,7 +217,7 @@ class _StructuredResponseModel(BaseModel):
 
 
 def _resolve_user_tz(user_timezone: str | None) -> timezone | ZoneInfo:
-    tz_name = (user_timezone or "").strip()
+    tz_name = (user_timezone or os.getenv("DEFAULT_USER_TIMEZONE") or "Europe/Moscow").strip()
     if tz_name:
         try:
             return ZoneInfo(tz_name)

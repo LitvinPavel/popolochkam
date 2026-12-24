@@ -225,6 +225,9 @@ export class ApiSyncTransport implements SyncTransport {
         for (const [k, v] of Object.entries(refreshedAuthHeaders)) {
           refreshedHeaders.set(k, v)
         }
+        if (tz && !refreshedHeaders.has('X-Timezone')) {
+          refreshedHeaders.set('X-Timezone', tz)
+        }
         response = await this.fetchWithTimeout(url, { ...init, headers: refreshedHeaders }, timeoutMs)
       }
     }

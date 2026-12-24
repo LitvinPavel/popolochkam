@@ -373,6 +373,7 @@ async def structure_note(
     note: Note,
     allow_merge: bool = True,
     user_timezone: str | None = None,
+    hint_kind: str | None = None,
 ) -> Note:
     """Step 2: Structure note.raw_transcript via Sber GigaChat-3-Ultra."""
     try:
@@ -399,7 +400,7 @@ async def structure_note(
             top_k=5,
         )
 
-        hint_kind = note.kind if note.kind in {"task", "idea"} else None
+        resolved_hint = hint_kind if hint_kind in {"task", "idea"} else None
         ai_result = await structure_text_with_ai(
             note.raw_transcript or "",
             note.tags or [],
@@ -408,7 +409,7 @@ async def structure_note(
             available_spaces=available_spaces,
             dynamic_context=dynamic_context,
             user_timezone=user_timezone,
-            hint_kind=hint_kind,
+            hint_kind=resolved_hint,
         )
 
         merge_candidate_id: UUID | None = None
@@ -466,6 +467,7 @@ async def process_audio_note_direct(
     audio_mime: str | None = None,
     allow_merge: bool = True,
     user_timezone: str | None = None,
+    hint_kind: str | None = None,
 ) -> Note:
     """Single-call audio transcription + structuring (used when AI_PROVIDER=gemini)."""
     try:
@@ -490,7 +492,7 @@ async def process_audio_note_direct(
             else []
         )
 
-        hint_kind = note.kind if note.kind in {"task", "idea"} else None
+        resolved_hint = hint_kind if hint_kind in {"task", "idea"} else None
         ai_result = await process_audio_with_ai(
             audio_bytes=raw_bytes,
             filename=os.path.basename(note.audio_path or "") or "note.webm",
@@ -501,7 +503,7 @@ async def process_audio_note_direct(
             available_spaces=available_spaces,
             dynamic_context=None,
             user_timezone=user_timezone,
-            hint_kind=hint_kind,
+            hint_kind=resolved_hint,
         )
 
         merge_candidate_id: UUID | None = None
@@ -560,13 +562,14 @@ async def process_note(
     audio_bytes: bytes | None = None,
     audio_mime: str | None = None,
     allow_merge: bool = True,
+    user_timezone: str | None = None,
 ) -> Note:
     if note.audio_path and not (note.raw_transcript or "").strip():
         note = await transcribe_note(session, note, audio_bytes=audio_bytes, audio_mime=audio_mime)
         if note.status == NoteStatus.failed.value:
             return note
     if (note.raw_transcript or "").strip():
-        note = await structure_note(session, note, allow_merge=allow_merge)
+        note = await structure_note(session, note, allow_merge=allow_merge, user_timezone=user_timezone)
     return note
 
 

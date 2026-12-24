@@ -226,6 +226,7 @@ async def create_audio_note(
         raise
     await db.refresh(note)
 
+    explicit_hint_kind = resolved_kind if resolved_kind in {"task", "idea"} else None
     if IS_SYNC_AI and auto_structure and get_ai_provider() == "gemini":
         note = await process_audio_note_direct(
             db,
@@ -234,11 +235,18 @@ async def create_audio_note(
             audio_mime=file.content_type,
             allow_merge=True,
             user_timezone=request.headers.get("X-Timezone"),
+            hint_kind=explicit_hint_kind,
         )
     elif IS_SYNC_AI or not auto_structure:
         note = await transcribe_note(db, note, audio_bytes=content, audio_mime=file.content_type)
         if auto_structure and note.status == NoteStatus.transcribed.value:
-            note = await structure_note(db, note, allow_merge=True, user_timezone=request.headers.get("X-Timezone"))
+            note = await structure_note(
+                db,
+                note,
+                allow_merge=True,
+                user_timezone=request.headers.get("X-Timezone"),
+                hint_kind=explicit_hint_kind,
+            )
     return await _single_note_schema(db, note)
 
 
@@ -295,7 +303,13 @@ async def create_text_note(
         raise
     await db.refresh(note)
     if IS_SYNC_AI:
-        note = await structure_note(db, note, allow_merge=True, user_timezone=request.headers.get("X-Timezone"))
+        note = await structure_note(
+            db,
+            note,
+            allow_merge=True,
+            user_timezone=request.headers.get("X-Timezone"),
+            hint_kind=resolved_kind if resolved_kind in {"task", "idea"} else None,
+        )
     return await _single_note_schema(db, note)
 
 
